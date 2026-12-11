@@ -21,7 +21,7 @@ concurrency:
 jobs:
   postgres:
     name: Backend on PostgreSQL 16
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     services:
       postgres:
