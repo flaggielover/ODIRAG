@@ -1,0 +1,46 @@
+{
+  "corpus_id": "odirag-candidate-corpus",
+  "corpus_version": "benchmark-corpus-v1:6baacb04dd909aaa469038a8ae18d646e7f9c8e990767d8c06958f40fc5e8d05",
+  "counts": {
+    "content_scope": {
+      "excerpt": 91
+    },
+    "document_kind": {
+      "administrative_notice": 30,
+      "interpretation": 51,
+      "news_report": 1,
+      "normative_document": 6,
+      "unknown": 3
+    },
+    "license_status": {
+      "needs_review": 55,
+      "statutory_exclusion_candidate": 36
+    },
+    "published_year": {
+      "2018": 1,
+      "2022": 4,
+      "2023": 17,
+      "2024": 15,
+      "2025": 25,
+      "2026": 6,
+      "unknown": 23
+    },
+    "region": {
+      "全国": 29,
+      "四川省": 62
+    }
+  },
+  "created_at": "2026-12-11T09:42:49Z",
+  "description": "Excerpts of public government documents quoted by the legacy Phase J draft (sha256 4cd1a2f853a2...). Excerpt scope only.",
+  "document_count": 91,
+  "documents_file": "documents.jsonl",
+  "documents_sha256": "8f6abd75a38f6aa3644295286c80081bf0d0605f4ba42c84aa1adcc774775344",
+  "limitations": [
+    "Every document is an excerpt (the first indexed chunk), not the full text.",
+    "Source pages were not re-fetched: the government sites are not reachable from the research environment. URLs and dates come from the legacy draft.",
+    "License status is an automatic candidate assessment and needs legal review.",
+    "0 document(s) had conflicting quotes across legacy items."
+  ],
+  "schema_version": "benchmark-corpus-v1",
+  "version": "1.0.0"
+}

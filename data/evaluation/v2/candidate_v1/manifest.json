@@ -1,0 +1,45 @@
+{
+  "benchmark_id": "odirag-candidate-v1",
+  "changelog": [
+    "1.0.0: initial candidate set (Phase 2 research)."
+  ],
+  "counts": {
+    "phenomenon": {
+      "comparison": 3,
+      "condition": 4,
+      "conflict": 2,
+      "counterfactual": 2,
+      "entity_substitution": 1,
+      "exception": 2,
+      "explicit_fact": 14,
+      "hard_negative": 6,
+      "list": 10,
+      "multi_evidence": 5,
+      "negation": 4,
+      "numeric_change": 6,
+      "paraphrase": 6,
+      "regional": 5,
+      "subject": 14,
+      "temporal": 26,
+      "unanswerable": 8
+    },
+    "provenance": {
+      "llm_generated": 61
+    },
+    "split": {
+      "dev": 61
+    },
+    "status": {
+      "candidate": 61
+    }
+  },
+  "created_at": "2026-12-11T09:51:22Z",
+  "description": "AI-authored candidate items over excerpts of public government documents. Not human-verified; for annotation and development only.",
+  "item_count": 61,
+  "items_file": "items.jsonl",
+  "items_sha256": "cce39fd529ea8acf87015ad9b00148fdb5addcc30937dc8cb7486fe10d8584ae",
+  "parent": "corpus benchmark-corpus-v1:6baacb04dd909aaa469038a8ae18d646e7f9c8e990767d8c06958f40fc5e8d05",
+  "schema_version": "benchmark-v2.1",
+  "status": "CANDIDATE_AI_AUTHORED",
+  "version": "1.0.0"
+}
