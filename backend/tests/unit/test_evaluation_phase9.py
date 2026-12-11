@@ -307,7 +307,10 @@ async def test_runner_records_callback_failure_and_continues() -> None:
 
     question = result.questions[0]
     assert question.error_stage == "retrieval"
-    assert question.error == "RuntimeError: retrieval unavailable"
+    # Phase 1 (P1-6): reports carry only the exception type and a coarse
+    # category; raw messages can echo provider URLs or credentials.
+    assert question.error == "RuntimeError:unexpected"
+    assert "retrieval unavailable" not in question.error
     assert question.metrics.document_hit == 0.0
     assert question.metrics.chunk_hit == 0.0
     assert result.aggregate.question_count == 1

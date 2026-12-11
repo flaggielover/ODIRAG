@@ -12,10 +12,22 @@ from pathlib import Path
 from uuid import uuid4
 
 from app.evaluation.runner import EvaluationQuestionResult, EvaluationRunResult
+from app.evaluation.statistics import wilson_interval
+from app.evaluation.taxonomy import classify_question, outcome_breakdown
 
 HALLUCINATION_SCOPE = (
     "Only claims explicitly assessed by the injected chat callback are measured. "
-    "Questions with claim_count=0 are excluded from the hallucination-rate denominator."
+    "Questions with claim_count=0 are excluded from the hallucination-rate denominator. "
+    "hallucination_rate is a lexical-overlap proxy (claims whose terms and exact values "
+    "do not appear in the cited chunks); it cannot detect negation flips, role swaps or "
+    "paraphrased fabrications and is a diagnostic, not a faithfulness acceptance criterion."
+)
+MEASUREMENT_NOTES = (
+    "Ranking metrics (recall@k, mrr, ndcg@10, hit rates) average only questions with "
+    "relevant ids; see retrieval_assessed_questions.",
+    "refusal_miss_rate = should-refuse questions answered / should-refuse questions "
+    "(identical to the historical unsupported_answer_rate).",
+    "confidence_intervals are 95% Wilson intervals over the stated denominator.",
 )
 
 
@@ -61,14 +73,50 @@ def _run_payload(result: EvaluationRunResult) -> dict[str, object]:
         "metadata": _json_safe(result.metadata),
         "aggregate": asdict(result.aggregate),
         "hallucination_measurement_scope": HALLUCINATION_SCOPE,
+        "measurement_notes": list(MEASUREMENT_NOTES),
+        "confidence_intervals": confidence_intervals(result),
+        "outcome_breakdown": outcome_breakdown(result.questions),
         "questions": [_question_payload(question) for question in result.questions],
     }
+
+
+def confidence_intervals(result: EvaluationRunResult) -> dict[str, dict[str, float | int]]:
+    """Wilson intervals for the binary per-question rates."""
+
+    scored = [item for item in result.questions if not item.sample.evaluation_failed]
+    specs: dict[str, list[bool]] = {
+        "chunk_hit_rate": [
+            bool(item.metrics.chunk_hit) for item in scored if item.sample.relevant_ids
+        ],
+        "document_hit_rate": [
+            bool(item.metrics.document_hit) for item in scored if item.sample.relevant_document_ids
+        ],
+        "refusal_accuracy": [bool(item.metrics.refusal_correct) for item in scored],
+        "refusal_miss_rate": [
+            not item.sample.refused for item in scored if item.sample.should_refuse
+        ],
+        "supported_answer_recall": [
+            not item.sample.refused for item in scored if not item.sample.should_refuse
+        ],
+    }
+    intervals: dict[str, dict[str, float | int]] = {}
+    for name, outcomes in specs.items():
+        successes = sum(outcomes)
+        low, high = wilson_interval(successes, len(outcomes))
+        intervals[name] = {
+            "successes": successes,
+            "n": len(outcomes),
+            "low": low,
+            "high": high,
+        }
+    return intervals
 
 
 def _question_payload(result: EvaluationQuestionResult) -> dict[str, object]:
     case = result.case
     retrieval = result.retrieval
     chat = result.chat
+    outcome, refusal_cause = classify_question(result)
     return {
         "question_id": case.question_id,
         "question": case.question,
@@ -98,6 +146,9 @@ def _question_payload(result: EvaluationQuestionResult) -> dict[str, object]:
         "error_stage": result.error_stage,
         "error": result.error,
         "evaluation_failed": result.sample.evaluation_failed,
+        "attempts": result.attempts,
+        "outcome": outcome.value,
+        "refusal_cause": refusal_cause,
     }
 
 
@@ -216,9 +267,22 @@ def _markdown(result: EvaluationRunResult) -> str:
     lines.extend(
         [
             "",
+            "## Outcome Breakdown",
+            "",
+            "| Outcome | Questions |",
+            "| --- | ---: |",
+            *(
+                f"| {name} | {count} |"
+                for name, count in _mapping_items(outcome_breakdown(result.questions)["outcomes"])
+            ),
+            "",
             "## Hallucination Measurement Scope",
             "",
             HALLUCINATION_SCOPE,
+            "",
+            "## Measurement Notes",
+            "",
+            *(f"- {note}" for note in MEASUREMENT_NOTES),
             "",
             "## Failed Questions",
             "",
@@ -272,6 +336,8 @@ def _chart_data(result: EvaluationRunResult) -> dict[str, object]:
         ("hallucination_assessed_questions", "count"),
         ("evaluation_error_count", "count"),
         ("quality_assessed_questions", "count"),
+        ("retrieval_assessed_questions", "count"),
+        ("refusal_miss_rate", "ratio"),
     )
     return {
         "run_name": result.run_name,
@@ -292,6 +358,10 @@ def _chart_data(result: EvaluationRunResult) -> dict[str, object]:
             for item in result.questions
         ],
     }
+
+
+def _mapping_items(value: object) -> list[tuple[str, object]]:
+    return list(value.items()) if isinstance(value, Mapping) else []
 
 
 def _atomic_write_text(path: Path, content: str) -> None:

@@ -127,6 +127,11 @@ class ODIRAGVariantEvaluationRunner:
                 "variant_name": request.variant_name,
                 "applied_parameters": _json_value(applied),
                 "artifacts": _json_value(report.get("artifacts", {})),
+                "diagnostics": {
+                    "hallucination_rate_lexical_proxy": float(
+                        aggregate.get("hallucination_rate", 0.0)
+                    ),
+                },
             },
         )
 
@@ -411,7 +416,6 @@ def _comparison_metrics(aggregate: Mapping[str, Any]) -> dict[str, float]:
         "citation_accuracy",
         "citation_completeness",
         "refusal_accuracy",
-        "hallucination_rate",
         "p50_latency_ms",
         "p95_latency_ms",
         "average_tokens",
@@ -439,8 +443,10 @@ def _case_result(payload: object, evaluation_run_id: int) -> EvaluationCaseResul
     for name, required in checks.items():
         if required and float(metrics.get(name, 0.0)) < 1.0:
             failures.append(name)
-    if float(metrics.get("hallucination_rate", 0.0)) > 0:
-        failures.append("hallucination_rate")
+    # hallucination_rate is a lexical-overlap proxy (see HALLUCINATION_SCOPE): it
+    # is reported as a diagnostic but neither fails a case nor gates a
+    # comparison, because it cannot distinguish faithful from unfaithful
+    # answers on the verifier challenge set.
     return EvaluationCaseResult(
         case_id=str(item.get("question_id", "unknown")),
         passed=not failures,
