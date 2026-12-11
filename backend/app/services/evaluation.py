@@ -27,12 +27,14 @@ from app.evaluation import (
 )
 from app.evaluation.comparison import compare_reports
 from app.evaluation.protocol import (
+    CORPUS_VERSION_DESCRIPTION,
+    CORPUS_VERSION_SCOPE,
     LEGACY_DEFAULT_TOP_K,
     PROTOCOL_DESCRIPTIONS,
     EvaluationProtocol,
     canonical_fingerprint,
     code_version,
-    corpus_version,
+    corpus_version_of,
     dataset_version,
     pipeline_config,
     request_filters,
@@ -112,9 +114,14 @@ class EvaluationApplicationService:
         default_prompt_version: str,
         chat_service_factory: ChatServiceFactory | None = None,
         stale_after_seconds: float = 900.0,
+        live_bm25_index: Callable[[], object] | None = None,
     ) -> None:
         self.repository = repository
         self.chat_service = chat_service
+        # The BM25 index the process serves right now (the runtime swaps the
+        # object on every reindex). Without it, the chat service's own index
+        # is used and a reindex during a run cannot be detected.
+        self.live_bm25_index = live_bm25_index
         # Optional per-case ChatService with its own database session. Required
         # for concurrency > 1: ChatService writes traces through its session,
         # and one AsyncSession must not be used by concurrent tasks.
@@ -179,7 +186,7 @@ class EvaluationApplicationService:
         return {
             "pipeline": pipeline,
             "pipeline_fingerprint": canonical_fingerprint(pipeline),
-            "corpus_version": corpus_version(self.chat_service),
+            "corpus_version": corpus_version_of(self._current_bm25_index()),
             "code_version": code_version(),
         }
 
@@ -237,7 +244,7 @@ class EvaluationApplicationService:
                 config_json=config,
                 config_fingerprint=canonical_fingerprint(measured),
                 dataset_version=dataset_version(questions),
-                corpus_version=corpus_version(self.chat_service)[:96],
+                corpus_version=corpus_version_of(self._current_bm25_index())[:96],
                 code_version=code_version(),
                 question_count=len(questions),
             )
@@ -310,6 +317,17 @@ class EvaluationApplicationService:
             )
         await self.repository.refresh(run)
 
+        # One run measures one corpus: every case, sequential or on its own
+        # per-case service, searches the BM25 index served when the run
+        # started, even if the runtime swaps in a new index meanwhile.
+        pinned_index = self._current_bm25_index()
+        _use_bm25_index(self.chat_service, pinned_index)
+        evaluated_corpus = corpus_version_of(pinned_index)[:96]
+
+        def corpus_changed() -> bool:
+            live = self._current_bm25_index()
+            return live is not pinned_index and corpus_version_of(live)[:96] != evaluated_corpus
+
         async def require_lease() -> None:
             if not await self.repository.renew_lease(run_id, token=token):
                 raise EvaluationLeaseLostError(
@@ -320,8 +338,22 @@ class EvaluationApplicationService:
             if inspect(run).expired_attributes:
                 await self.repository.refresh(run)
 
+        async def invalidate_and_stop() -> None:
+            # Called while holding the lease. The vector store may have changed
+            # with the BM25 index at any point before this was noticed, so no
+            # checkpoint of this run is attributable to one corpus any more.
+            await self.repository.invalidate_completed_results(run_id)
+            await self.repository.commit()
+            raise EvaluationConfigMismatchError(
+                "the indexed corpus changed while this run was executing; its "
+                "checkpoints were invalidated, resume to measure every question "
+                "on the current corpus"
+            )
+
         async def checkpoint(result: EvaluationQuestionResult) -> None:
             await require_lease()
+            if corpus_changed():
+                await invalidate_and_stop()
             await reload_if_expired()
             await self.repository.save_question_result(
                 run,
@@ -338,6 +370,7 @@ class EvaluationApplicationService:
             retrieval_mode=RetrievalMode(config["retrieval_mode"]),
             top_k=int(config["top_k"]),
             service_factory=self.chat_service_factory if options.concurrency > 1 else None,
+            bm25_index=pinned_index,
         )
         runner = EvaluationRunner(
             adapter.retrieve,
@@ -363,12 +396,21 @@ class EvaluationApplicationService:
             # corpus. Checkpoints measured on another corpus must not be mixed
             # with new results; a run with nothing measured yet records the
             # corpus it actually evaluates.
-            evaluated_corpus = corpus_version(self.chat_service)[:96]
             if evaluated_corpus != run.corpus_version and not allow_config_change:
                 if completed:
+                    legacy = not str(run.corpus_version or "").startswith(
+                        f"{CORPUS_VERSION_SCOPE}:"
+                    )
                     raise EvaluationConfigMismatchError(
                         "the indexed corpus changed since this run's checkpoints were "
-                        "written; start a new run instead of resuming"
+                        "written"
+                        + (
+                            " (or they were recorded with an older corpus version "
+                            "scheme that cannot prove the corpus is the same)"
+                            if legacy
+                            else ""
+                        )
+                        + "; start a new run instead of resuming"
                     )
                 run.corpus_version = evaluated_corpus
                 await self.repository.commit()
@@ -390,19 +432,17 @@ class EvaluationApplicationService:
                     "config_fingerprint": run.config_fingerprint or "",
                     "dataset_version": run.dataset_version or "",
                     "corpus_version": run.corpus_version or "",
+                    "corpus_version_scope": CORPUS_VERSION_DESCRIPTION,
+                    "vector_store_verified": False,
                     "code_version": run.code_version or "",
                     "resumed_question_count": len(completed),
                     "execution": asdict(options),
                 },
             )
             await reload_if_expired()
-            if (
-                corpus_version(self.chat_service)[:96] != evaluated_corpus
-                and not allow_config_change
-            ):
-                raise EvaluationConfigMismatchError(
-                    "the indexed corpus changed while this run was executing"
-                )
+            if corpus_changed():
+                await require_lease()
+                await invalidate_and_stop()
             # Each execution writes its own directory; only the owner of the
             # lease publishes it (result_path) in the final transaction. A
             # worker that lost the run can neither overwrite the published
@@ -516,6 +556,11 @@ class EvaluationApplicationService:
             ),
             **comparison,
         }
+
+    def _current_bm25_index(self) -> object:
+        if self.live_bm25_index is not None:
+            return self.live_bm25_index()
+        return getattr(self.chat_service.retrieval_engine, "bm25_index", None)
 
     def _check_options(
         self, options: EvaluationExecutionOptions | None
@@ -752,11 +797,13 @@ class _ChatEvaluationAdapter:
         retrieval_mode: RetrievalMode,
         top_k: int,
         service_factory: ChatServiceFactory | None = None,
+        bm25_index: object = None,
     ) -> None:
         self.service = service
         self.retrieval_mode = retrieval_mode
         self.top_k = top_k
         self.service_factory = service_factory
+        self.bm25_index = bm25_index
         self._answers: dict[str, tuple[ChatAnswer, int, float]] = {}
 
     @asynccontextmanager
@@ -765,6 +812,9 @@ class _ChatEvaluationAdapter:
             yield self.service
             return
         async with self.service_factory() as service:
+            # A per-case service is built from the runtime's current index;
+            # the run searches the index it was started on.
+            _use_bm25_index(service, self.bm25_index)
             yield service
 
     async def retrieve(self, case: EvaluationCase) -> RetrievalResult:
@@ -1018,6 +1068,12 @@ def _token_count(payload: dict[str, Any]) -> int:
 
 
 _EXECUTION_DIR = re.compile(r"[0-9a-f]{32}")
+
+
+def _use_bm25_index(service: ChatService, index: object) -> None:
+    engine = getattr(service, "retrieval_engine", None)
+    if index is not None and engine is not None and hasattr(engine, "bm25_index"):
+        engine.bm25_index = index
 
 
 def _remove_execution_dir(directory: Path) -> None:

@@ -62,6 +62,7 @@ def build_evaluation_service(
         default_prompt_version=runtime.grounded_answer_prompt_version,
         chat_service_factory=chat_service_factory,
         stale_after_seconds=settings.evaluation_stale_after_seconds,
+        live_bm25_index=lambda: runtime.bm25_index,
     )
 
 

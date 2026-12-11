@@ -96,6 +96,7 @@ class BM25Index:
         self._scorer: _PostingsScorer | None = None
         self._chunk_order: NDArray[np.intp] = np.empty(0, dtype=np.intp)
         self._content_hashes: dict[str, str] = {}
+        self._retrieval_fingerprint: str | None = None
         # Build identity recorded in (or loaded from) a schema-2 snapshot.
         self.embedding: EmbeddingSpec | None = None
         self.chunking_signature: str | None = None
@@ -116,6 +117,38 @@ class BM25Index:
             digest.update(hashlib.sha256(content.encode("utf-8")).digest())
         return digest.hexdigest()
 
+    def retrieval_fingerprint(self) -> str:
+        """Hash of every field that can change ranking, filtering or citations.
+
+        ``fingerprint()`` covers chunk ids and texts only (it identifies the
+        content and stays unchanged for snapshot compatibility). Search also
+        tokenises the title and filters on metadata, and citations carry the
+        document id and source URL, so evaluation compares this value
+        instead. Order-independent; computed once per build (an index is not
+        mutated after it is built and swapped in).
+        """
+
+        if self._retrieval_fingerprint is None:
+            digest = hashlib.sha256()
+            for document in sorted(self._documents, key=lambda item: item.chunk_id):
+                fields = json.dumps(
+                    [
+                        document.chunk_id,
+                        document.document_id,
+                        document.title,
+                        self._content_hashes[document.chunk_id],
+                        document.source_url,
+                        document.metadata,
+                    ],
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                    default=str,
+                )
+                digest.update(hashlib.sha256(fields.encode("utf-8")).digest())
+            self._retrieval_fingerprint = digest.hexdigest()
+        return self._retrieval_fingerprint
+
     def rebuild(self, documents: list[BM25Document]) -> None:
         documents = list(documents)
         tokenized = [_tokenize(f"{document.title} {document.content}") for document in documents]
@@ -133,6 +166,7 @@ class BM25Index:
         self._content_hashes = {
             document.chunk_id: content_sha256(document.content) for document in self._documents
         }
+        self._retrieval_fingerprint = None
 
     def content_hash(self, chunk_id: str) -> str | None:
         return self._content_hashes.get(chunk_id)

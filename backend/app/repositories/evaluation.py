@@ -246,6 +246,30 @@ class EvaluationRepository:
     async def refresh(self, run: EvaluationRun) -> None:
         await self.session.refresh(run)
 
+    async def invalidate_completed_results(self, run_id: int) -> int:
+        """Make a run's completed checkpoints non-reusable (they are kept for audit).
+
+        Resume reuses only ``completed`` checkpoints; ``invalidated`` ones are
+        measured again. The caller holds the run's lease.
+        """
+
+        result = await self.session.execute(
+            update(EvaluationQuestionResult)
+            .where(
+                EvaluationQuestionResult.evaluation_run_id == run_id,
+                EvaluationQuestionResult.status == "completed",
+            )
+            .values(status="invalidated", error_type="corpus_changed")
+            .execution_options(synchronize_session=False)
+        )
+        await self.session.execute(
+            update(EvaluationRun)
+            .where(EvaluationRun.id == run_id)
+            .values(completed_question_count=0)
+            .execution_options(synchronize_session=False)
+        )
+        return int(getattr(result, "rowcount", 0) or 0)
+
     async def interrupt_stale_running_runs(
         self, *, stale_before: datetime, error_summary: str
     ) -> list[int]:

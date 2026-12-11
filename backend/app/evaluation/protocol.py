@@ -175,17 +175,35 @@ def dataset_version(questions: Iterable[EvaluationQuestion]) -> str:
     return canonical_fingerprint(payload)
 
 
-def corpus_version(chat_service: ChatService) -> str:
-    """BM25 snapshot fingerprint of the serving process.
+# What an evaluation corpus version covers. Versions recorded before this
+# scheme ("bm25:<count>:<content hash>") hashed chunk ids and texts only and
+# never compare equal to these.
+CORPUS_VERSION_SCOPE = "bm25-retrieval-v2"
+CORPUS_VERSION_DESCRIPTION = (
+    "BM25 index fields that affect ranking, filtering and citations (chunk id, "
+    "document id, title, content, source URL, metadata); the vector store is not "
+    "compared"
+)
 
-    The vector store is not hashed (too expensive to read back); a mismatch
-    between BM25 and vector contents is not detected by this value.
+
+def corpus_version_of(index: object) -> str:
+    """Evaluation corpus version of one BM25 index object.
+
+    The vector store is not hashed (too expensive to read back): a vector
+    store that diverged from the BM25 index is not detected by this value,
+    and reports say so (``vector_store_verified``).
     """
 
-    index = getattr(chat_service.retrieval_engine, "bm25_index", None)
-    if index is None or not hasattr(index, "fingerprint"):
+    if index is None or not hasattr(index, "retrieval_fingerprint"):
         return "unknown"
-    return f"bm25:{index.document_count}:{index.fingerprint()[:16]}"
+    count = getattr(index, "document_count", 0)
+    return f"{CORPUS_VERSION_SCOPE}:{count}:{index.retrieval_fingerprint()[:32]}"
+
+
+def corpus_version(chat_service: ChatService) -> str:
+    """Evaluation corpus version of the BM25 index a chat service searches."""
+
+    return corpus_version_of(getattr(chat_service.retrieval_engine, "bm25_index", None))
 
 
 def code_version() -> str:

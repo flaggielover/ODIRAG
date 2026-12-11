@@ -127,7 +127,7 @@ async def test_production_protocol_never_passes_gold_filters_into_retrieval(
     assert production_body["failed_question_count"] == 0
     assert len(production_body["config_fingerprint"]) == 64
     assert len(production_body["dataset_version"]) == 64
-    assert production_body["corpus_version"].startswith("bm25:")
+    assert production_body["corpus_version"].startswith("bm25-retrieval-v2:")
     assert production_body["code_version"]
     # top_k defaults to the deployment's final_top_k, not the historical 10.
     assert production_body["top_k"] == app.state.runtime.retrieval_config.final_top_k
