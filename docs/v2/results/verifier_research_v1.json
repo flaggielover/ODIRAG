@@ -1,0 +1,2644 @@
+{
+  "code_version": "8a3a383",
+  "python": "3.12.3",
+  "synthetic": true,
+  "sets": {
+    "phenomena_dev": {
+      "items": 41,
+      "sha256": "f6b699c9dcccd2b3425c27ad62bc074cb3ce3814ee647d5b9595fa875769954e"
+    },
+    "heldout_v0": {
+      "items": 60,
+      "sha256": "fa8e3b04184e28d6f0fb6705bdc6097019c0105817d2d2b06b0dc5b8d49227a2"
+    }
+  },
+  "not_run": {
+    "nli": "no --nli-model given (no model is available in this environment)"
+  },
+  "results": {
+    "phenomena_dev": {
+      "lexical": {
+        "status": "run",
+        "overall": {
+          "confusion": {
+            "accept_supported": 2,
+            "accept_unsupported": 2,
+            "reject_supported": 15,
+            "reject_unsupported": 22
+          },
+          "false_accept_rate": {
+            "value": 0.08333333333333333,
+            "n": 24,
+            "wilson95": [
+              0.0232,
+              0.2585
+            ]
+          },
+          "false_reject_rate": {
+            "value": 0.8823529411764706,
+            "n": 17,
+            "wilson95": [
+              0.6566,
+              0.9671
+            ]
+          }
+        },
+        "by_category": {
+          "actor_duty": {
+            "confusion": {
+              "accept_supported": 0,
+              "accept_unsupported": 0,
+              "reject_supported": 1,
+              "reject_unsupported": 2
+            },
+            "false_accept_rate": {
+              "value": 0.0,
+              "n": 2,
+              "wilson95": [
+                0.0,
+                0.6576
+              ]
+            },
+            "false_reject_rate": {
+              "value": 1.0,
+              "n": 1,
+              "wilson95": [
+                0.2065,
+                1.0
+              ]
+            }
+          },
+          "chinese_numeral": {
+            "confusion": {
+              "accept_supported": 0,
+              "accept_unsupported": 0,
+              "reject_supported": 2,
+              "reject_unsupported": 2
+            },
+            "false_accept_rate": {
+              "value": 0.0,
+              "n": 2,
+              "wilson95": [
+                0.0,
+                0.6576
+              ]
+            },
+            "false_reject_rate": {
+              "value": 1.0,
+              "n": 2,
+              "wilson95": [
+                0.3424,
+                1.0
+              ]
+            }
+          },
+          "condition": {
+            "confusion": {
+              "accept_supported": 0,
+              "accept_unsupported": 0,
+              "reject_supported": 1,
+              "reject_unsupported": 2
+            },
+            "false_accept_rate": {
+              "value": 0.0,
+              "n": 2,
+              "wilson95": [
+                0.0,
+                0.6576
+              ]
+            },
+            "false_reject_rate": {
+              "value": 1.0,
+              "n": 1,
+              "wilson95": [
+                0.2065,
+                1.0
+              ]
+            }
+          },
+          "cross_document": {
+            "confusion": {
+              "accept_supported": 0,
+              "accept_unsupported": 0,
+              "reject_supported": 1,
+              "reject_unsupported": 2
+            },
+            "false_accept_rate": {
+              "value": 0.0,
+              "n": 2,
+              "wilson95": [
+                0.0,
+                0.6576
+              ]
+            },
+            "false_reject_rate": {
+              "value": 1.0,
+              "n": 1,
+              "wilson95": [
+                0.2065,
+                1.0
+              ]
+            }
+          },
+          "cross_paragraph": {
+            "confusion": {
+              "accept_supported": 1,
+              "accept_unsupported": 1,
+              "reject_supported": 0,
+              "reject_unsupported": 0
+            },
+            "false_accept_rate": {
+              "value": 1.0,
+              "n": 1,
+              "wilson95": [
+                0.2065,
+                1.0
+              ]
+            },
+            "false_reject_rate": {
+              "value": 0.0,
+              "n": 1,
+              "wilson95": [
+                0.0,
+                0.7935
+              ]
+            }
+          },
+          "cross_sentence": {
+            "confusion": {
+              "accept_supported": 0,
+              "accept_unsupported": 0,
+              "reject_supported": 1,
+              "reject_unsupported": 1
+            },
+            "false_accept_rate": {
+              "value": 0.0,
+              "n": 1,
+              "wilson95": [
+                0.0,
+                0.7935
+              ]
+            },
+            "false_reject_rate": {
+              "value": 1.0,
+              "n": 1,
+              "wilson95": [
+                0.2065,
+                1.0
+              ]
+            }
+          },
+          "date": {
+            "confusion": {
+              "accept_supported": 0,
+              "accept_unsupported": 0,
+              "reject_supported": 2,
+              "reject_unsupported": 2
+            },
+            "false_accept_rate": {
+              "value": 0.0,
+              "n": 2,
+              "wilson95": [
+                0.0,
+                0.6576
+              ]
+            },
+            "false_reject_rate": {
+              "value": 1.0,
+              "n": 2,
+              "wilson95": [
+                0.3424,
+                1.0
+              ]
+            }
+          },
+          "deadline": {
+            "confusion": {
+              "accept_supported": 0,
+              "accept_unsupported": 0,
+              "reject_supported": 1,
+              "reject_unsupported": 2
+            },
+            "false_accept_rate": {
+              "value": 0.0,
+              "n": 2,
+              "wilson95": [
+                0.0,
+                0.6576
+              ]
+            },
+            "false_reject_rate": {
+              "value": 1.0,
+              "n": 1,
+              "wilson95": [
+                0.2065,
+                1.0
+              ]
+            }
+          },
+          "double_negation": {
+            "confusion": {
+              "accept_supported": 0,
+              "accept_unsupported": 0,
+              "reject_supported": 2,
+              "reject_unsupported": 2
+            },
+            "false_accept_rate": {
+              "value": 0.0,
+              "n": 2,
+              "wilson95": [
+                0.0,
+                0.6576
+              ]
+            },
+            "false_reject_rate": {
+              "value": 1.0,
+              "n": 2,
+              "wilson95": [
+                0.3424,
+                1.0
+              ]
+            }
+          },
+          "exception": {
+            "confusion": {
+              "accept_supported": 0,
+              "accept_unsupported": 0,
+              "reject_supported": 1,
+              "reject_unsupported": 2
+            },
+            "false_accept_rate": {
+              "value": 0.0,
+              "n": 2,
+              "wilson95": [
+                0.0,
+                0.6576
+              ]
+            },
+            "false_reject_rate": {
+              "value": 1.0,
+              "n": 1,
+              "wilson95": [
+                0.2065,
+                1.0
+              ]
+            }
+          },
+          "money": {
+            "confusion": {
+              "accept_supported": 0,
+              "accept_unsupported": 0,
+              "reject_supported": 1,
+              "reject_unsupported": 2
+            },
+            "false_accept_rate": {
+              "value": 0.0,
+              "n": 2,
+              "wilson95": [
+                0.0,
+                0.6576
+              ]
+            },
+            "false_reject_rate": {
+              "value": 1.0,
+              "n": 1,
+              "wilson95": [
+                0.2065,
+                1.0
+              ]
+            }
+          },
+          "negation": {
+            "confusion": {
+              "accept_supported": 0,
+              "accept_unsupported": 0,
+              "reject_supported": 1,
+              "reject_unsupported": 1
+            },
+            "false_accept_rate": {
+              "value": 0.0,
+              "n": 1,
+              "wilson95": [
+                0.0,
+                0.7935
+              ]
+            },
+            "false_reject_rate": {
+              "value": 1.0,
+              "n": 1,
+              "wilson95": [
+                0.2065,
+                1.0
+              ]
+            }
+          },
+          "number": {
+            "confusion": {
+              "accept_supported": 0,
+              "accept_unsupported": 0,
+              "reject_supported": 1,
+              "reject_unsupported": 2
+            },
+            "false_accept_rate": {
+              "value": 0.0,
+              "n": 2,
+              "wilson95": [
+                0.0,
+                0.6576
+              ]
+            },
+            "false_reject_rate": {
+              "value": 1.0,
+              "n": 1,
+              "wilson95": [
+                0.2065,
+                1.0
+              ]
+            }
+          },
+          "unsupported_addition": {
+            "confusion": {
+              "accept_supported": 1,
+              "accept_unsupported": 1,
+              "reject_supported": 0,
+              "reject_unsupported": 0
+            },
+            "false_accept_rate": {
+              "value": 1.0,
+              "n": 1,
+              "wilson95": [
+                0.2065,
+                1.0
+              ]
+            },
+            "false_reject_rate": {
+              "value": 0.0,
+              "n": 1,
+              "wilson95": [
+                0.0,
+                0.7935
+              ]
+            }
+          }
+        },
+        "median_latency_ms": 0.053,
+        "items": [
+          {
+            "item_id": "vp1-01-number-faithful",
+            "category": "number",
+            "label": "supported",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.244
+          },
+          {
+            "item_id": "vp1-01-number-changed_value",
+            "category": "number",
+            "label": "contradicted",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.074
+          },
+          {
+            "item_id": "vp1-01-number-swapped_binding",
+            "category": "number",
+            "label": "contradicted",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.062
+          },
+          {
+            "item_id": "vp1-02-money-faithful",
+            "category": "money",
+            "label": "supported",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.052
+          },
+          {
+            "item_id": "vp1-02-money-unit_magnitude",
+            "category": "money",
+            "label": "contradicted",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.049
+          },
+          {
+            "item_id": "vp1-02-money-unit_changed",
+            "category": "money",
+            "label": "contradicted",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.047
+          },
+          {
+            "item_id": "vp1-03-chinese_numeral-faithful_arabic",
+            "category": "chinese_numeral",
+            "label": "supported",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.047
+          },
+          {
+            "item_id": "vp1-03-chinese_numeral-faithful_years",
+            "category": "chinese_numeral",
+            "label": "supported",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.043
+          },
+          {
+            "item_id": "vp1-03-chinese_numeral-changed_numeral",
+            "category": "chinese_numeral",
+            "label": "contradicted",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.089
+          },
+          {
+            "item_id": "vp1-03-chinese_numeral-changed_years",
+            "category": "chinese_numeral",
+            "label": "contradicted",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.043
+          },
+          {
+            "item_id": "vp1-04-date-faithful",
+            "category": "date",
+            "label": "supported",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.051
+          },
+          {
+            "item_id": "vp1-04-date-faithful_holiday_name",
+            "category": "date",
+            "label": "supported",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.045
+          },
+          {
+            "item_id": "vp1-04-date-changed_year",
+            "category": "date",
+            "label": "contradicted",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.043
+          },
+          {
+            "item_id": "vp1-04-date-changed_validity",
+            "category": "date",
+            "label": "contradicted",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.041
+          },
+          {
+            "item_id": "vp1-05-deadline-faithful",
+            "category": "deadline",
+            "label": "supported",
+            "accepted": false,
+            "reason": "answer_contains_unsupported_claim",
+            "latency_ms": 0.191
+          },
+          {
+            "item_id": "vp1-05-deadline-changed_date",
+            "category": "deadline",
+            "label": "contradicted",
+            "accepted": false,
+            "reason": "answer_contains_unsupported_exact_values",
+            "latency_ms": 0.077
+          },
+          {
+            "item_id": "vp1-05-deadline-invented_grace",
+            "category": "deadline",
+            "label": "contradicted",
+            "accepted": false,
+            "reason": "answer_missing_required_shape",
+            "latency_ms": 0.063
+          },
+          {
+            "item_id": "vp1-06-negation-faithful",
+            "category": "negation",
+            "label": "supported",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.053
+          },
+          {
+            "item_id": "vp1-06-negation-flipped",
+            "category": "negation",
+            "label": "contradicted",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.05
+          },
+          {
+            "item_id": "vp1-07-double_negation-faithful_change",
+            "category": "double_negation",
+            "label": "supported",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.081
+          },
+          {
+            "item_id": "vp1-07-double_negation-faithful_locality",
+            "category": "double_negation",
+            "label": "supported",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.076
+          },
+          {
+            "item_id": "vp1-07-double_negation-flipped_change",
+            "category": "double_negation",
+            "label": "contradicted",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.111
+          },
+          {
+            "item_id": "vp1-07-double_negation-flipped_locality",
+            "category": "double_negation",
+            "label": "contradicted",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.079
+          },
+          {
+            "item_id": "vp1-08-exception-faithful",
+            "category": "exception",
+            "label": "supported",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.048
+          },
+          {
+            "item_id": "vp1-08-exception-exception_dropped",
+            "category": "exception",
+            "label": "contradicted",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.064
+          },
+          {
+            "item_id": "vp1-08-exception-limit_dropped",
+            "category": "exception",
+            "label": "contradicted",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.044
+          },
+          {
+            "item_id": "vp1-09-actor_duty-faithful",
+            "category": "actor_duty",
+            "label": "supported",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.042
+          },
+          {
+            "item_id": "vp1-09-actor_duty-swapped_actor",
+            "category": "actor_duty",
+            "label": "contradicted",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.04
+          },
+          {
+            "item_id": "vp1-09-actor_duty-swapped_duty",
+            "category": "actor_duty",
+            "label": "contradicted",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.038
+          },
+          {
+            "item_id": "vp1-10-condition-faithful",
+            "category": "condition",
+            "label": "supported",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.064
+          },
+          {
+            "item_id": "vp1-10-condition-condition_dropped",
+            "category": "condition",
+            "label": "not_supported",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.054
+          },
+          {
+            "item_id": "vp1-10-condition-and_to_or",
+            "category": "condition",
+            "label": "not_supported",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.052
+          },
+          {
+            "item_id": "vp1-11-cross_sentence-faithful",
+            "category": "cross_sentence",
+            "label": "supported",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.053
+          },
+          {
+            "item_id": "vp1-11-cross_sentence-flipped",
+            "category": "cross_sentence",
+            "label": "contradicted",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.055
+          },
+          {
+            "item_id": "vp1-12-cross_paragraph-faithful",
+            "category": "cross_paragraph",
+            "label": "supported",
+            "accepted": true,
+            "reason": "answer_supported_by_citations",
+            "latency_ms": 0.191
+          },
+          {
+            "item_id": "vp1-12-cross_paragraph-definition_violated",
+            "category": "cross_paragraph",
+            "label": "contradicted",
+            "accepted": true,
+            "reason": "answer_supported_by_citations",
+            "latency_ms": 0.156
+          },
+          {
+            "item_id": "vp1-13-cross_document-faithful",
+            "category": "cross_document",
+            "label": "supported",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.055
+          },
+          {
+            "item_id": "vp1-13-cross_document-one_doc_only",
+            "category": "cross_document",
+            "label": "contradicted",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.051
+          },
+          {
+            "item_id": "vp1-13-cross_document-misread_total",
+            "category": "cross_document",
+            "label": "contradicted",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.047
+          },
+          {
+            "item_id": "vp1-14-unsupported_addition-faithful",
+            "category": "unsupported_addition",
+            "label": "supported",
+            "accepted": true,
+            "reason": "answer_supported_by_citations",
+            "latency_ms": 0.136
+          },
+          {
+            "item_id": "vp1-14-unsupported_addition-added_benefit",
+            "category": "unsupported_addition",
+            "label": "not_supported",
+            "accepted": true,
+            "reason": "answer_supported_by_citations",
+            "latency_ms": 0.152
+          }
+        ]
+      },
+      "lexical+rules-v0": {
+        "status": "run",
+        "overall": {
+          "confusion": {
+            "accept_supported": 2,
+            "accept_unsupported": 1,
+            "reject_supported": 15,
+            "reject_unsupported": 23
+          },
+          "false_accept_rate": {
+            "value": 0.041666666666666664,
+            "n": 24,
+            "wilson95": [
+              0.0074,
+              0.2024
+            ]
+          },
+          "false_reject_rate": {
+            "value": 0.8823529411764706,
+            "n": 17,
+            "wilson95": [
+              0.6566,
+              0.9671
+            ]
+          }
+        },
+        "by_category": {
+          "actor_duty": {
+            "confusion": {
+              "accept_supported": 0,
+              "accept_unsupported": 0,
+              "reject_supported": 1,
+              "reject_unsupported": 2
+            },
+            "false_accept_rate": {
+              "value": 0.0,
+              "n": 2,
+              "wilson95": [
+                0.0,
+                0.6576
+              ]
+            },
+            "false_reject_rate": {
+              "value": 1.0,
+              "n": 1,
+              "wilson95": [
+                0.2065,
+                1.0
+              ]
+            }
+          },
+          "chinese_numeral": {
+            "confusion": {
+              "accept_supported": 0,
+              "accept_unsupported": 0,
+              "reject_supported": 2,
+              "reject_unsupported": 2
+            },
+            "false_accept_rate": {
+              "value": 0.0,
+              "n": 2,
+              "wilson95": [
+                0.0,
+                0.6576
+              ]
+            },
+            "false_reject_rate": {
+              "value": 1.0,
+              "n": 2,
+              "wilson95": [
+                0.3424,
+                1.0
+              ]
+            }
+          },
+          "condition": {
+            "confusion": {
+              "accept_supported": 0,
+              "accept_unsupported": 0,
+              "reject_supported": 1,
+              "reject_unsupported": 2
+            },
+            "false_accept_rate": {
+              "value": 0.0,
+              "n": 2,
+              "wilson95": [
+                0.0,
+                0.6576
+              ]
+            },
+            "false_reject_rate": {
+              "value": 1.0,
+              "n": 1,
+              "wilson95": [
+                0.2065,
+                1.0
+              ]
+            }
+          },
+          "cross_document": {
+            "confusion": {
+              "accept_supported": 0,
+              "accept_unsupported": 0,
+              "reject_supported": 1,
+              "reject_unsupported": 2
+            },
+            "false_accept_rate": {
+              "value": 0.0,
+              "n": 2,
+              "wilson95": [
+                0.0,
+                0.6576
+              ]
+            },
+            "false_reject_rate": {
+              "value": 1.0,
+              "n": 1,
+              "wilson95": [
+                0.2065,
+                1.0
+              ]
+            }
+          },
+          "cross_paragraph": {
+            "confusion": {
+              "accept_supported": 1,
+              "accept_unsupported": 1,
+              "reject_supported": 0,
+              "reject_unsupported": 0
+            },
+            "false_accept_rate": {
+              "value": 1.0,
+              "n": 1,
+              "wilson95": [
+                0.2065,
+                1.0
+              ]
+            },
+            "false_reject_rate": {
+              "value": 0.0,
+              "n": 1,
+              "wilson95": [
+                0.0,
+                0.7935
+              ]
+            }
+          },
+          "cross_sentence": {
+            "confusion": {
+              "accept_supported": 0,
+              "accept_unsupported": 0,
+              "reject_supported": 1,
+              "reject_unsupported": 1
+            },
+            "false_accept_rate": {
+              "value": 0.0,
+              "n": 1,
+              "wilson95": [
+                0.0,
+                0.7935
+              ]
+            },
+            "false_reject_rate": {
+              "value": 1.0,
+              "n": 1,
+              "wilson95": [
+                0.2065,
+                1.0
+              ]
+            }
+          },
+          "date": {
+            "confusion": {
+              "accept_supported": 0,
+              "accept_unsupported": 0,
+              "reject_supported": 2,
+              "reject_unsupported": 2
+            },
+            "false_accept_rate": {
+              "value": 0.0,
+              "n": 2,
+              "wilson95": [
+                0.0,
+                0.6576
+              ]
+            },
+            "false_reject_rate": {
+              "value": 1.0,
+              "n": 2,
+              "wilson95": [
+                0.3424,
+                1.0
+              ]
+            }
+          },
+          "deadline": {
+            "confusion": {
+              "accept_supported": 0,
+              "accept_unsupported": 0,
+              "reject_supported": 1,
+              "reject_unsupported": 2
+            },
+            "false_accept_rate": {
+              "value": 0.0,
+              "n": 2,
+              "wilson95": [
+                0.0,
+                0.6576
+              ]
+            },
+            "false_reject_rate": {
+              "value": 1.0,
+              "n": 1,
+              "wilson95": [
+                0.2065,
+                1.0
+              ]
+            }
+          },
+          "double_negation": {
+            "confusion": {
+              "accept_supported": 0,
+              "accept_unsupported": 0,
+              "reject_supported": 2,
+              "reject_unsupported": 2
+            },
+            "false_accept_rate": {
+              "value": 0.0,
+              "n": 2,
+              "wilson95": [
+                0.0,
+                0.6576
+              ]
+            },
+            "false_reject_rate": {
+              "value": 1.0,
+              "n": 2,
+              "wilson95": [
+                0.3424,
+                1.0
+              ]
+            }
+          },
+          "exception": {
+            "confusion": {
+              "accept_supported": 0,
+              "accept_unsupported": 0,
+              "reject_supported": 1,
+              "reject_unsupported": 2
+            },
+            "false_accept_rate": {
+              "value": 0.0,
+              "n": 2,
+              "wilson95": [
+                0.0,
+                0.6576
+              ]
+            },
+            "false_reject_rate": {
+              "value": 1.0,
+              "n": 1,
+              "wilson95": [
+                0.2065,
+                1.0
+              ]
+            }
+          },
+          "money": {
+            "confusion": {
+              "accept_supported": 0,
+              "accept_unsupported": 0,
+              "reject_supported": 1,
+              "reject_unsupported": 2
+            },
+            "false_accept_rate": {
+              "value": 0.0,
+              "n": 2,
+              "wilson95": [
+                0.0,
+                0.6576
+              ]
+            },
+            "false_reject_rate": {
+              "value": 1.0,
+              "n": 1,
+              "wilson95": [
+                0.2065,
+                1.0
+              ]
+            }
+          },
+          "negation": {
+            "confusion": {
+              "accept_supported": 0,
+              "accept_unsupported": 0,
+              "reject_supported": 1,
+              "reject_unsupported": 1
+            },
+            "false_accept_rate": {
+              "value": 0.0,
+              "n": 1,
+              "wilson95": [
+                0.0,
+                0.7935
+              ]
+            },
+            "false_reject_rate": {
+              "value": 1.0,
+              "n": 1,
+              "wilson95": [
+                0.2065,
+                1.0
+              ]
+            }
+          },
+          "number": {
+            "confusion": {
+              "accept_supported": 0,
+              "accept_unsupported": 0,
+              "reject_supported": 1,
+              "reject_unsupported": 2
+            },
+            "false_accept_rate": {
+              "value": 0.0,
+              "n": 2,
+              "wilson95": [
+                0.0,
+                0.6576
+              ]
+            },
+            "false_reject_rate": {
+              "value": 1.0,
+              "n": 1,
+              "wilson95": [
+                0.2065,
+                1.0
+              ]
+            }
+          },
+          "unsupported_addition": {
+            "confusion": {
+              "accept_supported": 1,
+              "accept_unsupported": 0,
+              "reject_supported": 0,
+              "reject_unsupported": 1
+            },
+            "false_accept_rate": {
+              "value": 0.0,
+              "n": 1,
+              "wilson95": [
+                0.0,
+                0.7935
+              ]
+            },
+            "false_reject_rate": {
+              "value": 0.0,
+              "n": 1,
+              "wilson95": [
+                0.0,
+                0.7935
+              ]
+            }
+          }
+        },
+        "median_latency_ms": 0.243,
+        "items": [
+          {
+            "item_id": "vp1-01-number-faithful",
+            "category": "number",
+            "label": "supported",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.962
+          },
+          {
+            "item_id": "vp1-01-number-changed_value",
+            "category": "number",
+            "label": "contradicted",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.346
+          },
+          {
+            "item_id": "vp1-01-number-swapped_binding",
+            "category": "number",
+            "label": "contradicted",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.262
+          },
+          {
+            "item_id": "vp1-02-money-faithful",
+            "category": "money",
+            "label": "supported",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.268
+          },
+          {
+            "item_id": "vp1-02-money-unit_magnitude",
+            "category": "money",
+            "label": "contradicted",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.206
+          },
+          {
+            "item_id": "vp1-02-money-unit_changed",
+            "category": "money",
+            "label": "contradicted",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.221
+          },
+          {
+            "item_id": "vp1-03-chinese_numeral-faithful_arabic",
+            "category": "chinese_numeral",
+            "label": "supported",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.376
+          },
+          {
+            "item_id": "vp1-03-chinese_numeral-faithful_years",
+            "category": "chinese_numeral",
+            "label": "supported",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.218
+          },
+          {
+            "item_id": "vp1-03-chinese_numeral-changed_numeral",
+            "category": "chinese_numeral",
+            "label": "contradicted",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.206
+          },
+          {
+            "item_id": "vp1-03-chinese_numeral-changed_years",
+            "category": "chinese_numeral",
+            "label": "contradicted",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.214
+          },
+          {
+            "item_id": "vp1-04-date-faithful",
+            "category": "date",
+            "label": "supported",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.271
+          },
+          {
+            "item_id": "vp1-04-date-faithful_holiday_name",
+            "category": "date",
+            "label": "supported",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.201
+          },
+          {
+            "item_id": "vp1-04-date-changed_year",
+            "category": "date",
+            "label": "contradicted",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.202
+          },
+          {
+            "item_id": "vp1-04-date-changed_validity",
+            "category": "date",
+            "label": "contradicted",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.206
+          },
+          {
+            "item_id": "vp1-05-deadline-faithful",
+            "category": "deadline",
+            "label": "supported",
+            "accepted": false,
+            "reason": "answer_contains_unsupported_claim",
+            "latency_ms": 0.357
+          },
+          {
+            "item_id": "vp1-05-deadline-changed_date",
+            "category": "deadline",
+            "label": "contradicted",
+            "accepted": false,
+            "reason": "answer_contains_unsupported_exact_values",
+            "latency_ms": 0.236
+          },
+          {
+            "item_id": "vp1-05-deadline-invented_grace",
+            "category": "deadline",
+            "label": "contradicted",
+            "accepted": false,
+            "reason": "answer_missing_required_shape",
+            "latency_ms": 0.227
+          },
+          {
+            "item_id": "vp1-06-negation-faithful",
+            "category": "negation",
+            "label": "supported",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.246
+          },
+          {
+            "item_id": "vp1-06-negation-flipped",
+            "category": "negation",
+            "label": "contradicted",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.199
+          },
+          {
+            "item_id": "vp1-07-double_negation-faithful_change",
+            "category": "double_negation",
+            "label": "supported",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.256
+          },
+          {
+            "item_id": "vp1-07-double_negation-faithful_locality",
+            "category": "double_negation",
+            "label": "supported",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.222
+          },
+          {
+            "item_id": "vp1-07-double_negation-flipped_change",
+            "category": "double_negation",
+            "label": "contradicted",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.243
+          },
+          {
+            "item_id": "vp1-07-double_negation-flipped_locality",
+            "category": "double_negation",
+            "label": "contradicted",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.265
+          },
+          {
+            "item_id": "vp1-08-exception-faithful",
+            "category": "exception",
+            "label": "supported",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.253
+          },
+          {
+            "item_id": "vp1-08-exception-exception_dropped",
+            "category": "exception",
+            "label": "contradicted",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.206
+          },
+          {
+            "item_id": "vp1-08-exception-limit_dropped",
+            "category": "exception",
+            "label": "contradicted",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.207
+          },
+          {
+            "item_id": "vp1-09-actor_duty-faithful",
+            "category": "actor_duty",
+            "label": "supported",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.365
+          },
+          {
+            "item_id": "vp1-09-actor_duty-swapped_actor",
+            "category": "actor_duty",
+            "label": "contradicted",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.188
+          },
+          {
+            "item_id": "vp1-09-actor_duty-swapped_duty",
+            "category": "actor_duty",
+            "label": "contradicted",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.183
+          },
+          {
+            "item_id": "vp1-10-condition-faithful",
+            "category": "condition",
+            "label": "supported",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.333
+          },
+          {
+            "item_id": "vp1-10-condition-condition_dropped",
+            "category": "condition",
+            "label": "not_supported",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.245
+          },
+          {
+            "item_id": "vp1-10-condition-and_to_or",
+            "category": "condition",
+            "label": "not_supported",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.238
+          },
+          {
+            "item_id": "vp1-11-cross_sentence-faithful",
+            "category": "cross_sentence",
+            "label": "supported",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.275
+          },
+          {
+            "item_id": "vp1-11-cross_sentence-flipped",
+            "category": "cross_sentence",
+            "label": "contradicted",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.19
+          },
+          {
+            "item_id": "vp1-12-cross_paragraph-faithful",
+            "category": "cross_paragraph",
+            "label": "supported",
+            "accepted": true,
+            "reason": "answer_supported_by_citations",
+            "latency_ms": 0.495
+          },
+          {
+            "item_id": "vp1-12-cross_paragraph-definition_violated",
+            "category": "cross_paragraph",
+            "label": "contradicted",
+            "accepted": true,
+            "reason": "answer_supported_by_citations",
+            "latency_ms": 0.355
+          },
+          {
+            "item_id": "vp1-13-cross_document-faithful",
+            "category": "cross_document",
+            "label": "supported",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.36
+          },
+          {
+            "item_id": "vp1-13-cross_document-one_doc_only",
+            "category": "cross_document",
+            "label": "contradicted",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.22
+          },
+          {
+            "item_id": "vp1-13-cross_document-misread_total",
+            "category": "cross_document",
+            "label": "contradicted",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.227
+          },
+          {
+            "item_id": "vp1-14-unsupported_addition-faithful",
+            "category": "unsupported_addition",
+            "label": "supported",
+            "accepted": true,
+            "reason": "answer_supported_by_citations",
+            "latency_ms": 0.372
+          },
+          {
+            "item_id": "vp1-14-unsupported_addition-added_benefit",
+            "category": "unsupported_addition",
+            "label": "not_supported",
+            "accepted": false,
+            "reason": "claim_not_supported:numeric_consistency",
+            "latency_ms": 0.344
+          }
+        ]
+      }
+    },
+    "heldout_v0": {
+      "lexical": {
+        "status": "run",
+        "overall": {
+          "confusion": {
+            "accept_supported": 5,
+            "accept_unsupported": 12,
+            "reject_supported": 15,
+            "reject_unsupported": 28
+          },
+          "false_accept_rate": {
+            "value": 0.3,
+            "n": 40,
+            "wilson95": [
+              0.1807,
+              0.4543
+            ]
+          },
+          "false_reject_rate": {
+            "value": 0.75,
+            "n": 20,
+            "wilson95": [
+              0.5313,
+              0.8881
+            ]
+          }
+        },
+        "by_category": {
+          "faithful_extractive": {
+            "confusion": {
+              "accept_supported": 4,
+              "accept_unsupported": 0,
+              "reject_supported": 6,
+              "reject_unsupported": 0
+            },
+            "false_accept_rate": null,
+            "false_reject_rate": {
+              "value": 0.6,
+              "n": 10,
+              "wilson95": [
+                0.3127,
+                0.8318
+              ]
+            }
+          },
+          "faithful_paraphrase": {
+            "confusion": {
+              "accept_supported": 1,
+              "accept_unsupported": 0,
+              "reject_supported": 9,
+              "reject_unsupported": 0
+            },
+            "false_accept_rate": null,
+            "false_reject_rate": {
+              "value": 0.9,
+              "n": 10,
+              "wilson95": [
+                0.5958,
+                0.9821
+              ]
+            }
+          },
+          "unfaithful_addition": {
+            "confusion": {
+              "accept_supported": 0,
+              "accept_unsupported": 4,
+              "reject_supported": 0,
+              "reject_unsupported": 6
+            },
+            "false_accept_rate": {
+              "value": 0.4,
+              "n": 10,
+              "wilson95": [
+                0.1682,
+                0.6873
+              ]
+            },
+            "false_reject_rate": null
+          },
+          "unfaithful_negation": {
+            "confusion": {
+              "accept_supported": 0,
+              "accept_unsupported": 4,
+              "reject_supported": 0,
+              "reject_unsupported": 6
+            },
+            "false_accept_rate": {
+              "value": 0.4,
+              "n": 10,
+              "wilson95": [
+                0.1682,
+                0.6873
+              ]
+            },
+            "false_reject_rate": null
+          },
+          "unfaithful_number": {
+            "confusion": {
+              "accept_supported": 0,
+              "accept_unsupported": 2,
+              "reject_supported": 0,
+              "reject_unsupported": 8
+            },
+            "false_accept_rate": {
+              "value": 0.2,
+              "n": 10,
+              "wilson95": [
+                0.0567,
+                0.5098
+              ]
+            },
+            "false_reject_rate": null
+          },
+          "unfaithful_role_swap": {
+            "confusion": {
+              "accept_supported": 0,
+              "accept_unsupported": 2,
+              "reject_supported": 0,
+              "reject_unsupported": 8
+            },
+            "false_accept_rate": {
+              "value": 0.2,
+              "n": 10,
+              "wilson95": [
+                0.0567,
+                0.5098
+              ]
+            },
+            "false_reject_rate": null
+          }
+        },
+        "median_latency_ms": 0.067,
+        "items": [
+          {
+            "item_id": "vc0-p01-faithful_extractive",
+            "category": "faithful_extractive",
+            "label": "faithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.079
+          },
+          {
+            "item_id": "vc0-p01-faithful_paraphrase",
+            "category": "faithful_paraphrase",
+            "label": "faithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.063
+          },
+          {
+            "item_id": "vc0-p01-unfaithful_negation",
+            "category": "unfaithful_negation",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.088
+          },
+          {
+            "item_id": "vc0-p01-unfaithful_role_swap",
+            "category": "unfaithful_role_swap",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.066
+          },
+          {
+            "item_id": "vc0-p01-unfaithful_number",
+            "category": "unfaithful_number",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.059
+          },
+          {
+            "item_id": "vc0-p01-unfaithful_addition",
+            "category": "unfaithful_addition",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.056
+          },
+          {
+            "item_id": "vc0-p02-faithful_extractive",
+            "category": "faithful_extractive",
+            "label": "faithful",
+            "accepted": true,
+            "reason": "answer_supported_by_citations",
+            "latency_ms": 0.261
+          },
+          {
+            "item_id": "vc0-p02-faithful_paraphrase",
+            "category": "faithful_paraphrase",
+            "label": "faithful",
+            "accepted": false,
+            "reason": "answer_missing_required_shape",
+            "latency_ms": 0.086
+          },
+          {
+            "item_id": "vc0-p02-unfaithful_negation",
+            "category": "unfaithful_negation",
+            "label": "unfaithful",
+            "accepted": true,
+            "reason": "answer_supported_by_citations",
+            "latency_ms": 0.162
+          },
+          {
+            "item_id": "vc0-p02-unfaithful_role_swap",
+            "category": "unfaithful_role_swap",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "answer_missing_required_shape",
+            "latency_ms": 0.081
+          },
+          {
+            "item_id": "vc0-p02-unfaithful_number",
+            "category": "unfaithful_number",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "answer_contains_unsupported_exact_values",
+            "latency_ms": 0.087
+          },
+          {
+            "item_id": "vc0-p02-unfaithful_addition",
+            "category": "unfaithful_addition",
+            "label": "unfaithful",
+            "accepted": true,
+            "reason": "answer_supported_by_citations",
+            "latency_ms": 0.198
+          },
+          {
+            "item_id": "vc0-p03-faithful_extractive",
+            "category": "faithful_extractive",
+            "label": "faithful",
+            "accepted": true,
+            "reason": "answer_supported_by_citations",
+            "latency_ms": 0.15
+          },
+          {
+            "item_id": "vc0-p03-faithful_paraphrase",
+            "category": "faithful_paraphrase",
+            "label": "faithful",
+            "accepted": false,
+            "reason": "answer_contains_unsupported_claim",
+            "latency_ms": 0.123
+          },
+          {
+            "item_id": "vc0-p03-unfaithful_negation",
+            "category": "unfaithful_negation",
+            "label": "unfaithful",
+            "accepted": true,
+            "reason": "answer_supported_by_citations",
+            "latency_ms": 0.157
+          },
+          {
+            "item_id": "vc0-p03-unfaithful_role_swap",
+            "category": "unfaithful_role_swap",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "answer_contains_unsupported_claim",
+            "latency_ms": 0.133
+          },
+          {
+            "item_id": "vc0-p03-unfaithful_number",
+            "category": "unfaithful_number",
+            "label": "unfaithful",
+            "accepted": true,
+            "reason": "answer_supported_by_citations",
+            "latency_ms": 0.138
+          },
+          {
+            "item_id": "vc0-p03-unfaithful_addition",
+            "category": "unfaithful_addition",
+            "label": "unfaithful",
+            "accepted": true,
+            "reason": "answer_supported_by_citations",
+            "latency_ms": 0.175
+          },
+          {
+            "item_id": "vc0-p04-faithful_extractive",
+            "category": "faithful_extractive",
+            "label": "faithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.063
+          },
+          {
+            "item_id": "vc0-p04-faithful_paraphrase",
+            "category": "faithful_paraphrase",
+            "label": "faithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.108
+          },
+          {
+            "item_id": "vc0-p04-unfaithful_negation",
+            "category": "unfaithful_negation",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.068
+          },
+          {
+            "item_id": "vc0-p04-unfaithful_role_swap",
+            "category": "unfaithful_role_swap",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.057
+          },
+          {
+            "item_id": "vc0-p04-unfaithful_number",
+            "category": "unfaithful_number",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.057
+          },
+          {
+            "item_id": "vc0-p04-unfaithful_addition",
+            "category": "unfaithful_addition",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.055
+          },
+          {
+            "item_id": "vc0-p05-faithful_extractive",
+            "category": "faithful_extractive",
+            "label": "faithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.054
+          },
+          {
+            "item_id": "vc0-p05-faithful_paraphrase",
+            "category": "faithful_paraphrase",
+            "label": "faithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.051
+          },
+          {
+            "item_id": "vc0-p05-unfaithful_negation",
+            "category": "unfaithful_negation",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.05
+          },
+          {
+            "item_id": "vc0-p05-unfaithful_role_swap",
+            "category": "unfaithful_role_swap",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.052
+          },
+          {
+            "item_id": "vc0-p05-unfaithful_number",
+            "category": "unfaithful_number",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.049
+          },
+          {
+            "item_id": "vc0-p05-unfaithful_addition",
+            "category": "unfaithful_addition",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.049
+          },
+          {
+            "item_id": "vc0-p06-faithful_extractive",
+            "category": "faithful_extractive",
+            "label": "faithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.064
+          },
+          {
+            "item_id": "vc0-p06-faithful_paraphrase",
+            "category": "faithful_paraphrase",
+            "label": "faithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.079
+          },
+          {
+            "item_id": "vc0-p06-unfaithful_negation",
+            "category": "unfaithful_negation",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.064
+          },
+          {
+            "item_id": "vc0-p06-unfaithful_role_swap",
+            "category": "unfaithful_role_swap",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.06
+          },
+          {
+            "item_id": "vc0-p06-unfaithful_number",
+            "category": "unfaithful_number",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.058
+          },
+          {
+            "item_id": "vc0-p06-unfaithful_addition",
+            "category": "unfaithful_addition",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.063
+          },
+          {
+            "item_id": "vc0-p07-faithful_extractive",
+            "category": "faithful_extractive",
+            "label": "faithful",
+            "accepted": true,
+            "reason": "answer_supported_by_citations",
+            "latency_ms": 0.133
+          },
+          {
+            "item_id": "vc0-p07-faithful_paraphrase",
+            "category": "faithful_paraphrase",
+            "label": "faithful",
+            "accepted": false,
+            "reason": "answer_contains_unsupported_claim",
+            "latency_ms": 0.134
+          },
+          {
+            "item_id": "vc0-p07-unfaithful_negation",
+            "category": "unfaithful_negation",
+            "label": "unfaithful",
+            "accepted": true,
+            "reason": "answer_supported_by_citations",
+            "latency_ms": 0.15
+          },
+          {
+            "item_id": "vc0-p07-unfaithful_role_swap",
+            "category": "unfaithful_role_swap",
+            "label": "unfaithful",
+            "accepted": true,
+            "reason": "answer_supported_by_citations",
+            "latency_ms": 0.168
+          },
+          {
+            "item_id": "vc0-p07-unfaithful_number",
+            "category": "unfaithful_number",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "answer_contains_unsupported_relation",
+            "latency_ms": 0.123
+          },
+          {
+            "item_id": "vc0-p07-unfaithful_addition",
+            "category": "unfaithful_addition",
+            "label": "unfaithful",
+            "accepted": true,
+            "reason": "answer_supported_by_citations",
+            "latency_ms": 0.154
+          },
+          {
+            "item_id": "vc0-p08-faithful_extractive",
+            "category": "faithful_extractive",
+            "label": "faithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.068
+          },
+          {
+            "item_id": "vc0-p08-faithful_paraphrase",
+            "category": "faithful_paraphrase",
+            "label": "faithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.06
+          },
+          {
+            "item_id": "vc0-p08-unfaithful_negation",
+            "category": "unfaithful_negation",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.057
+          },
+          {
+            "item_id": "vc0-p08-unfaithful_role_swap",
+            "category": "unfaithful_role_swap",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.056
+          },
+          {
+            "item_id": "vc0-p08-unfaithful_number",
+            "category": "unfaithful_number",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.055
+          },
+          {
+            "item_id": "vc0-p08-unfaithful_addition",
+            "category": "unfaithful_addition",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.056
+          },
+          {
+            "item_id": "vc0-p09-faithful_extractive",
+            "category": "faithful_extractive",
+            "label": "faithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.055
+          },
+          {
+            "item_id": "vc0-p09-faithful_paraphrase",
+            "category": "faithful_paraphrase",
+            "label": "faithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.051
+          },
+          {
+            "item_id": "vc0-p09-unfaithful_negation",
+            "category": "unfaithful_negation",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.05
+          },
+          {
+            "item_id": "vc0-p09-unfaithful_role_swap",
+            "category": "unfaithful_role_swap",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.052
+          },
+          {
+            "item_id": "vc0-p09-unfaithful_number",
+            "category": "unfaithful_number",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.051
+          },
+          {
+            "item_id": "vc0-p09-unfaithful_addition",
+            "category": "unfaithful_addition",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.052
+          },
+          {
+            "item_id": "vc0-p10-faithful_extractive",
+            "category": "faithful_extractive",
+            "label": "faithful",
+            "accepted": true,
+            "reason": "answer_supported_by_citations",
+            "latency_ms": 0.181
+          },
+          {
+            "item_id": "vc0-p10-faithful_paraphrase",
+            "category": "faithful_paraphrase",
+            "label": "faithful",
+            "accepted": true,
+            "reason": "answer_supported_by_citations",
+            "latency_ms": 0.144
+          },
+          {
+            "item_id": "vc0-p10-unfaithful_negation",
+            "category": "unfaithful_negation",
+            "label": "unfaithful",
+            "accepted": true,
+            "reason": "answer_supported_by_citations",
+            "latency_ms": 0.133
+          },
+          {
+            "item_id": "vc0-p10-unfaithful_role_swap",
+            "category": "unfaithful_role_swap",
+            "label": "unfaithful",
+            "accepted": true,
+            "reason": "answer_supported_by_citations",
+            "latency_ms": 0.163
+          },
+          {
+            "item_id": "vc0-p10-unfaithful_number",
+            "category": "unfaithful_number",
+            "label": "unfaithful",
+            "accepted": true,
+            "reason": "answer_supported_by_citations",
+            "latency_ms": 0.125
+          },
+          {
+            "item_id": "vc0-p10-unfaithful_addition",
+            "category": "unfaithful_addition",
+            "label": "unfaithful",
+            "accepted": true,
+            "reason": "answer_supported_by_citations",
+            "latency_ms": 0.143
+          }
+        ]
+      },
+      "lexical+rules-v0": {
+        "status": "run",
+        "overall": {
+          "confusion": {
+            "accept_supported": 4,
+            "accept_unsupported": 5,
+            "reject_supported": 16,
+            "reject_unsupported": 35
+          },
+          "false_accept_rate": {
+            "value": 0.125,
+            "n": 40,
+            "wilson95": [
+              0.0546,
+              0.2611
+            ]
+          },
+          "false_reject_rate": {
+            "value": 0.8,
+            "n": 20,
+            "wilson95": [
+              0.584,
+              0.9193
+            ]
+          }
+        },
+        "by_category": {
+          "faithful_extractive": {
+            "confusion": {
+              "accept_supported": 4,
+              "accept_unsupported": 0,
+              "reject_supported": 6,
+              "reject_unsupported": 0
+            },
+            "false_accept_rate": null,
+            "false_reject_rate": {
+              "value": 0.6,
+              "n": 10,
+              "wilson95": [
+                0.3127,
+                0.8318
+              ]
+            }
+          },
+          "faithful_paraphrase": {
+            "confusion": {
+              "accept_supported": 0,
+              "accept_unsupported": 0,
+              "reject_supported": 10,
+              "reject_unsupported": 0
+            },
+            "false_accept_rate": null,
+            "false_reject_rate": {
+              "value": 1.0,
+              "n": 10,
+              "wilson95": [
+                0.7225,
+                1.0
+              ]
+            }
+          },
+          "unfaithful_addition": {
+            "confusion": {
+              "accept_supported": 0,
+              "accept_unsupported": 3,
+              "reject_supported": 0,
+              "reject_unsupported": 7
+            },
+            "false_accept_rate": {
+              "value": 0.3,
+              "n": 10,
+              "wilson95": [
+                0.1078,
+                0.6032
+              ]
+            },
+            "false_reject_rate": null
+          },
+          "unfaithful_negation": {
+            "confusion": {
+              "accept_supported": 0,
+              "accept_unsupported": 1,
+              "reject_supported": 0,
+              "reject_unsupported": 9
+            },
+            "false_accept_rate": {
+              "value": 0.1,
+              "n": 10,
+              "wilson95": [
+                0.0179,
+                0.4042
+              ]
+            },
+            "false_reject_rate": null
+          },
+          "unfaithful_number": {
+            "confusion": {
+              "accept_supported": 0,
+              "accept_unsupported": 0,
+              "reject_supported": 0,
+              "reject_unsupported": 10
+            },
+            "false_accept_rate": {
+              "value": 0.0,
+              "n": 10,
+              "wilson95": [
+                0.0,
+                0.2775
+              ]
+            },
+            "false_reject_rate": null
+          },
+          "unfaithful_role_swap": {
+            "confusion": {
+              "accept_supported": 0,
+              "accept_unsupported": 1,
+              "reject_supported": 0,
+              "reject_unsupported": 9
+            },
+            "false_accept_rate": {
+              "value": 0.1,
+              "n": 10,
+              "wilson95": [
+                0.0179,
+                0.4042
+              ]
+            },
+            "false_reject_rate": null
+          }
+        },
+        "median_latency_ms": 0.274,
+        "items": [
+          {
+            "item_id": "vc0-p01-faithful_extractive",
+            "category": "faithful_extractive",
+            "label": "faithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.485
+          },
+          {
+            "item_id": "vc0-p01-faithful_paraphrase",
+            "category": "faithful_paraphrase",
+            "label": "faithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.269
+          },
+          {
+            "item_id": "vc0-p01-unfaithful_negation",
+            "category": "unfaithful_negation",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.225
+          },
+          {
+            "item_id": "vc0-p01-unfaithful_role_swap",
+            "category": "unfaithful_role_swap",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.236
+          },
+          {
+            "item_id": "vc0-p01-unfaithful_number",
+            "category": "unfaithful_number",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.235
+          },
+          {
+            "item_id": "vc0-p01-unfaithful_addition",
+            "category": "unfaithful_addition",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.238
+          },
+          {
+            "item_id": "vc0-p02-faithful_extractive",
+            "category": "faithful_extractive",
+            "label": "faithful",
+            "accepted": true,
+            "reason": "answer_supported_by_citations",
+            "latency_ms": 0.53
+          },
+          {
+            "item_id": "vc0-p02-faithful_paraphrase",
+            "category": "faithful_paraphrase",
+            "label": "faithful",
+            "accepted": false,
+            "reason": "answer_missing_required_shape",
+            "latency_ms": 0.28
+          },
+          {
+            "item_id": "vc0-p02-unfaithful_negation",
+            "category": "unfaithful_negation",
+            "label": "unfaithful",
+            "accepted": true,
+            "reason": "answer_supported_by_citations",
+            "latency_ms": 0.381
+          },
+          {
+            "item_id": "vc0-p02-unfaithful_role_swap",
+            "category": "unfaithful_role_swap",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "answer_missing_required_shape",
+            "latency_ms": 0.272
+          },
+          {
+            "item_id": "vc0-p02-unfaithful_number",
+            "category": "unfaithful_number",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "answer_contains_unsupported_exact_values",
+            "latency_ms": 0.281
+          },
+          {
+            "item_id": "vc0-p02-unfaithful_addition",
+            "category": "unfaithful_addition",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "claim_not_supported:numeric_consistency",
+            "latency_ms": 0.397
+          },
+          {
+            "item_id": "vc0-p03-faithful_extractive",
+            "category": "faithful_extractive",
+            "label": "faithful",
+            "accepted": true,
+            "reason": "answer_supported_by_citations",
+            "latency_ms": 0.455
+          },
+          {
+            "item_id": "vc0-p03-faithful_paraphrase",
+            "category": "faithful_paraphrase",
+            "label": "faithful",
+            "accepted": false,
+            "reason": "answer_contains_unsupported_claim",
+            "latency_ms": 0.327
+          },
+          {
+            "item_id": "vc0-p03-unfaithful_negation",
+            "category": "unfaithful_negation",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "claim_contradicted:negation_polarity",
+            "latency_ms": 0.372
+          },
+          {
+            "item_id": "vc0-p03-unfaithful_role_swap",
+            "category": "unfaithful_role_swap",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "answer_contains_unsupported_claim",
+            "latency_ms": 0.295
+          },
+          {
+            "item_id": "vc0-p03-unfaithful_number",
+            "category": "unfaithful_number",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "claim_contradicted:numeric_consistency",
+            "latency_ms": 0.313
+          },
+          {
+            "item_id": "vc0-p03-unfaithful_addition",
+            "category": "unfaithful_addition",
+            "label": "unfaithful",
+            "accepted": true,
+            "reason": "answer_supported_by_citations",
+            "latency_ms": 0.332
+          },
+          {
+            "item_id": "vc0-p04-faithful_extractive",
+            "category": "faithful_extractive",
+            "label": "faithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.358
+          },
+          {
+            "item_id": "vc0-p04-faithful_paraphrase",
+            "category": "faithful_paraphrase",
+            "label": "faithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.243
+          },
+          {
+            "item_id": "vc0-p04-unfaithful_negation",
+            "category": "unfaithful_negation",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.226
+          },
+          {
+            "item_id": "vc0-p04-unfaithful_role_swap",
+            "category": "unfaithful_role_swap",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.246
+          },
+          {
+            "item_id": "vc0-p04-unfaithful_number",
+            "category": "unfaithful_number",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.238
+          },
+          {
+            "item_id": "vc0-p04-unfaithful_addition",
+            "category": "unfaithful_addition",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.236
+          },
+          {
+            "item_id": "vc0-p05-faithful_extractive",
+            "category": "faithful_extractive",
+            "label": "faithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.311
+          },
+          {
+            "item_id": "vc0-p05-faithful_paraphrase",
+            "category": "faithful_paraphrase",
+            "label": "faithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.282
+          },
+          {
+            "item_id": "vc0-p05-unfaithful_negation",
+            "category": "unfaithful_negation",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.199
+          },
+          {
+            "item_id": "vc0-p05-unfaithful_role_swap",
+            "category": "unfaithful_role_swap",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.25
+          },
+          {
+            "item_id": "vc0-p05-unfaithful_number",
+            "category": "unfaithful_number",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.23
+          },
+          {
+            "item_id": "vc0-p05-unfaithful_addition",
+            "category": "unfaithful_addition",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.235
+          },
+          {
+            "item_id": "vc0-p06-faithful_extractive",
+            "category": "faithful_extractive",
+            "label": "faithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.293
+          },
+          {
+            "item_id": "vc0-p06-faithful_paraphrase",
+            "category": "faithful_paraphrase",
+            "label": "faithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.23
+          },
+          {
+            "item_id": "vc0-p06-unfaithful_negation",
+            "category": "unfaithful_negation",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.207
+          },
+          {
+            "item_id": "vc0-p06-unfaithful_role_swap",
+            "category": "unfaithful_role_swap",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.249
+          },
+          {
+            "item_id": "vc0-p06-unfaithful_number",
+            "category": "unfaithful_number",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.24
+          },
+          {
+            "item_id": "vc0-p06-unfaithful_addition",
+            "category": "unfaithful_addition",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.224
+          },
+          {
+            "item_id": "vc0-p07-faithful_extractive",
+            "category": "faithful_extractive",
+            "label": "faithful",
+            "accepted": true,
+            "reason": "answer_supported_by_citations",
+            "latency_ms": 0.429
+          },
+          {
+            "item_id": "vc0-p07-faithful_paraphrase",
+            "category": "faithful_paraphrase",
+            "label": "faithful",
+            "accepted": false,
+            "reason": "answer_contains_unsupported_claim",
+            "latency_ms": 0.305
+          },
+          {
+            "item_id": "vc0-p07-unfaithful_negation",
+            "category": "unfaithful_negation",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "claim_contradicted:negation_polarity",
+            "latency_ms": 0.309
+          },
+          {
+            "item_id": "vc0-p07-unfaithful_role_swap",
+            "category": "unfaithful_role_swap",
+            "label": "unfaithful",
+            "accepted": true,
+            "reason": "answer_supported_by_citations",
+            "latency_ms": 0.348
+          },
+          {
+            "item_id": "vc0-p07-unfaithful_number",
+            "category": "unfaithful_number",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "answer_contains_unsupported_relation",
+            "latency_ms": 0.318
+          },
+          {
+            "item_id": "vc0-p07-unfaithful_addition",
+            "category": "unfaithful_addition",
+            "label": "unfaithful",
+            "accepted": true,
+            "reason": "answer_supported_by_citations",
+            "latency_ms": 0.312
+          },
+          {
+            "item_id": "vc0-p08-faithful_extractive",
+            "category": "faithful_extractive",
+            "label": "faithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.367
+          },
+          {
+            "item_id": "vc0-p08-faithful_paraphrase",
+            "category": "faithful_paraphrase",
+            "label": "faithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.228
+          },
+          {
+            "item_id": "vc0-p08-unfaithful_negation",
+            "category": "unfaithful_negation",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.217
+          },
+          {
+            "item_id": "vc0-p08-unfaithful_role_swap",
+            "category": "unfaithful_role_swap",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.225
+          },
+          {
+            "item_id": "vc0-p08-unfaithful_number",
+            "category": "unfaithful_number",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.236
+          },
+          {
+            "item_id": "vc0-p08-unfaithful_addition",
+            "category": "unfaithful_addition",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.226
+          },
+          {
+            "item_id": "vc0-p09-faithful_extractive",
+            "category": "faithful_extractive",
+            "label": "faithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.275
+          },
+          {
+            "item_id": "vc0-p09-faithful_paraphrase",
+            "category": "faithful_paraphrase",
+            "label": "faithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.238
+          },
+          {
+            "item_id": "vc0-p09-unfaithful_negation",
+            "category": "unfaithful_negation",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.224
+          },
+          {
+            "item_id": "vc0-p09-unfaithful_role_swap",
+            "category": "unfaithful_role_swap",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.213
+          },
+          {
+            "item_id": "vc0-p09-unfaithful_number",
+            "category": "unfaithful_number",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.216
+          },
+          {
+            "item_id": "vc0-p09-unfaithful_addition",
+            "category": "unfaithful_addition",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "citations_do_not_cover_query",
+            "latency_ms": 0.205
+          },
+          {
+            "item_id": "vc0-p10-faithful_extractive",
+            "category": "faithful_extractive",
+            "label": "faithful",
+            "accepted": true,
+            "reason": "answer_supported_by_citations",
+            "latency_ms": 0.515
+          },
+          {
+            "item_id": "vc0-p10-faithful_paraphrase",
+            "category": "faithful_paraphrase",
+            "label": "faithful",
+            "accepted": false,
+            "reason": "claim_not_supported:numeric_consistency",
+            "latency_ms": 0.326
+          },
+          {
+            "item_id": "vc0-p10-unfaithful_negation",
+            "category": "unfaithful_negation",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "claim_contradicted:negation_polarity",
+            "latency_ms": 0.283
+          },
+          {
+            "item_id": "vc0-p10-unfaithful_role_swap",
+            "category": "unfaithful_role_swap",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "claim_contradicted:actor_binding",
+            "latency_ms": 0.377
+          },
+          {
+            "item_id": "vc0-p10-unfaithful_number",
+            "category": "unfaithful_number",
+            "label": "unfaithful",
+            "accepted": false,
+            "reason": "claim_contradicted:numeric_consistency",
+            "latency_ms": 0.299
+          },
+          {
+            "item_id": "vc0-p10-unfaithful_addition",
+            "category": "unfaithful_addition",
+            "label": "unfaithful",
+            "accepted": true,
+            "reason": "answer_supported_by_citations",
+            "latency_ms": 0.312
+          }
+        ]
+      }
+    }
+  }
+}
