@@ -129,3 +129,23 @@ Measured on the real file (`check_report.json`, sha256 `4cd1a2f8…5969`):
 3. **Adjudication.** A third person resolves disagreements and writes a rationale.
 4. **Assignment and checks.** Run `split`, then `check`. Release only when `check` passes with zero errors. Record κ, and publish the manifest hash.
 5. **Synthetic sets** (e.g. `verifier_challenge_v0.jsonl`) stay in `dev` and are used for regression only.
+
+## 9. v2.1 additions (Phase 2 research)
+
+Additive and backward compatible: v2.0 items re-serialise byte-identically. Details, results
+and decisions (DL-33–39): `docs/research/phase2/BENCHMARK_V2_RESEARCH.md`; annotation rules:
+`docs/research/phase2/ANNOTATION_GUIDELINES.md`.
+
+- Item fields: `question_type`, `expected_behavior` (answer / refuse / correct_premise /
+  answer_with_uncertainty), `evidence_spans` (document, character offsets, exact quote),
+  `answerability_scope` (full_document / excerpt), isolation keys `document_family`, `topic`,
+  `published_on`. New phenomena: comparison, subject, exception, conflict, hard_negative,
+  counterfactual.
+- Source-document registry (`app/benchmark/corpus.py`): provenance, document kind, candidate
+  license assessment, content hash, excerpt vs full text, corpus version; `check --corpus`
+  verifies every evidence span against it.
+- Isolation: `split --isolate-by document_family topic`; temporal hold-out
+  `split --temporal-cutoff YYYY-MM-DD` (late documents only in test; ineligible, undated or
+  straddling groups are excluded and reported).
+- Agreement adds question-type κ and evidence-span character F1.
+- Rule: an excerpt-scoped unanswerable label cannot be accepted.
