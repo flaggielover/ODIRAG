@@ -147,3 +147,8 @@ def test_pool_and_pack_coverage_are_separate() -> None:
     assert row["pool_doc_complete"] and row["pool_chunk_complete"]
     assert not row["doc_complete"] and not row["chunk_complete"]
     assert row["doc_recall"] == 0.5 and row["chunk_recall"] == 0.5
+
+
+def test_literal_parts_are_not_counted_as_rewrites() -> None:
+    query = "甲办法何时施行？另外，乙通知由谁印发？"
+    assert EXP.literal_parts(query) == {query, "甲办法何时施行", "乙通知由谁印发"}

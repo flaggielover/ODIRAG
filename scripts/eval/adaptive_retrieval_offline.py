@@ -461,12 +461,23 @@ def _metrics(
     }
 
 
+_PARTS = re.compile(r"[？?；;]+")
+_CONNECTOR = re.compile(r"^(?:另外|此外|还有|以及|并且|同时|那么|那|再问一下)[，,、]?")
+
+
+def literal_parts(query: str) -> set[str]:
+    """The query and its question parts as written; any other sub-query is a rewrite."""
+
+    parts = {_CONNECTOR.sub("", part.strip(" ，,。")) for part in _PARTS.split(query)}
+    return {query} | {part for part in parts if part}
+
+
 def _row(query: dict[str, Any], result: Any) -> dict[str, Any]:
     trace = result.trace
     termination = trace.get("termination", {})
     relevant = set(query["relevant"])
     sources = trace.get("hit_sources", {})
-    literal = {query["query"], *trace.get("subqueries", [])[:1]}
+    literal = literal_parts(query["query"])
     rewritten_only = [
         chunk_id
         for chunk_id, found_by in sources.items()
