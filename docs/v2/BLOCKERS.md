@@ -2,17 +2,19 @@
 
 每项包括：阻塞内容、影响、本阶段的替代做法，以及解除阻塞需要的条件。
 
-## B-01 没有 PostgreSQL、Docker 或生产数据库
+## B-01 没有 Docker 或生产数据库（PostgreSQL 已在本地验证）
 
-- **影响**：
-  - 迁移 0013、0014 只在 SQLite 上验证过：升级、`alembic check` 无漂移、降级到 0002 再升级。
-  - PostgreSQL 特有行为（并发写 `evaluation_question_results`、`server_default` 的 JSON 字面量、索引）未在真实 PG 上执行。
-  - `scripts/validate-nginx-configs.sh` 需要 Docker，未能运行。
-- **替代做法**：用本地 apt 安装的 nginx 1.24 执行 `nginx -t`。由于沙箱不支持 IPv6 listen，测试时去掉了 `[::]` 行。
+- **已解除的部分**：在本地 apt 安装的 PostgreSQL 16 上完成了以下验证（PHASE_1_VALIDATION §1）：
+  - 迁移升级、`alembic check`、降级与再升级；
+  - 0013、0014 对历史数据的回填；
+  - 全部后端测试（695 passed），包括每题独立 session 的并发评测。
+- **仍未覆盖**：
+  - 生产 PG 的版本、扩展和数据量下的迁移耗时与锁表时间。0013 给 `query_traces` 增加列和索引，大表上需要评估维护窗口。
+  - 仓库 CI 的迁移冒烟测试使用 SQLite，PostgreSQL 不在 CI 覆盖范围内。
+  - `scripts/validate-nginx-configs.sh` 与容器构建需要 Docker，本地未运行，交给 PR 上的 CI。
 - **解除条件**：
-  1. 在 CI 或预发 PG 上执行 `alembic upgrade head`，当前 head 为 `0014_evaluation_reproducibility`；
-  2. 执行 `alembic check`；
-  3. 运行一次 `POST /evaluations/jobs`，设置 `concurrency=2`。
+  1. 在预发 PG 的生产数据副本上执行 `alembic upgrade head`（当前 head 为 `0014_evaluation_reproducibility`），记录耗时；
+  2. 运行一次 `POST /evaluations/jobs`，设置 `concurrency=2`。
 
 ## B-02 没有真实 LLM、嵌入或 rerank 服务，也没有凭据
 

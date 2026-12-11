@@ -9,7 +9,7 @@ Data sets (both synthetic, single-author, NOT independent evaluation data):
   dev      scripts/audit/probe_answer_validator.py passages (the rules were
            designed while looking at these; results are optimistic by design)
   heldout  data/evaluation/v2/verifier_challenge_v0.jsonl (pre-registered in
-           commit a90f712 before the rules existed; same author, so still
+           commit 2f4c1f2 before the rules existed; same author, so still
            optimistic, but not tuned against)
 
 Usage (repo root):

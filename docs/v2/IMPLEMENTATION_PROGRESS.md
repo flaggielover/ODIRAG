@@ -1,6 +1,6 @@
 # ODIRAG 2.0 Phase 1 实施进度
 
-- 分支：`claude/trusting-turing-iiwjfs`。审计基线：`9abc7ef`。未修改 `master`，未部署。
+- 分支：`claude/trusting-turing-iiwjfs`。审计基线：`c6f3153`。未修改 `master`，未部署。
 - 证据等级沿用审计约定：**[V]** 本会话中由代码或命令验证；**[I]** 推断；**[未验证]** 环境不具备条件。
 - 运行结果与前后对比见 `PHASE_1_VALIDATION.md`。决策理由见 `DECISION_LOG.md`。阻塞项见 `BLOCKERS.md`。
 
@@ -8,14 +8,15 @@
 
 | 提交 | 任务 | 内容 |
 | --- | --- | --- |
-| `eddf797` | A（P1-1，S-02） | 统一输出 URL 策略、安全 Markdown 渲染、严格 CSP、安全回归测试 |
-| `e94d23a` | C（P2-2，A-03） | 每个 chat 请求（含失败请求）都落 trace：outcome、失败分类、分阶段状态、聚合接口 |
-| `a90f712` | E（预注册） | 合成校验器挑战集 v0（60 条），在原型实现之前提交并记录 sha256 |
-| `95a53c7` | E | 可替换的答案校验策略、rules-v0 原型、shadow 模式、审计误放与误拒用例回归 |
-| `46523e2` | B（P1-6，D-05） | 评测 runner 的并发、超时、重试与断点；指标分母修正；带标签的结果分类 |
-| `eeeb6bb` | B（P1-6，D-02、R-05、A-04、D-07） | 生产评测协议、可复现记录、异步任务与续跑、配置对比、配对比较 |
-| `e3250af` | D | Benchmark V2 schema、泄漏检查、按组划分、Legacy 导入 |
-| 本提交 | 文档 | 进度、决策、阻塞、验证报告；校验器离线实验结果 |
+| `d3bbd44` | A（P1-1，S-02） | 统一输出 URL 策略、安全 Markdown 渲染、严格 CSP、安全回归测试 |
+| `e061885` | C（P2-2，A-03） | 每个 chat 请求（含失败请求）都落 trace：outcome、失败分类、分阶段状态、聚合接口 |
+| `2f4c1f2` | E（预注册） | 合成校验器挑战集 v0（60 条），在原型实现之前提交并记录 sha256 |
+| `4b5d6af` | E | 可替换的答案校验策略、rules-v0 原型、shadow 模式、审计误放与误拒用例回归 |
+| `206c9dd` | B（P1-6，D-05） | 评测 runner 的并发、超时、重试与断点；指标分母修正；带标签的结果分类 |
+| `f5b399a` | B（P1-6，D-02、R-05、A-04、D-07） | 生产评测协议、可复现记录、异步任务与续跑、配置对比、配对比较 |
+| `2fe802e` | D | Benchmark V2 schema、泄漏检查、按组划分、Legacy 导入 |
+| `435dfa7` | 文档 | 进度、决策、阻塞、验证报告；校验器离线实验结果 |
+| 本提交 | 文档 | 提交署名改写后的哈希对照；PostgreSQL 16 与 e2e 补充验证 |
 
 ## A. 输出安全（P1-1）：已完成，组件级验证
 
@@ -123,3 +124,30 @@
 | D-05 Recall@10 基于截断后的 `final_results` | 未修 | 需要从检索引擎暴露独立的 top-10 排序，改动检索接口（DL-11） |
 | D-05 answer point 子串匹配 | 未修 | 需要人工答案点或语义匹配，依赖 V2 标注（DL-11） |
 | 真实语料与真实模型上的评测数字 | 阻塞 | 见 BLOCKERS B-01 到 B-03 |
+
+## 提交哈希对照（署名改写）
+
+这 9 个提交最初的 author 是 `Claude <noreply@anthropic.com>`，因为容器内的 git 配置如此，导致提交无法关联到仓库所有者的 GitHub 账号。合并前按所有者要求，把 author 改写为 `flaggielover <147484578+flaggielover@users.noreply.github.com>`（GitHub noreply 地址）。
+
+改写时保持不变的内容：
+- committer：仍为 Claude；
+- author 日期与 committer 日期；
+- 提交说明，包括 `Co-Authored-By: Claude` trailer；
+- 每个提交的文件树，已逐一核对完全相同。
+
+因此只有哈希改变。文档中的引用已改为新哈希，旧哈希如下，便于对照已有讨论记录：
+
+| 旧哈希 | 新哈希 | 提交 |
+| --- | --- | --- |
+| `9abc7ef` | `c6f3153` | 审计文档（审计基线） |
+| `eddf797` | `d3bbd44` | A 输出安全 |
+| `e94d23a` | `e061885` | C 可观测性 |
+| `a90f712` | `2f4c1f2` | E 预注册挑战集 |
+| `95a53c7` | `4b5d6af` | E 校验器与 shadow |
+| `46523e2` | `206c9dd` | B runner 与指标 |
+| `eeeb6bb` | `f5b399a` | B 协议与可复现评测 |
+| `e3250af` | `2fe802e` | D Benchmark V2 |
+| `50de927` | `435dfa7` | Phase 1 文档 |
+
+`docs/v2/results/verifier_shadow_offline_v0.json` 中的 `code_version` 是实验运行时记录的旧哈希 `95a53c7…`。它对应新提交 `4b5d6af`，两者文件树相同。这是原始实验输出，因此保留原值不改。
+

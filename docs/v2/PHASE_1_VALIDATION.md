@@ -1,13 +1,13 @@
 # ODIRAG 2.0 Phase 1 验证报告
 
-- 分支：`claude/trusting-turing-iiwjfs`。基线：`9abc7ef`（审计提交，代码与 `master` 的 `d85b954` 相同）。
+- 分支：`claude/trusting-turing-iiwjfs`。基线：`c6f3153`（审计提交，代码与 `master` 的 `d85b954` 相同）。
 - 环境：Python 3.12；SQLite（aiosqlite）；本地向量存储和确定性的嵌入/rerank 测试部署；Node 22；Chromium（Playwright）；nginx 1.24（apt）。
-- 没有 PostgreSQL、Docker、真实模型或生产数据（见 BLOCKERS）。
+- 本地安装了 PostgreSQL 16，用于迁移与测试验证（见 §1）。没有 Docker、真实模型或生产数据（见 BLOCKERS）。
 - 下面的数字都来自本会话中实际执行的命令。**没有任何结果来自 mock 的模型评测。**
 
 ## 1. 工程检查
 
-| 检查 | 基线 `9abc7ef` | Phase 1 HEAD | 命令 |
+| 检查 | 基线 `c6f3153` | Phase 1 HEAD | 命令 |
 | --- | --- | --- | --- |
 | 后端测试 | 531 passed | **695 passed, 6 xfailed**（strict） | `cd backend && pytest -q tests` |
 | ruff / black | 通过 | 通过 | `ruff check . && black --check .` |
@@ -17,6 +17,11 @@
 | 前端单测 | 18 | **62**（9 个文件） | `npx vitest run` |
 | 前端构建 | 通过 | 通过 | `npm run build` |
 | nginx 语法 | — | 两套配置 `nginx -t` 通过（测试时去掉 IPv6 listen） | 本地 nginx |
+| 迁移（**PostgreSQL 16**，本地 apt 安装） | — | 升级到 0014，`alembic check` 无漂移，降级到 0002 后可再升级 | 同上，`ODIRAG_DATABASE_URL=postgresql+asyncpg://…` |
+| 0013/0014 回填（PostgreSQL） | — | 在 0012 状态插入历史行后升级：`refusal=true/false` 的 trace 回填为 `refused`/`answered`；已完成 run 为 `completed`、未完成 run 为 `interrupted`，两者 `protocol` 都是 `legacy_oracle_filters` | `alembic downgrade 0012…` 后插入数据，再 `upgrade head` |
+| 后端测试（**PostgreSQL 16**） | — | **695 passed, 6 xfailed**；每个测试使用独立的新数据库（共 115 个），包括 `concurrency=2` 每题独立 session 的评测测试 | 临时插件把测试的内存 SQLite URL 替换为新 PG 库，不改仓库 |
+| `deploy/production/tests/test_release_integrity.py` | — | 5 passed | CI 同款命令 |
+| 前端 e2e（Playwright，fixture-backed） | — | 10 passed，1 skipped（live-stack 需要真实部署） | `npx playwright test`，指向预装的 Chromium |
 
 6 个 xfail 都是 strict，用来固定审计 E-02 中已知的 lexical 校验器缺陷：4 个误放、1 个改写误拒、1 个中文数字编造。lexical 被修好时，这些测试会失败，以提醒移除 xfail。
 
