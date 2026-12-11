@@ -127,9 +127,13 @@ def _report(rows: list[tuple[str, bool, bool, bool]]) -> dict[str, object]:
         "questions": [
             {
                 "question_id": qid,
+                "question": f"question {qid}",
                 "should_refuse": should_refuse,
                 "refused": refused,
                 "expected_chunk_ids": [] if should_refuse else ["c"],
+                "expected_document_ids": [],
+                "expected_answer_points": [],
+                "expected_filters": {},
                 "metrics": {"refusal_correct": float(correct), "chunk_hit": 1.0},
                 "evaluation_failed": False,
             }

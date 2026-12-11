@@ -4,10 +4,18 @@ Aggregate deltas alone cannot say whether a change is noise. For each binary
 per-question metric this reports the discordant pairs, an exact McNemar
 p-value and a seeded paired-bootstrap CI of the rate difference, all computed
 only over questions where the metric is defined in *both* runs.
+
+A pair is the same measurement item in both runs, not merely the same id:
+the question text and every Gold label must be identical (``item_fingerprint``).
+Questions that share an id but differ, or whose report lacks those fields,
+are listed in ``excluded_from_pairing`` and left out of every paired
+statistic.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -23,6 +31,63 @@ from app.evaluation.statistics import (
 )
 
 BOOTSTRAP_ITERATIONS = 2000
+
+# Report fields that define an evaluation item: what is asked and what counts
+# as correct. Present in every report question payload since 85d4bdb.
+ITEM_FIELDS = (
+    "question",
+    "expected_document_ids",
+    "expected_chunk_ids",
+    "expected_answer_points",
+    "expected_filters",
+    "should_refuse",
+)
+_UNORDERED_FIELDS = frozenset(
+    {"expected_document_ids", "expected_chunk_ids", "expected_answer_points"}
+)
+
+
+def item_fingerprint(question: Mapping[str, Any]) -> str | None:
+    """Hash of a report question's text and Gold labels; None if any is missing."""
+
+    if any(field not in question for field in ITEM_FIELDS):
+        return None
+    item = {
+        field: (
+            sorted(str(value) for value in question[field] or ())
+            if field in _UNORDERED_FIELDS
+            else question[field]
+        )
+        for field in ITEM_FIELDS
+    }
+    encoded = json.dumps(item, ensure_ascii=False, sort_keys=True, default=str)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def strict_pairs(
+    baseline: Mapping[str, Mapping[str, Any]], candidate: Mapping[str, Mapping[str, Any]]
+) -> tuple[list[str], dict[str, list[str]]]:
+    """Question ids present in both runs with an identical, verifiable item."""
+
+    paired: list[str] = []
+    changed: list[str] = []
+    unverifiable: list[str] = []
+    for qid in baseline:
+        if qid not in candidate:
+            continue
+        left = item_fingerprint(baseline[qid])
+        right = item_fingerprint(candidate[qid])
+        if left is None or right is None:
+            unverifiable.append(qid)
+        elif left != right:
+            changed.append(qid)
+        else:
+            paired.append(qid)
+    return paired, {
+        "changed_question_ids": sorted(changed),
+        "unverifiable_question_ids": sorted(unverifiable),
+    }
+
 
 # name -> (defined?, success?) evaluated on one report question payload.
 _QuestionPredicate = Callable[[Mapping[str, Any]], bool]
@@ -88,7 +153,8 @@ def compare_reports_v2(
     right = _v2_questions(candidate)
     if not left or not right:
         return {"available": False, "reason": "a report has no metrics_v2 (spec 1 run)"}
-    shared = [qid for qid in left if qid in right]
+    verified, excluded = strict_pairs(_questions(baseline), _questions(candidate))
+    shared = [qid for qid in left if qid in right and qid in set(verified)]
     results: dict[str, Any] = {}
     for name in metrics:
         a: list[float] = []
@@ -135,7 +201,9 @@ def compare_reports_v2(
     return {
         "available": True,
         "metric_spec_version": METRIC_SPEC_VERSION,
-        "shared_question_count": len(shared),
+        "shared_question_count": sum(1 for qid in left if qid in right),
+        "paired_question_count": len(shared),
+        "excluded_from_pairing": excluded,
         "metrics": results,
         "notes": [
             "cluster_bootstrap resamples whole clusters and is the interval to report; "
@@ -163,11 +231,12 @@ def compare_reports(
     base_questions = _questions(baseline)
     cand_questions = _questions(candidate)
     shared = [qid for qid in base_questions if qid in cand_questions]
+    verified, excluded = strict_pairs(base_questions, cand_questions)
     paired: dict[str, Any] = {}
     for name, (defined, success) in PAIRED_METRICS.items():
         a: list[float] = []
         b: list[float] = []
-        for qid in shared:
+        for qid in verified:
             left, right = base_questions[qid], cand_questions[qid]
             if _failed(left) or _failed(right) or not (defined(left) and defined(right)):
                 continue
@@ -193,6 +262,8 @@ def compare_reports(
     }
     return {
         "shared_question_count": len(shared),
+        "paired_question_count": len(verified),
+        "excluded_from_pairing": excluded,
         "baseline_only_question_ids": sorted(set(base_questions) - set(cand_questions)),
         "candidate_only_question_ids": sorted(set(cand_questions) - set(base_questions)),
         "paired": paired,
@@ -200,6 +271,8 @@ def compare_reports(
         "aggregate_deltas": deltas,
         "notes": [
             "Paired statistics use only questions evaluated without runtime error in both runs.",
+            "A pair is the same item in both runs: same id, same question text and Gold "
+            "labels. Questions listed in excluded_from_pairing are in no paired statistic.",
             "mcnemar_p is two-sided exact; bootstrap is a seeded 95% CI of candidate - baseline.",
             "Aggregate deltas are descriptive and are not significance tests.",
         ],

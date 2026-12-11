@@ -533,7 +533,8 @@ class EvaluationApplicationService:
             )
         if baseline.dataset_version != candidate.dataset_version:
             warnings.append(
-                "dataset_version differs: only questions present in both runs are paired"
+                "dataset_version differs: only questions present in both runs with the "
+                "same text and Gold labels are paired"
             )
         if baseline.corpus_version != candidate.corpus_version:
             warnings.append("corpus_version differs: retrieval differences may be corpus-driven")
@@ -542,6 +543,14 @@ class EvaluationApplicationService:
         baseline_report = await self.report(baseline)
         candidate_report = await self.report(candidate)
         comparison = compare_reports(baseline_report, candidate_report)
+        excluded = comparison["excluded_from_pairing"]
+        changed = len(excluded["changed_question_ids"])
+        unverifiable = len(excluded["unverifiable_question_ids"])
+        if changed or unverifiable:
+            warnings.append(
+                f"{changed} question(s) share an id but changed text or Gold labels, and "
+                f"{unverifiable} cannot be verified: excluded from paired statistics"
+            )
         baseline_pipeline = dict(baseline.config_json or {}).get("pipeline")
         candidate_pipeline = dict(candidate.config_json or {}).get("pipeline")
         return {
