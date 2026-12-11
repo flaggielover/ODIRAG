@@ -287,14 +287,16 @@ No numbers are reported for them. The code paths are covered by tests with fake 
 | DL-45 | Absence of a detected error is not support: unknown values are `not_supported`, never `supported`. | Keeps the refusal bar; matches the Phase 1 `ClaimCheck` contract. |
 | DL-46 | Held-out v2 and v0 are run once, after the rules were frozen; post-hoc fixes are versioned and not re-scored on them. | Requirement "不得使用既有 held-out 数据进行调参". |
 | DL-47 | Real-text perturbations are labelled by construction and reported as development stress data. | Provides real-text coverage without pretending to be human annotation. |
-| DL-48 | (Round 2) A fixed algorithm gets a new id (`claims-rules-v2`, `atomic-v2`, `hybrid-v2`, `llm-judge-v2`); old ids are never reused and old results files are never rewritten. | V7-06: results must be attributable to exactly one algorithm, code commit and input set. |
-| DL-49 | Citation integrity is a separate decision that can only lower a verdict and is never escalated to a model. | V7-01 / V7-03: a model must not repair a wrong or invented citation. |
-| DL-50 | A stated bound is a fact about the bound: exact-for-bound is `not_supported`, opposite or disjoint bounds are `contradicted`. | V7-02: 最高5000元 does not entail 5000元; 最低 vs 最高 is a contradiction. |
-| DL-51 | Dates are compared directionally: a claim may be less precise than the evidence, never more. | V7-02: 5月1日 does not support 2027年5月1日. |
-| DL-52 | A universal claim over a rule with an exclusion is contradicted; a non-universal restatement of the general rule is not flagged. | V7-02: 所有企业 vs 小微企业不适用. Flagging every restatement would reject faithful partial answers; recorded as a decision, not a measured optimum. |
-| DL-53 | The hybrid fails closed: judge error, timeout, budget or escalation cap give `not_supported`; a claim is escalated only if all its rule findings are lexical. | V7-03: uncertainty may not turn into acceptance. |
-| DL-54 | Comparisons are reported like-for-like (same gate; same verifier layer) at item and passage level; the gate-asymmetric v1 shape is kept only as a labelled reference. | V7-06. |
-| DL-55 | AURC is the expectation over random tie order (`aurc-ties-expected-v2`). | V7-05: a metric may not depend on file order. |
+| DL-70 | (Round 2) A fixed algorithm gets a new id (`claims-rules-v2`, `atomic-v2`, `hybrid-v2`, `llm-judge-v2`); old ids are never reused and old results files are never rewritten. | V7-06: results must be attributable to exactly one algorithm, code commit and input set. |
+| DL-71 | Citation integrity is a separate decision that can only lower a verdict and is never escalated to a model. | V7-01 / V7-03: a model must not repair a wrong or invented citation. |
+| DL-72 | A stated bound is a fact about the bound: exact-for-bound is `not_supported`, opposite or disjoint bounds are `contradicted`. | V7-02: 最高5000元 does not entail 5000元; 最低 vs 最高 is a contradiction. |
+| DL-73 | Dates are compared directionally: a claim may be less precise than the evidence, never more. | V7-02: 5月1日 does not support 2027年5月1日. |
+| DL-74 | A universal claim over a rule with an exclusion is contradicted; a non-universal restatement of the general rule is not flagged. | V7-02: 所有企业 vs 小微企业不适用. Flagging every restatement would reject faithful partial answers; recorded as a decision, not a measured optimum. |
+| DL-75 | The hybrid fails closed: judge error, timeout, budget or escalation cap give `not_supported`; a claim is escalated only if all its rule findings are lexical. | V7-03: uncertainty may not turn into acceptance. |
+| DL-76 | Comparisons are reported like-for-like (same gate; same verifier layer) at item and passage level; the gate-asymmetric v1 shape is kept only as a labelled reference. | V7-06. |
+| DL-77 | AURC is the expectation over random tie order (`aurc-ties-expected-v2`). | V7-05: a metric may not depend on file order. |
+
+Round-2 decisions are numbered DL-70–77. They were first committed as DL-48–55 (`34e5902`), which overlapped the Phase 4 decision ids DL-50–55; the decisions themselves are unchanged.
 
 ## 10. Acceptance criteria and reproduction
 
