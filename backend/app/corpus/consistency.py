@@ -49,19 +49,48 @@ class ConsistencyReport:
     vector_points_without_embedding_version: int = 0
     vector_points_with_other_embedding: int = 0
     notes: tuple[str, ...] = field(default_factory=tuple)
+    # Whether vector points could be checked against an expected embedding space.
+    embedding_space_checked: bool = False
+
+    @property
+    def status(self) -> str:
+        """``consistent``, ``inconsistent``, ``partial`` or ``unknown``.
+
+        * inconsistent: a comparison that ran found a difference (whatever
+          was not compared);
+        * unknown: no comparison ran;
+        * partial: what was compared agrees, but a comparison or the
+          embedding-space check did not run (see ``notes``);
+        * consistent: database, BM25 and vectors were all compared, agree,
+          and every vector point is in the expected embedding space.
+        """
+
+        diffs = (self.database_vs_bm25, self.database_vs_vector, self.bm25_vs_vector)
+        if any(diff is not None and not diff.empty for diff in diffs) or (
+            self.vector_points_with_other_embedding
+        ):
+            return "inconsistent"
+        if all(diff is None for diff in diffs):
+            return "unknown"
+        complete = (
+            all(diff is not None for diff in diffs)
+            and self.embedding_space_checked
+            and self.vector_points_without_embedding_version == 0
+        )
+        return "consistent" if complete else "partial"
 
     @property
     def consistent(self) -> bool:
-        diffs = (self.database_vs_bm25, self.database_vs_vector, self.bm25_vs_vector)
-        return all(diff is None or diff.empty for diff in diffs) and (
-            self.vector_points_with_other_embedding == 0
-        )
+        """True only for a complete three-way check that found no difference."""
+
+        return self.status == "consistent"
 
     def as_dict(self) -> dict[str, Any]:
         def render(diff: ManifestDiff | None) -> dict[str, Any] | None:
             return diff.as_dict() if diff is not None else None
 
         return {
+            "status": self.status,
             "consistent": self.consistent,
             "database_vs_bm25": render(self.database_vs_bm25),
             "database_vs_vector": render(self.database_vs_vector),
@@ -167,6 +196,8 @@ def check_consistency(
                 "points indexed before Phase 1.5 carry no embedding version; "
                 "re-index them to make embedding-space checks complete"
             )
+        if expected_embedding is None:
+            notes.append("no expected embedding space configured: vector embeddings not checked")
     return ConsistencyReport(
         database_vs_bm25=database_vs_bm25,
         database_vs_vector=database_vs_vector,
@@ -175,7 +206,20 @@ def check_consistency(
         vector_points_without_embedding_version=without_version,
         vector_points_with_other_embedding=other_embedding,
         notes=tuple(notes),
+        embedding_space_checked=vector_points is not None and expected_embedding is not None,
     )
+
+
+# Exit codes of scripts/index/check_consistency.py.
+EXIT_CODES = {"consistent": 0, "inconsistent": 1, "unknown": 2, "partial": 3}
+
+
+def exit_code_for(report: ConsistencyReport, *, allow_partial: bool = False) -> int:
+    """0 consistent, 1 inconsistent, 2 nothing compared, 3 partial (0 if allowed)."""
+
+    if report.status == "partial" and allow_partial:
+        return 0
+    return EXIT_CODES[report.status]
 
 
 class _HashLookup(Protocol):

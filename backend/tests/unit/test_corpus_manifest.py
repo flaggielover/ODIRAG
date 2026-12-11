@@ -378,5 +378,7 @@ def test_full_check_reports_each_store_against_the_database() -> None:
 def test_full_check_without_listable_vectors_says_so() -> None:
     database = CorpusManifest.build([entry("c1")])
     report = check_consistency(database, bm25=None, vector_points=None)
-    assert report.consistent  # nothing compared, nothing contradicted
+    # Nothing compared: unknown, not consistent (Final Stabilization P2-04).
+    assert report.status == "unknown"
+    assert not report.consistent
     assert len(report.notes) == 2

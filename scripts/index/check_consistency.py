@@ -3,8 +3,17 @@
 Builds the manifest of what the database says is indexed, loads the BM25
 snapshot the API would load, lists the vector collection's point summaries,
 and prints a JSON report of added/modified/deleted documents and chunks and
-of points from another embedding space. Exit code 0 = consistent,
-1 = inconsistent, 2 = could not run a comparison.
+of points from another embedding space. The report's "status" and the exit
+code agree:
+
+  0  consistent    database, BM25 and vectors all compared and identical
+  1  inconsistent  a comparison that ran found a difference
+  2  unknown       no comparison could run
+  3  partial       what was compared agrees, but part was not compared
+                   (e.g. --skip-vectors, no BM25 snapshot, points without an
+                   embedding version); --allow-partial maps this to 0
+
+Before Final Stabilization a partial check exited 0.
 
 Cost is proportional to the corpus (one DB query, one snapshot read, one
 paged scroll of the collection without vectors). Run it after a rebuild, on a
@@ -31,6 +40,7 @@ sys.path.insert(0, str(BACKEND_ROOT))
 
 from app.config import Settings
 from app.corpus import check_consistency, database_manifest
+from app.corpus.consistency import exit_code_for
 from app.database.session import DatabaseManager
 from app.repositories.indexing import IndexRepository
 from app.runtime import build_application_runtime
@@ -43,6 +53,11 @@ def _arguments() -> argparse.Namespace:
         "--skip-vectors",
         action="store_true",
         help="Do not list the vector collection (database vs BM25 only)",
+    )
+    parser.add_argument(
+        "--allow-partial",
+        action="store_true",
+        help="Exit 0 instead of 3 when what was compared agrees but part was not compared",
     )
     return parser.parse_args()
 
@@ -85,9 +100,7 @@ async def _run(arguments: argparse.Namespace) -> int:
     print(text)
     if arguments.output is not None:
         arguments.output.write_text(text + "\n", encoding="utf-8")
-    if bm25 is None and vector_points is None:
-        return 2
-    return 0 if report.consistent else 1
+    return exit_code_for(report, allow_partial=arguments.allow_partial)
 
 
 def main() -> None:

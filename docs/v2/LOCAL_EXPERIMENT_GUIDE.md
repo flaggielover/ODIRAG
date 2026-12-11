@@ -61,13 +61,13 @@ python scripts/corpus/export_corpus.py --out data/experiment/corpus.jsonl
 python scripts/corpus/import_corpus.py --in data/experiment/corpus.jsonl --index
 ```
 
-检查数据库、BM25 快照与向量库三者是否一致。退出码：0 表示一致，1 表示不一致，2 表示无法检查。
+检查数据库、BM25 快照与向量库三者是否一致。报告中的 `status` 与退出码一一对应：0 = `consistent`（三方都已比较且完全一致），1 = `inconsistent`（已执行的比较发现差异），2 = `unknown`（没有任何比较能够执行），3 = `partial`（已比较的部分一致，但有未比较的部分，例如跳过了向量库、缺少 BM25 快照，或向量点没有嵌入版本）。部分一致不等于三方一致。
 
 ```bash
 python scripts/index/check_consistency.py --output data/experiment/consistency.json
 ```
 
-向量库不可用时加 `--skip-vectors`，只核对数据库与 BM25。
+向量库不可用时加 `--skip-vectors`，只核对数据库与 BM25，结果最多是 `partial`（退出码 3）。如果明确接受只核对这一部分，再加 `--allow-partial`，此时退出码为 0，但报告中的 `status` 仍是 `partial`。
 
 ## 4. 一键评测
 
