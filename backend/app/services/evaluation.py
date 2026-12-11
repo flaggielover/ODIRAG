@@ -412,8 +412,16 @@ class EvaluationApplicationService:
                         )
                         + "; start a new run instead of resuming"
                     )
-                run.corpus_version = evaluated_corpus
+                # Lease check and write in one statement (P1-03-R): a worker
+                # that lost the run must not rewrite the new owner's corpus.
+                if not await self.repository.record_corpus_version(
+                    run_id, token=token, corpus_version=evaluated_corpus
+                ):
+                    raise EvaluationLeaseLostError(
+                        f"evaluation run {run_id} is no longer owned by this execution"
+                    )
                 await self.repository.commit()
+                await self.repository.refresh(run)
             result = await runner.run(
                 cases,
                 run_name=run.run_name,

@@ -221,6 +221,26 @@ class EvaluationRepository:
         )
         return getattr(result, "rowcount", 0) == 1
 
+    async def record_corpus_version(self, run_id: int, *, token: str, corpus_version: str) -> bool:
+        """Record the corpus a run evaluates, only if ``token`` still owns the running run.
+
+        The lease check and the write are one conditional UPDATE: a worker
+        that lost the run cannot change the corpus version of the run another
+        execution took over (and may already have completed).
+        """
+
+        result = await self.session.execute(
+            update(EvaluationRun)
+            .where(
+                EvaluationRun.id == run_id,
+                EvaluationRun.execution_token == token,
+                EvaluationRun.status == "running",
+            )
+            .values(corpus_version=corpus_version, heartbeat_at=datetime.now(UTC))
+            .execution_options(synchronize_session=False)
+        )
+        return getattr(result, "rowcount", 0) == 1
+
     async def release_run(
         self, run_id: int, *, token: str, status: str, error_summary: str | None
     ) -> bool:
