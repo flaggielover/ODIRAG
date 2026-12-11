@@ -60,7 +60,8 @@ def _item(item_id: str, **overrides: object) -> BenchmarkItem:
         "split": "dev",
         "provenance": "synthetic_author_written",
         "should_refuse": False,
-        "evidence_chunk_ids": ["c1"],
+        # one chunk per item: a shared chunk is shared evidence and links items
+        "evidence_chunk_ids": [f"c-{item_id}"],
         "expected_answer_points": ["答案"],
     }
     payload.update(overrides)
@@ -70,7 +71,11 @@ def _item(item_id: str, **overrides: object) -> BenchmarkItem:
 def _eligible(item_id: str, **overrides: object) -> BenchmarkItem:
     annotations = [
         Annotation(
-            annotator_id=name, verdict="PASS", should_refuse=False, evidence_chunk_ids=["c1"]
+            annotator_id=name,
+            verdict="PASS",
+            should_refuse=False,
+            evidence_chunk_ids=list(overrides.get("evidence_chunk_ids", [f"c-{item_id}"])),  # type: ignore[call-overload]
+            answer_points=["答案"],
         )
         for name in ("a1", "a2")
     ]
@@ -116,23 +121,21 @@ def test_expected_behavior_must_agree_with_should_refuse() -> None:
 
 
 def test_excerpt_scoped_unanswerable_cannot_be_accepted() -> None:
+    refusals = [
+        {"annotator_id": name, "verdict": "PASS", "should_refuse": True} for name in ("a1", "a2")
+    ]
+    common: dict[str, object] = {
+        "should_refuse": True,
+        "evidence_chunk_ids": [],
+        "expected_answer_points": [],
+        "phenomena": ["unanswerable"],
+        "status": "accepted",
+        "provenance": "human_authored",
+        "annotations": refusals,
+    }
     with pytest.raises(ValidationError, match="re-checked"):
-        _item(
-            "x",
-            should_refuse=True,
-            evidence_chunk_ids=[],
-            phenomena=["unanswerable"],
-            status="accepted",
-            answerability_scope="excerpt",
-        )
-    accepted = _item(
-        "y",
-        should_refuse=True,
-        evidence_chunk_ids=[],
-        phenomena=["unanswerable"],
-        status="accepted",
-        answerability_scope="full_document",
-    )
+        _item("x", answerability_scope="excerpt", **common)
+    accepted = _item("y", answerability_scope="full_document", **common)
     assert accepted.status is ItemStatus.ACCEPTED
 
 

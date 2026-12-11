@@ -17,7 +17,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import datetime
+from collections.abc import Hashable
+from datetime import date, datetime
 from enum import StrEnum
 from typing import Any
 
@@ -165,6 +166,13 @@ class Annotation(BaseModel):
 
 
 class Adjudication(BaseModel):
+    """An independent adjudicator's decision on a disagreeing item.
+
+    The decided label values are recorded here (not only on the item), so the
+    promotion rules can check that the item's final labels are exactly what
+    an annotator consensus or this adjudication supports.
+    """
+
     model_config = ConfigDict(extra="forbid")
 
     adjudicator_id: str = Field(min_length=1, max_length=64)
@@ -172,6 +180,11 @@ class Adjudication(BaseModel):
     rationale: str = Field(min_length=1, max_length=4000)
     resolved_fields: list[str] = Field(default_factory=list)
     adjudicated_at: datetime | None = None
+    should_refuse: bool | None = None
+    evidence_chunk_ids: list[str] | None = None
+    evidence_spans: list[EvidenceSpan] | None = None
+    question_type: QuestionType | None = None
+    answer_points: list[str] | None = None
 
 
 class BenchmarkItem(BaseModel):
@@ -210,20 +223,15 @@ class BenchmarkItem(BaseModel):
 
     @model_validator(mode="after")
     def enforce_split_rules(self) -> BenchmarkItem:
-        if self.split is Split.TEST:
-            if self.provenance in NON_INDEPENDENT_PROVENANCE:
-                raise ValueError(
-                    f"{self.item_id}: {self.provenance.value} items are dev/regression only "
-                    "and cannot be placed in the test split"
-                )
-            if self.status is not ItemStatus.ACCEPTED:
-                raise ValueError(f"{self.item_id}: test items must be accepted")
-            if len({a.annotator_id for a in self.annotations}) < 2:
-                raise ValueError(f"{self.item_id}: test items need two independent annotators")
-            if annotations_disagree(self.annotations) and self.adjudication is None:
-                raise ValueError(f"{self.item_id}: annotator disagreement requires adjudication")
+        if self.published_on is not None:
+            parse_iso_date(self.published_on, what=f"{self.item_id}: published_on")
+        # One rule set for every entry point: the constructor, ``load_items``
+        # (direct JSON), the CLI and the annotation workflow all end here.
+        errors = promotion_errors(self)
+        if errors:
+            raise ValueError("; ".join(errors))
         if self.status is ItemStatus.ACCEPTED:
-            if not self.should_refuse and not self.evidence_chunk_ids:
+            if not self.should_refuse and not (self.evidence_chunk_ids or self.evidence_spans):
                 raise ValueError(f"{self.item_id}: answerable items need evidence_chunk_ids")
             if self.should_refuse and Phenomenon.UNANSWERABLE not in self.phenomena:
                 raise ValueError(f"{self.item_id}: should_refuse items must be tagged unanswerable")
@@ -256,18 +264,147 @@ class BenchmarkItem(BaseModel):
         return self
 
 
-def annotations_disagree(annotations: list[Annotation]) -> bool:
-    if len(annotations) < 2:
-        return False
-    keys = {
-        (
-            annotation.verdict,
-            annotation.should_refuse,
-            tuple(sorted(annotation.evidence_chunk_ids)),
+def parse_iso_date(value: str, *, what: str = "date") -> date:
+    """Strict YYYY-MM-DD with calendar validation (2024-02-30 is rejected)."""
+
+    if len(value) != 10 or value[4] != "-" or value[7] != "-":
+        raise ValueError(f"{what} must be YYYY-MM-DD, got {value!r}")
+    try:
+        return date.fromisoformat(value)
+    except ValueError as exc:
+        raise ValueError(f"{what} is not a calendar date: {value!r}") from exc
+
+
+# Labels every annotator judges; an item's final value for each must be backed
+# by the annotators' agreement or by an independent adjudication.
+LABEL_FIELDS = (
+    "verdict",
+    "should_refuse",
+    "evidence_chunk_ids",
+    "evidence_spans",
+    "question_type",
+    "answer_points",
+)
+
+
+def _span_key(spans: list[EvidenceSpan] | None) -> frozenset[tuple[str, int, int]] | None:
+    if spans is None:
+        return None
+    return frozenset((span.document_id, span.start, span.end) for span in spans)
+
+
+def _points_key(points: list[str] | None) -> tuple[str, ...] | None:
+    if not points:
+        return None
+    return tuple(sorted(" ".join(point.split()) for point in points))
+
+
+def label_value(source: Annotation | Adjudication | BenchmarkItem, field: str) -> Hashable:
+    """Comparable value of one label; ``None`` means "not given"."""
+
+    if field == "verdict":
+        return getattr(source, "verdict", None)
+    if field == "should_refuse":
+        return source.should_refuse
+    if field == "evidence_chunk_ids":
+        chunks = source.evidence_chunk_ids
+        return None if chunks is None else frozenset(chunks)
+    if field == "evidence_spans":
+        return _span_key(source.evidence_spans)
+    if field == "question_type":
+        return source.question_type
+    if field == "answer_points":
+        points = (
+            source.expected_answer_points
+            if isinstance(source, BenchmarkItem)
+            else source.answer_points
         )
-        for annotation in annotations
-    }
-    return len(keys) > 1
+        return _points_key(points)
+    raise KeyError(field)
+
+
+def disagreeing_label_fields(annotations: list[Annotation]) -> list[str]:
+    """Label fields on which annotators who gave a value disagree."""
+
+    if len(annotations) < 2:
+        return []
+    fields = []
+    for field in LABEL_FIELDS:
+        given = {label_value(a, field) for a in annotations} - {None}
+        if len(given) > 1:
+            fields.append(field)
+    return fields
+
+
+def annotations_disagree(annotations: list[Annotation]) -> bool:
+    return bool(disagreeing_label_fields(annotations))
+
+
+def promotion_errors(item: BenchmarkItem) -> list[str]:
+    """Why ``item`` may not be ``accepted`` or placed in ``test`` (empty: it may).
+
+    * Non-independent provenance (synthetic, LLM-generated, legacy) never
+      enters ``test``; ``test`` items must be ``accepted``.
+    * ``accepted`` needs two distinct annotators; the adjudicator, when there
+      is one, must not be one of them.
+    * Any disagreement on a label field needs an adjudication that decides it;
+      an adjudication cannot overturn a unanimous judgement.
+    * The final verdict (consensus or adjudication) must not be REJECT.
+    * Every final label of the item (refusal, evidence chunks, evidence spans,
+      question type, answer points) must equal the consensus or adjudicated
+      value; a label no annotator or adjudicator gave is not supported.
+    """
+
+    errors: list[str] = []
+    prefix = f"{item.item_id}:"
+    if item.split is Split.TEST:
+        if item.provenance in NON_INDEPENDENT_PROVENANCE:
+            errors.append(
+                f"{prefix} {item.provenance.value} items are dev/regression only "
+                "and cannot be placed in the test split"
+            )
+        if item.status is not ItemStatus.ACCEPTED:
+            errors.append(f"{prefix} test items must be accepted")
+    if item.status is not ItemStatus.ACCEPTED and item.split is not Split.TEST:
+        return errors
+    annotations = item.annotations
+    annotators = [a.annotator_id for a in annotations]
+    if len(set(annotators)) != len(annotators):
+        errors.append(f"{prefix} an annotator judged the item more than once")
+    if len(set(annotators)) < 2:
+        errors.append(f"{prefix} accepted and test items need two independent annotators")
+        return errors
+    disagreement = disagreeing_label_fields(annotations)
+    adjudication = item.adjudication
+    if disagreement and adjudication is None:
+        errors.append(
+            f"{prefix} annotator disagreement requires adjudication ({', '.join(disagreement)})"
+        )
+        return errors
+    if adjudication is not None:
+        if adjudication.adjudicator_id in annotators:
+            errors.append(f"{prefix} the adjudicator must not be one of the item's annotators")
+        if not disagreement and adjudication.verdict != annotations[0].verdict:
+            errors.append(f"{prefix} an adjudication cannot overturn a unanimous verdict")
+    final_verdict = adjudication.verdict if adjudication is not None else annotations[0].verdict
+    if final_verdict == "REJECT":
+        errors.append(f"{prefix} the final verdict is REJECT")
+    for field in LABEL_FIELDS[1:]:
+        decided = None if adjudication is None else label_value(adjudication, field)
+        if decided is not None:
+            supported = decided
+        elif field in disagreement:
+            errors.append(f"{prefix} adjudication does not decide the disputed {field}")
+            continue
+        else:
+            given = {label_value(a, field) for a in annotations} - {None}
+            supported = next(iter(given)) if given else None
+        actual = label_value(item, field)
+        if field == "evidence_chunk_ids" and not actual and supported is None:
+            continue
+        if actual != supported:
+            errors.append(f"{prefix} final {field} is not the consensus or adjudicated value")
+    return errors
 
 
 class BenchmarkManifest(BaseModel):
@@ -287,16 +424,30 @@ class BenchmarkManifest(BaseModel):
     changelog: list[str] = Field(default_factory=list)
 
 
+def revalidated(item: BenchmarkItem) -> BenchmarkItem:
+    """Run every validator again (``model_copy`` and attribute writes skip them)."""
+
+    return BenchmarkItem.model_validate(item.model_dump(mode="json"))
+
+
 def items_to_jsonl(items: list[BenchmarkItem]) -> str:
-    return "".join(
-        json.dumps(
-            item.model_dump(mode="json", exclude_none=True),
-            ensure_ascii=False,
-            sort_keys=True,
+    """Serialise items, re-validating each so no write path skips promotion checks."""
+
+    lines = []
+    for item in items:
+        try:
+            checked = revalidated(item)
+        except ValueError as exc:
+            raise ValueError(f"{item.item_id}: refusing to write an invalid item: {exc}") from exc
+        lines.append(
+            json.dumps(
+                checked.model_dump(mode="json", exclude_none=True),
+                ensure_ascii=False,
+                sort_keys=True,
+            )
+            + "\n"
         )
-        + "\n"
-        for item in items
-    )
+    return "".join(lines)
 
 
 def sha256_text(text: str) -> str:

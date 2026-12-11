@@ -33,7 +33,11 @@ from app.benchmark.schema import (
     Adjudication,
     Annotation,
     BenchmarkItem,
+    EvidenceSpan,
     annotations_disagree,
+    disagreeing_label_fields,
+    label_value,
+    revalidated,
 )
 
 PACKET_SCHEMA = "odirag-annotation-packet-v1"
@@ -43,8 +47,17 @@ _JUDGEMENT_FIELDS = (
     "should_refuse",
     "answer_points",
     "evidence_chunk_ids",
+    "evidence_spans",
+    "question_type",
     "phenomena",
     "notes",
+)
+_DECISION_FIELDS = (
+    "should_refuse",
+    "evidence_chunk_ids",
+    "evidence_spans",
+    "question_type",
+    "answer_points",
 )
 
 
@@ -128,6 +141,8 @@ def merge_annotations(
                     phenomena=judgement.get("phenomena") or [],
                     notes=judgement.get("notes"),
                     annotated_at=datetime.now(UTC),
+                    question_type=judgement.get("question_type"),
+                    evidence_spans=judgement.get("evidence_spans"),
                 )
             except ValueError as exc:
                 raise AnnotationError(f"{item.item_id}: invalid judgement: {exc}") from exc
@@ -136,17 +151,7 @@ def merge_annotations(
 
 
 def disagreeing_fields(item: BenchmarkItem) -> list[str]:
-    annotations = item.annotations
-    if len(annotations) < 2:
-        return []
-    fields = []
-    if len({a.verdict for a in annotations}) > 1:
-        fields.append("verdict")
-    if len({a.should_refuse for a in annotations}) > 1:
-        fields.append("should_refuse")
-    if len({frozenset(a.evidence_chunk_ids) for a in annotations}) > 1:
-        fields.append("evidence_chunk_ids")
-    return fields
+    return disagreeing_label_fields(item.annotations)
 
 
 def adjudication_packet(items: Sequence[BenchmarkItem], adjudicator_id: str) -> dict[str, Any]:
@@ -165,13 +170,7 @@ def adjudication_packet(items: Sequence[BenchmarkItem], adjudicator_id: str) -> 
                     annotation.model_dump(mode="json", exclude={"annotated_at"})
                     for annotation in item.annotations
                 ],
-                "decision": {
-                    "verdict": None,
-                    "rationale": None,
-                    "should_refuse": None,
-                    "evidence_chunk_ids": None,
-                    "answer_points": None,
-                },
+                "decision": {"verdict": None, "rationale": None} | dict.fromkeys(_DECISION_FIELDS),
             }
         )
     return {"schema": ADJUDICATION_SCHEMA, "adjudicator_id": adjudicator_id, "tasks": tasks}
@@ -195,10 +194,7 @@ def apply_adjudications(
             raise AnnotationError(f"{item.item_id}: already adjudicated")
         if adjudicator_id in {a.annotator_id for a in item.annotations}:
             raise AnnotationError(f"{item.item_id}: adjudicator also annotated this item")
-        resolved = []
-        for field in ("should_refuse", "evidence_chunk_ids", "answer_points"):
-            if decision.get(field) is not None:
-                resolved.append(field)
+        resolved = [field for field in _DECISION_FIELDS if decision.get(field) is not None]
         try:
             item.adjudication = Adjudication(
                 adjudicator_id=adjudicator_id,
@@ -206,22 +202,39 @@ def apply_adjudications(
                 rationale=decision.get("rationale") or "",
                 resolved_fields=resolved,
                 adjudicated_at=datetime.now(UTC),
+                **{field: decision[field] for field in resolved},
             )
         except ValueError as exc:
             raise AnnotationError(f"{item.item_id}: invalid decision: {exc}") from exc
-        if decision.get("should_refuse") is not None:
-            item.should_refuse = bool(decision["should_refuse"])
-        if decision.get("evidence_chunk_ids") is not None:
-            item.evidence_chunk_ids = [str(v) for v in decision["evidence_chunk_ids"]]
-        if decision.get("answer_points") is not None:
-            item.expected_answer_points = [str(v) for v in decision["answer_points"]]
+        _apply_labels(item, item.adjudication)
+        try:
+            by_id[item.item_id] = revalidated(item)
+        except ValueError as exc:
+            raise AnnotationError(f"{item.item_id}: adjudicated item is invalid: {exc}") from exc
     return [by_id[item.item_id] for item in items]
+
+
+def _apply_labels(item: BenchmarkItem, source: Annotation | Adjudication) -> None:
+    """Copy the labels ``source`` gives onto ``item`` (unset labels are left alone)."""
+
+    if source.should_refuse is not None:
+        item.should_refuse = bool(source.should_refuse)
+    if source.evidence_chunk_ids is not None:
+        item.evidence_chunk_ids = sorted(str(value) for value in source.evidence_chunk_ids)
+    if source.evidence_spans is not None:
+        item.evidence_spans = [EvidenceSpan.model_validate(span) for span in source.evidence_spans]
+    if source.question_type is not None:
+        item.question_type = source.question_type
+    if source.answer_points:
+        item.expected_answer_points = [str(value) for value in source.answer_points]
 
 
 def apply_consensus(items: Sequence[BenchmarkItem]) -> tuple[list[BenchmarkItem], list[str]]:
     """Copy agreed labels to items with >= 2 agreeing annotations.
 
-    Returns the updated items and the ids that were changed.
+    Every label the annotators agree on (refusal, evidence chunks and spans,
+    question type, answer points) is copied. Returns the updated items and the
+    ids that were changed. Disagreeing or unadjudicated items are untouched.
     """
 
     updated: list[BenchmarkItem] = []
@@ -229,11 +242,10 @@ def apply_consensus(items: Sequence[BenchmarkItem]) -> tuple[list[BenchmarkItem]
     for item in items:
         copy = item.model_copy(deep=True)
         if len(copy.annotations) >= 2 and not annotations_disagree(copy.annotations):
-            first = copy.annotations[0]
-            before = (copy.should_refuse, list(copy.evidence_chunk_ids))
-            copy.should_refuse = first.should_refuse
-            copy.evidence_chunk_ids = sorted(first.evidence_chunk_ids)
-            if (copy.should_refuse, copy.evidence_chunk_ids) != before:
+            before = [label_value(copy, field) for field in _DECISION_FIELDS]
+            for annotation in copy.annotations:
+                _apply_labels(copy, annotation)
+            if [label_value(copy, field) for field in _DECISION_FIELDS] != before:
                 changed.append(copy.item_id)
-        updated.append(copy)
+        updated.append(revalidated(copy))
     return updated, changed

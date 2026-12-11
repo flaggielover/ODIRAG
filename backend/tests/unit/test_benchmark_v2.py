@@ -22,12 +22,15 @@ from app.benchmark.schema import items_to_jsonl, sha256_text
 TITLE_A = chr(0x300A) + "A" + chr(0x300B)
 
 
-def _annotation(annotator: str, *, refuse: bool = False, verdict: str = "PASS") -> dict[str, Any]:
+def _annotation(
+    annotator: str, *, refuse: bool = False, verdict: str = "PASS", chunk: str = "c-x"
+) -> dict[str, Any]:
     return {
         "annotator_id": annotator,
         "verdict": verdict,
         "should_refuse": refuse,
-        "evidence_chunk_ids": [] if refuse else ["c1"],
+        "evidence_chunk_ids": [] if refuse else [chunk],
+        "answer_points": [] if refuse else ["point"],
     }
 
 
@@ -40,11 +43,25 @@ def _item(item_id: str, **overrides: Any) -> BenchmarkItem:
         "status": "accepted",
         "should_refuse": False,
         "expected_answer_points": ["point"],
-        "evidence_chunk_ids": ["c1"],
+        # one chunk per item: a shared chunk is shared evidence and links items
+        "evidence_chunk_ids": [f"c-{item_id}"],
         "source_document_ids": [f"doc-{item_id}"],
         "phenomena": ["explicit_fact"],
     }
     payload.update(overrides)
+    if payload["status"] == "accepted" and "annotations" not in overrides:
+        # accepted items need two agreeing annotations that back their labels
+        refuse = bool(payload["should_refuse"])
+        payload["annotations"] = [
+            {
+                "annotator_id": name,
+                "verdict": "PASS",
+                "should_refuse": refuse,
+                "evidence_chunk_ids": list(payload["evidence_chunk_ids"]),
+                "answer_points": list(payload["expected_answer_points"]),
+            }
+            for name in ("fixture-a1", "fixture-a2")
+        ]
     return BenchmarkItem.model_validate(payload)
 
 
@@ -114,11 +131,17 @@ def test_checks_detect_document_template_variant_and_near_duplicate_leakage() ->
 
 
 def test_checks_report_agreement_and_unadjudicated_disagreement() -> None:
+    # still being annotated (candidate): disagreements are reported, not accepted
     items = [
-        _item("a", annotations=[_annotation("x"), _annotation("y")]),
-        _item("b", annotations=[_annotation("x"), _annotation("y", verdict="REJECT")]),
+        _item("a", status="candidate", annotations=[_annotation("x"), _annotation("y")]),
+        _item(
+            "b",
+            status="candidate",
+            annotations=[_annotation("x"), _annotation("y", verdict="REJECT")],
+        ),
         _item(
             "c",
+            status="candidate",
             annotations=[_annotation("x", refuse=True), _annotation("y")],
         ),
     ]
@@ -142,13 +165,12 @@ def test_splitter_groups_near_duplicate_questions() -> None:
 
 
 def test_assign_splits_keeps_groups_together_and_synthetic_out_of_test() -> None:
-    double = [_annotation("a1"), _annotation("a2")]
     words = [f"{chr(0x4E00 + 37 * index)}{chr(0x4E00 + 53 * index + 7)}" for index in range(30)]
     items = [
         _item(
             f"h{index}",
             question=f"{words[index]} policy {index * 7919} scope?",
-            annotations=double,
+            annotations=[_annotation(name, chunk=f"c-h{index}") for name in ("a1", "a2")],
             source_document_ids=[f"d{index // 2}"],
         )
         for index in range(20)
