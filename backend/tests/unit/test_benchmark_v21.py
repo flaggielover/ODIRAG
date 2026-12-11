@@ -307,7 +307,7 @@ def test_checks_report_family_leakage_temporal_violations_and_bad_spans() -> Non
     report = run_checks(items, temporal_cutoff="2024-01-01").as_dict()
     messages = {error["message"] for error in report["errors"]}
     assert "document family spans multiple splits" in messages
-    assert "train/dev item is undated or dated on/after the temporal cutoff" in messages
+    assert "train item must lie wholly before the cutoff" in messages
     document = register_document(
         document_id="d", text="原文", content_scope=ContentScope.FULL, retrieved_from="t"
     )

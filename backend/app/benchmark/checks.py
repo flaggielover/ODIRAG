@@ -20,8 +20,15 @@ from app.benchmark.schema import (
     BenchmarkItem,
     Split,
     annotations_disagree,
+    parse_iso_date,
 )
-from app.benchmark.splits import leakage_groups
+from app.benchmark.splits import (
+    TemporalSide,
+    family_mismatches,
+    item_document_ids,
+    leakage_groups,
+    temporal_side,
+)
 from app.benchmark.text import jaccard, normalize, question_skeleton, shingles
 from app.evaluation.statistics import cohen_kappa
 
@@ -73,9 +80,9 @@ def run_checks(
     report = CheckReport()
     _integrity(items, report)
     _duplicates(items, report, near_duplicate_threshold)
-    _leakage(items, report, near_duplicate_threshold, isolate_by)
+    _leakage(items, report, near_duplicate_threshold, isolate_by, documents)
     if temporal_cutoff is not None:
-        _temporal(items, report, temporal_cutoff)
+        _temporal(items, report, temporal_cutoff, documents)
     if documents is not None:
         _spans(items, report, documents)
     _coverage(items, report)
@@ -164,6 +171,7 @@ def _leakage(
     report: CheckReport,
     threshold: float,
     isolate_by: Sequence[str] = (),
+    registry: Mapping[str, SourceDocument] | None = None,
 ) -> None:
     variant_roots = _variant_families(items)
     findings: Counter[str] = Counter()
@@ -192,8 +200,12 @@ def _leakage(
             families[item.document_family].add(member)
         if item.topic:
             topics[item.topic].add(member)
-        for document_id in item.source_document_ids:
+        # Every source and evidence document, not only the first source (B6-03).
+        for document_id in item_document_ids(item):
             documents[document_id].add(member)
+            registered = None if registry is None else registry.get(document_id)
+            if registered is not None and registered.document_family:
+                families[registered.document_family].add(member)
         if item.template_family != FREEFORM_TEMPLATE:
             templates[item.template_family].add(member)
         variants[variant_roots[item.item_id]].add(member)
@@ -215,13 +227,18 @@ def _leakage(
                 jaccard=round(score, 3),
             )
     report.stats["leakage"] = dict(sorted(findings.items()))
+    if registry is not None:
+        for problem in family_mismatches(items, registry):
+            report.error("leakage", "item document_family disagrees with the registry", **problem)
     group_keys = (("document_family",) if families else ()) + (
         ("topic",) if "topic" in isolate_by else ()
     )
     sizes = sorted(
         (
             len(members)
-            for members in leakage_groups(items, threshold, isolate_by=group_keys).values()
+            for members in leakage_groups(
+                items, threshold, isolate_by=group_keys, documents=registry
+            ).values()
         ),
         reverse=True,
     )
@@ -234,27 +251,42 @@ def _leakage(
     }
 
 
-def _temporal(items: Sequence[BenchmarkItem], report: CheckReport, cutoff: str) -> None:
+def _temporal(
+    items: Sequence[BenchmarkItem],
+    report: CheckReport,
+    cutoff: str,
+    documents: Mapping[str, SourceDocument] | None = None,
+) -> None:
+    """Test must lie wholly after the cutoff, train/dev wholly before it.
+
+    Sides come from every source and evidence document's date
+    (``temporal_side``), so an item mixing an old and a post-cutoff document
+    is reported wherever it sits. Undated, uncertain, unregistered or
+    unverifiable items are violations in any split.
+    """
+
+    cutoff_day = parse_iso_date(cutoff, what="cutoff")
     violations = 0
+    sides: Counter[str] = Counter()
     for item in items:
-        late = item.published_on is not None and item.published_on >= cutoff
-        if item.split is Split.TEST and not late:
+        side = temporal_side(item, cutoff_day, documents)
+        sides[side.value] += 1
+        expected = TemporalSide.AFTER if item.split is Split.TEST else TemporalSide.BEFORE
+        if side is not expected:
             violations += 1
             report.error(
                 "temporal",
-                "test item is not dated on/after the temporal cutoff",
+                f"{item.split.value} item must lie wholly {expected.value} the cutoff",
                 item_id=item.item_id,
+                side=side.value,
                 published_on=item.published_on,
             )
-        elif item.split is not Split.TEST and (item.published_on is None or late):
-            violations += 1
-            report.error(
-                "temporal",
-                "train/dev item is undated or dated on/after the temporal cutoff",
-                item_id=item.item_id,
-                published_on=item.published_on,
-            )
-    report.stats["temporal"] = {"cutoff": cutoff, "violations": violations}
+    report.stats["temporal"] = {
+        "cutoff": cutoff,
+        "violations": violations,
+        "sides": dict(sorted(sides.items())),
+        "uses_document_registry": documents is not None,
+    }
 
 
 def _spans(

@@ -3,12 +3,20 @@
 B6-01: public accessibility, source verification and a redistribution basis
 are separate statuses, each backed by a verification record; the release gate
 names what is missing, and unreleased text is an external, hash-pinned input.
+
+B6-03: temporal sides come from every source and evidence document's date in
+the registry; missing, uncertain and cross-cutoff evidence is excluded, never
+moved into train/dev; registry families and shared evidence link components.
+
+B6-02: one promotion rule for the schema, the annotation workflow and direct
+JSON loading. Final labels must come from a valid double annotation or an
+independent adjudication, and every label must equal what they decided.
 """
 
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +30,7 @@ from app.benchmark.annotation import (
     apply_adjudications,
     apply_consensus,
 )
+from app.benchmark.checks import run_checks
 from app.benchmark.corpus import (
     ContentScope,
     CorpusInputError,
@@ -43,6 +52,13 @@ from app.benchmark.schema import (
     load_items,
     promotion_errors,
     sha256_text,
+)
+from app.benchmark.splits import (
+    TemporalSide,
+    assign_temporal_splits,
+    item_document_ids,
+    leakage_groups,
+    temporal_side,
 )
 
 
@@ -419,3 +435,137 @@ def test_metadata_view_carries_no_text_and_external_texts_are_hash_checked(
     (external / "texts.jsonl").unlink()
     with pytest.raises(CorpusInputError, match="not found"):
         load_external_corpus(manifest_path)
+
+
+# --------------------------------------------------------------------------- #
+# B6-03: temporal and family leakage use every document and the registry
+# --------------------------------------------------------------------------- #
+def _cand(item_id: str, documents: list[str], **overrides: Any) -> BenchmarkItem:
+    payload: dict[str, Any] = {
+        "item_id": item_id,
+        "question": f"关于{item_id}的规定是什么，适用于哪些{item_id}主体",
+        "split": "dev",
+        "provenance": "llm_generated",
+        "status": "candidate",
+        "should_refuse": False,
+        "expected_answer_points": ["答案"],
+        "evidence_chunk_ids": [f"c-{item_id}"],
+        "source_document_ids": documents,
+    }
+    payload.update(overrides)
+    return BenchmarkItem.model_validate(payload)
+
+
+def _registry(**dates: str | None) -> dict[str, SourceDocument]:
+    return {name: _doc(name, text=f"{name} 文本", published_on=day) for name, day in dates.items()}
+
+
+def test_item_combining_old_and_post_cutoff_documents_is_excluded() -> None:
+    registry = _registry(old="2023-01-01", new="2025-02-01", other="2023-05-01")
+    items = [_cand("mixed", ["old", "new"], published_on="2023-01-01"), _cand("plain", ["other"])]
+    assigned, excluded = assign_temporal_splits(
+        items, seed="s", cutoff="2024-01-01", documents=registry
+    )
+    assert excluded == {"straddles_cutoff": ["mixed"]}
+    assert [item.item_id for item in assigned] == ["plain"]
+    assert assigned[0].split in {Split.TRAIN, Split.DEV}
+
+
+def test_the_evidence_document_counts_not_only_the_first_source() -> None:
+    # The item's own published_on is the first source's date; its evidence
+    # comes from the second, post-cutoff source.
+    registry = _registry(old="2023-01-01", new="2025-02-01")
+    span = {"document_id": "new", "start": 0, "end": 3, "quote": "new"}
+    item = _cand("spanned", ["old", "new"], evidence_spans=[span], published_on="2023-01-01")
+    assert item_document_ids(item) == ["new", "old"]
+    assert temporal_side(item, date(2024, 1, 1), registry) is TemporalSide.STRADDLES
+
+
+@pytest.mark.parametrize(
+    ("registry", "side"),
+    [
+        ({"d": None}, TemporalSide.UNDATED),
+        ({}, TemporalSide.UNREGISTERED),
+    ],
+)
+def test_missing_dates_and_unregistered_documents_are_never_placed(
+    registry: dict[str, str | None], side: TemporalSide
+) -> None:
+    documents = _registry(**registry)
+    item = _cand("i", ["d"])
+    assert temporal_side(item, date(2024, 1, 1), documents) is side
+    assigned, excluded = assign_temporal_splits(
+        [item], seed="s", cutoff="2024-01-01", documents=documents
+    )
+    assert assigned == [] and excluded == {side.value: ["i"]}
+
+
+def test_uncertain_dates_are_excluded() -> None:
+    documents = {"d": _doc("d", published_on="2023-05-01", published_on_status="uncertain")}
+    assert temporal_side(_cand("i", ["d"]), date(2024, 1, 1), documents) is TemporalSide.UNCERTAIN
+
+
+def test_without_a_registry_multi_document_items_cannot_be_placed() -> None:
+    item = _cand("i", ["a", "b"], published_on="2023-01-01")
+    _, excluded = assign_temporal_splits([item], seed="s", cutoff="2024-01-01")
+    assert excluded == {"multi_document_dates_unknown": ["i"]}
+
+
+@pytest.mark.parametrize("cutoff", ["2024-13-45", "2024-02-30", "2024-1-1", "20240101"])
+def test_cutoff_must_be_a_calendar_date(cutoff: str) -> None:
+    with pytest.raises(ValueError, match="cutoff"):
+        assign_temporal_splits([_cand("i", ["d"])], seed="s", cutoff=cutoff)
+
+
+def test_post_cutoff_items_that_cannot_enter_test_are_excluded_not_moved_to_dev() -> None:
+    documents = _registry(new="2025-02-01")
+    assigned, excluded = assign_temporal_splits(
+        [_cand("late", ["new"])], seed="s", cutoff="2024-01-01", documents=documents
+    )
+    assert assigned == []
+    assert excluded == {"not_test_eligible": ["late"]}
+
+
+def test_component_with_any_cross_cutoff_member_is_excluded_whole() -> None:
+    # "early" is before the cutoff but shares a document with "mixed".
+    registry = _registry(old="2023-01-01", new="2025-02-01")
+    items = [_cand("early", ["old"]), _cand("mixed", ["old", "new"])]
+    assigned, excluded = assign_temporal_splits(
+        items, seed="s", cutoff="2024-01-01", documents=registry
+    )
+    assert assigned == []
+    assert excluded == {"straddles_cutoff": ["early", "mixed"]}
+
+
+def test_registry_families_and_shared_evidence_link_items() -> None:
+    registry = {
+        "v1": _doc("v1", text="旧版办法", document_family="subsidy-rules"),
+        "v2": _doc("v2", text="新版办法", document_family="subsidy-rules"),
+    }
+    items = [_cand("a", ["v1"]), _cand("b", ["v2"]), _cand("c", ["x"])]
+    assert len(leakage_groups(items)) == 3
+    grouped = leakage_groups(items, documents=registry)
+    assert sorted(sorted(i.item_id for i in g) for g in grouped.values()) == [["a", "b"], ["c"]]
+    shared_chunk = [_cand("p", ["x1"], evidence_chunk_ids=["k"]), _cand("q", ["x2"])]
+    shared_chunk[1] = shared_chunk[1].model_copy(update={"evidence_chunk_ids": ["k"]})
+    assert len(leakage_groups(shared_chunk)) == 1
+
+
+def test_checks_use_every_document_date_and_the_registry_family() -> None:
+    registry = {
+        "old": _doc("old", text="旧", published_on="2023-01-01", document_family="f"),
+        "new": _doc("new", text="新", published_on="2025-02-01", document_family="f"),
+    }
+    items = [
+        _cand("mixed", ["old", "new"], split="train", published_on="2023-01-01"),
+        _cand("sibling", ["new"], split="dev", document_family="other-family"),
+    ]
+    report = run_checks(items, temporal_cutoff="2024-01-01", documents=registry).as_dict()
+    temporal = [e for e in report["errors"] if e["check"] == "temporal"]
+    assert {e["item_id"]: e["side"] for e in temporal} == {
+        "mixed": "straddles_cutoff",
+        "sibling": "after",
+    }
+    messages = {e["message"] for e in report["errors"]}
+    assert "item document_family disagrees with the registry" in messages
+    assert "document family spans multiple splits" in messages
