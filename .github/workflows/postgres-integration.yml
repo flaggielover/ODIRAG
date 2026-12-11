@@ -4,6 +4,7 @@ name: PostgreSQL integration
 # 16 (the version production uses) instead of in-memory SQLite. Separate from
 # ci.yml so a failure here is visible on its own and does not hide the
 # existing checks. Uses no secrets: the throwaway database password is public.
+# A Redis service backs tests/integration/test_redis_embedding_cache.py.
 on:
   pull_request:
     paths:
@@ -38,8 +39,19 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 20
+      redis:
+        # redis:7-alpine, pinned by digest
+        image: redis@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
     env:
       ODIRAG_TEST_POSTGRES_URL: postgresql://odirag_ci:odirag_ci_throwaway@127.0.0.1:5432/odirag_ci
+      ODIRAG_TEST_REDIS_URL: redis://127.0.0.1:6379/15
     defaults:
       run:
         working-directory: backend

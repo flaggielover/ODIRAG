@@ -88,6 +88,15 @@ class ApplicationRuntime:
         )
 
     async def close(self) -> None:
+        close_cache = getattr(self.embedding_cache, "close", None)
+        if close_cache is not None:
+            try:
+                await close_cache()
+            except Exception as exc:
+                logger.warning(
+                    "runtime_embedding_cache_close_failed",
+                    error_type=exc.__class__.__name__,
+                )
         for client in self.http_clients:
             try:
                 await client.aclose()
