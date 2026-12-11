@@ -481,7 +481,7 @@ def _row(query: dict[str, Any], result: Any) -> dict[str, Any]:
         "latency_ms": trace.get("latency_ms", 0.0),
         "stop_reason": trace.get("stop_reason"),
         "degraded": termination.get("degraded", False),
-        "subqueries": trace.get("subqueries", [query["query"]]),
+        "subqueries": len(trace.get("subqueries", [query["query"]])),
         "rewritten_only_hits": len(rewritten_only),
         "rewritten_only_irrelevant": sum(
             1 for chunk_id in rewritten_only if chunk_id.rsplit("#", 1)[0] not in relevant
@@ -692,6 +692,13 @@ async def run_condition(
     return queries, {**meta, "results": summarise(queries, results)}, results
 
 
+def _subqueries(query: str) -> list[str]:
+    from app.retrieval.adaptive import QueryProfiler, decompose
+
+    profile = QueryProfiler().profile(query)
+    return decompose(query, profile, max_subqueries=AdaptiveRetrievalConfig().max_subqueries)
+
+
 def _lineage() -> dict[str, Any]:
     def git(*args: str) -> str:
         return subprocess.run(
@@ -724,6 +731,7 @@ def main() -> int:
     documents = load_documents(arguments.corpus, arguments.corpus_metadata)
     conditions: dict[str, Any] = {}
     primary_rows: dict[str, list[dict[str, Any]]] = {}
+    primary_subqueries: dict[str, list[str]] = {}
     query_meta: list[dict[str, Any]] = []
     for chunking in ("passage", "document"):
         for with_distractors in (True, False):
@@ -739,6 +747,11 @@ def main() -> int:
             conditions[key] = summary
             if key == "passage/distractors":
                 primary_rows, query_meta = rows, queries
+                primary_subqueries = {
+                    query["query_id"]: _subqueries(query["query"])
+                    for query in queries
+                    if query["set"] == "compound_generated"
+                }
     report = {
         "experiment": EXPERIMENT_VERSION,
         "lineage": _lineage(),
@@ -750,6 +763,7 @@ def main() -> int:
         "primary_condition": "passage/distractors",
         "conditions": conditions,
         "per_query_primary": primary_rows,
+        "compound_subqueries_adaptive_all": primary_subqueries,
         "query_meta": query_meta,
     }
     for key, condition in conditions.items():
@@ -768,7 +782,10 @@ def main() -> int:
                 )
     if arguments.json:
         arguments.json.parent.mkdir(parents=True, exist_ok=True)
-        arguments.json.write_text(json.dumps(report, ensure_ascii=False, indent=1) + "\n", "utf-8")
+        arguments.json.write_text(
+            json.dumps(report, ensure_ascii=False, separators=(",", ":"), indent=0) + "\n",
+            "utf-8",
+        )
     return 0
 
 
