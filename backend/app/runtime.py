@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+import hashlib
+import json
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import httpx
@@ -14,6 +16,7 @@ from app.cache import (
 )
 from app.chunking import HeadingAwareChunker, load_chunking_config
 from app.config import Settings
+from app.corpus import EmbeddingSpec, IndexConsistencyMonitor
 from app.embedding import (
     CachedQueryEmbeddingProvider,
     DeterministicEmbeddingProvider,
@@ -59,6 +62,10 @@ class ApplicationRuntime:
     observability_recorder: MetricsRecorder | None = None
     answer_shadow_verifiers: tuple[AnswerVerifier, ...] = ()
     answer_shadow_timeout_seconds: float = 0.25
+    # Embedding space and chunking configuration the indexes are built with;
+    # recorded in BM25 snapshots and checked against vector hit payloads.
+    embedding_spec: EmbeddingSpec | None = None
+    chunking_signature: str | None = None
 
     def retrieval_engine(self) -> RetrievalEngine:
         return RetrievalEngine(
@@ -68,6 +75,14 @@ class ApplicationRuntime:
             rerank_provider=self.rerank_provider,
             config=self.retrieval_config,
             recorder=self.observability_recorder,
+            consistency_monitor=IndexConsistencyMonitor(
+                expected_embedding_model=(
+                    self.embedding_spec.model if self.embedding_spec is not None else None
+                ),
+                expected_embedding_version=(
+                    self.embedding_spec.version if self.embedding_spec is not None else None
+                ),
+            ),
         )
 
     async def close(self) -> None:
@@ -110,8 +125,19 @@ def build_application_runtime(
         minimum_hit_contribution=(settings.evidence_sufficiency_minimum_hit_contribution),
         minimum_answer_overlap=(settings.evidence_sufficiency_minimum_answer_overlap),
     )
+    chunking_config = load_chunking_config(chunking_path)
+    embedding_spec = EmbeddingSpec(
+        model=str(getattr(embedding_provider, "model_name", "unknown")),
+        version=settings.embedding_version,
+        dimensions=settings.embedding_dimensions,
+    )
+    chunking_signature = _chunking_signature(chunking_config)
+    bm25_index = _load_bm25(snapshot_path)
+    _warn_on_snapshot_drift(bm25_index, snapshot_path, embedding_spec, chunking_signature)
     return ApplicationRuntime(
-        chunker=HeadingAwareChunker(load_chunking_config(chunking_path)),
+        embedding_spec=embedding_spec,
+        chunking_signature=chunking_signature,
+        chunker=HeadingAwareChunker(chunking_config),
         embedding_provider=embedding_provider,
         query_embedding_provider=query_embedding_provider,
         embedding_cache=embedding_cache,
@@ -124,7 +150,7 @@ def build_application_runtime(
         llm_orchestrator=_llm_orchestrator(settings, http_clients=http_clients),
         grounded_answer_prompt=grounded_prompt_path.read_text(encoding="utf-8"),
         grounded_answer_prompt_version=settings.grounded_answer_prompt_version,
-        bm25_index=_load_bm25(snapshot_path),
+        bm25_index=bm25_index,
         bm25_snapshot_path=snapshot_path,
         retrieval_config=RetrievalConfig(
             bm25_top_k=settings.retrieval_bm25_top_k,
@@ -242,6 +268,27 @@ def _load_bm25(path: Path) -> BM25Index:
         return BM25Index()
 
 
+def _warn_on_snapshot_drift(
+    index: BM25Index,
+    path: Path,
+    embedding: EmbeddingSpec,
+    chunking_signature: str,
+) -> None:
+    """Log (never fail) when the BM25 snapshot was built for another embedding
+    space or chunking configuration than this process runs with.
+
+    A schema-1 snapshot records neither, so nothing is compared for it.
+    """
+
+    drift = []
+    if index.embedding is not None and index.embedding != embedding:
+        drift.append("embedding")
+    if index.chunking_signature is not None and index.chunking_signature != chunking_signature:
+        drift.append("chunking")
+    if drift:
+        logger.warning("bm25_snapshot_configuration_drift", path=str(path), drift=drift)
+
+
 def _shadow_verifiers(
     settings: Settings, gate: EvidenceSufficiencyGate
 ) -> tuple[AnswerVerifier, ...]:
@@ -250,3 +297,10 @@ def _shadow_verifiers(
         if name == "lexical+rules-v0":
             verifiers.append(CompositeAnswerVerifier(LexicalAnswerVerifier(gate), name=name))
     return tuple(verifiers)
+
+
+def _chunking_signature(config: object) -> str:
+    """Short hash of the chunking parameters (part of the corpus manifest)."""
+
+    encoded = json.dumps(asdict(config), sort_keys=True)  # type: ignore[call-overload]
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()[:16]

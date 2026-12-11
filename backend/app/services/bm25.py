@@ -7,6 +7,7 @@ from typing import Any
 import anyio
 
 from app.bm25 import BM25Document, BM25Index
+from app.corpus import EmbeddingSpec
 from app.repositories.indexing import IndexedChunkRecord, IndexRepository
 
 
@@ -17,8 +18,18 @@ class BM25RebuildResult:
 
 
 class BM25RebuildService:
-    def __init__(self, repository: IndexRepository) -> None:
+    def __init__(
+        self,
+        repository: IndexRepository,
+        *,
+        embedding: EmbeddingSpec | None = None,
+        chunking_signature: str | None = None,
+    ) -> None:
         self.repository = repository
+        # Recorded in the snapshot manifest so the snapshot names the embedding
+        # space and chunking it belongs with (None: unknown, as in schema 1).
+        self.embedding = embedding
+        self.chunking_signature = chunking_signature
 
     async def rebuild(self, snapshot_path: Path) -> BM25RebuildResult:
         index = await self.build_index()
@@ -28,6 +39,8 @@ class BM25RebuildService:
     async def build_index(self) -> BM25Index:
         records = await self.repository.list_indexed_chunks()
         index = BM25Index()
+        index.embedding = self.embedding
+        index.chunking_signature = self.chunking_signature
         index.rebuild([self._document(record) for record in records])
         return index
 
