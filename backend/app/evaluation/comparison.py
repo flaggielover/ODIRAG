@@ -53,8 +53,11 @@ PAIRED_METRICS: dict[str, tuple[_QuestionPredicate, _QuestionPredicate]] = {
 # Headline metric spec 2 values compared between runs. Answer-point substring
 # coverage is diagnostic and deliberately absent.
 PAIRED_METRICS_V2 = (
-    "fusion.chunk.recall@10",
-    "fusion.chunk.recall@20",
+    # First-stage candidate generation (depth bm25_top_k / vector_top_k, 20 by
+    # default); the fused list is cut at max(rerank_top_k, final_top_k).
+    "bm25.chunk.recall@20",
+    "vector.chunk.recall@20",
+    "fusion.chunk.recall@5",
     "final.chunk.recall@5",
     "final.chunk.hit@5",
     "final.document.hit@5",

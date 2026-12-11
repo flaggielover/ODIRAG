@@ -33,13 +33,19 @@ async def test_report_carries_stage_aware_metrics_and_clustered_comparison(
     deeper = final_depth * 2
     assert answer["values"][f"final.chunk.recall@{deeper}"] is None
     assert answer["undefined"][f"final.chunk.recall@{deeper}"] == "k_beyond_stage_depth"
-    assert answer["values"]["fusion.chunk.recall@20"] is not None
+    # First-stage lists are 20 deep; the fused list is cut at
+    # max(rerank_top_k, final_top_k), so fusion recall@20 is not measurable.
+    assert answer["values"]["bm25.chunk.recall@20"] is not None
+    assert answer["undefined"]["fusion.chunk.recall@20"] == "k_beyond_stage_depth"
     assert block["questions"][refusal_id]["undefined"]["final.chunk.recall@5"] == "unanswerable"
     confusion = block["refusal_confusion"]
     assert confusion["n"] == len(questions)
     # Stage lists are recorded with their configured depth in the trace.
     trace = next(q for q in report["questions"] if q["question_id"] == answer_id)
-    assert trace["retrieval_trace"]["stages"]["final"]["depth_limit"] == final_depth
+    stages = trace["retrieval_trace"]["stages"]
+    assert stages["final"]["depth_limit"] == final_depth
+    assert stages["fusion"]["depth_limit"] < 20
+    assert len(stages["fusion"]["chunk_ids"]) <= stages["fusion"]["depth_limit"]
 
     paired = comparison["paired_v2"]
     assert paired["available"] is True

@@ -824,13 +824,26 @@ class _ChatEvaluationAdapter:
 
 
 def _stage_lists(trace: Any) -> dict[str, dict[str, Any]]:
+    """Each executed stage's ranked ids with the depth it was cut at.
+
+    ``trace.config`` holds the effective per-request limits. The fused list
+    is cut too: in hybrid modes RetrievalEngine keeps max(rerank_top_k,
+    final_top_k) fused candidates; in single-retriever modes it is that
+    retriever's list.
+    """
+
     config = trace.config
+    mode = getattr(trace.mode, "value", str(trace.mode))
+    if mode == RetrievalMode.BM25.value:
+        fusion_depth = config.bm25_top_k
+    elif mode == RetrievalMode.VECTOR.value:
+        fusion_depth = config.vector_top_k
+    else:
+        fusion_depth = max(config.rerank_top_k, config.final_top_k)
     stages: dict[str, tuple[Any, int | None]] = {
         "bm25": (trace.bm25_results, config.bm25_top_k),
         "vector": (trace.vector_results, config.vector_top_k),
-        # The fused list is the union of the retriever lists, not cut by
-        # configuration: a short list means fewer candidates were found.
-        "fusion": (trace.fusion_results, None),
+        "fusion": (trace.fusion_results, fusion_depth),
         "rerank": (trace.rerank_results, config.rerank_top_k),
         "final": (trace.final_results, config.final_top_k),
     }
