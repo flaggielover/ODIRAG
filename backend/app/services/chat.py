@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
@@ -22,6 +23,13 @@ from app.rag import (
 )
 from app.rag.outcome import FailureCategory, Outcome, Stage, StageLog, StageStatus
 from app.rag.output_safety import OutputSafetyReport, inspect_model_output
+from app.rag.verification import (
+    AnswerVerifier,
+    LexicalAnswerVerifier,
+    VerificationInput,
+    VerificationResult,
+    run_shadow_verifiers,
+)
 from app.repositories.chat import ChatRepository
 from app.retrieval import RetrievalEngine, RetrievalHit, RetrievalMode, RetrievalTrace
 from app.router import QueryRouter, QueryType
@@ -51,6 +59,7 @@ class ChatAnswer:
     generated_cited_chunk_ids: tuple[str, ...]
     selected_context_chunk_ids: tuple[str, ...]
     output_safety: OutputSafetyReport | None = None
+    shadow_verification: dict[str, Any] | None = None
     outcome: str = Outcome.ANSWERED.value
     failure_stage: str | None = None
     failure_category: str | None = None
@@ -88,6 +97,7 @@ class _GeneratedOutcome:
     generated_cited_chunk_ids: tuple[str, ...]
     selected_context_chunk_ids: tuple[str, ...]
     output_safety: OutputSafetyReport | None = None
+    shadow_verification: dict[str, Any] | None = None
 
 
 _logger = structlog.get_logger(__name__)
@@ -106,6 +116,9 @@ class ChatService:
         prompt: str = "",
         prompt_version: str = "v1",
         recorder: MetricsRecorder | None = None,
+        answer_verifier: AnswerVerifier | None = None,
+        shadow_verifiers: Sequence[AnswerVerifier] = (),
+        shadow_timeout_seconds: float = 0.25,
     ) -> None:
         self.repository = repository
         self.router = router
@@ -116,6 +129,13 @@ class ChatService:
         self.prompt = prompt
         self.prompt_version = prompt_version
         self.recorder = recorder
+        # Production decision stays with the lexical validator unless a caller
+        # explicitly injects another verifier (none does in Phase 1).
+        self.answer_verifier: AnswerVerifier = answer_verifier or LexicalAnswerVerifier(
+            evidence_gate
+        )
+        self.shadow_verifiers = tuple(shadow_verifiers)
+        self.shadow_timeout_seconds = shadow_timeout_seconds
 
     async def answer(
         self,
@@ -205,6 +225,7 @@ class ChatService:
         generated_cited_chunk_ids: tuple[str, ...] = ()
         selected_context_chunk_ids: tuple[str, ...] = ()
         output_safety: OutputSafetyReport | None = None
+        shadow_verification: dict[str, Any] | None = None
         token_usage_json: dict[str, Any] = {
             "measurement": "not_available",
             "cost_measurement": "not_available",
@@ -321,6 +342,7 @@ class ChatService:
                     generated_cited_chunk_ids = generated_outcome.generated_cited_chunk_ids
                     selected_context_chunk_ids = generated_outcome.selected_context_chunk_ids
                     output_safety = generated_outcome.output_safety
+                    shadow_verification = generated_outcome.shadow_verification
                     stage_timings_ms.update(answer_stage_timings)
                     if route.query_type is QueryType.COMPOSITE and not refusal:
                         answer = f"在符合筛选条件的 {structured_count} 份文档中，{answer}"
@@ -347,6 +369,7 @@ class ChatService:
             generated_cited_chunk_ids=generated_cited_chunk_ids,
             selected_context_chunk_ids=selected_context_chunk_ids,
             output_safety=output_safety,
+            shadow_verification=shadow_verification,
             outcome=stages.outcome(refusal=refusal).value,
             failure_stage=(
                 stages.terminal_stage.value
@@ -582,17 +605,29 @@ class ChatService:
         cited_id_set = set(cited_ids)
         cited_hits = [hit for hit in trace.final_results if hit.chunk_id in cited_id_set]
         stages.start(Stage.ANSWER_VALIDATION)
-        answer_support = self.evidence_gate.validate_answer(
+        verification_input = VerificationInput(
             query=query,
             answer=generated.answer,
-            cited_hits=cited_hits,
+            cited_hits=tuple(cited_hits),
+        )
+        primary_verification = await self.answer_verifier.verify(verification_input)
+        answer_support = _verification_decision(primary_verification, cited_ids)
+        shadow_verification = (
+            await run_shadow_verifiers(
+                self.shadow_verifiers,
+                verification_input,
+                primary_verification,
+                timeout_seconds=self.shadow_timeout_seconds,
+            )
+            if self.shadow_verifiers
+            else None
         )
         answer_stage_timings["citation_validation"] = _elapsed_ms(citation_validation_started)
         if not answer_support.sufficient:
             stages.refuse(
                 Stage.ANSWER_VALIDATION,
                 answer_support.reason,
-                verifier=self.evidence_gate.model_name,
+                verifier=primary_verification.verifier,
                 unsupported_aspects=len(answer_support.unsupported_aspects),
             )
             return _GeneratedOutcome(
@@ -609,11 +644,12 @@ class ChatService:
                 generated_cited_chunk_ids=cited_ids,
                 selected_context_chunk_ids=selected_context_chunk_ids,
                 output_safety=output_safety,
+                shadow_verification=shadow_verification,
             )
         stages.record(
             Stage.ANSWER_VALIDATION,
             StageStatus.OK,
-            verifier=self.evidence_gate.model_name,
+            verifier=primary_verification.verifier,
         )
         return _GeneratedOutcome(
             answer=generated.answer,
@@ -629,6 +665,7 @@ class ChatService:
             generated_cited_chunk_ids=cited_ids,
             selected_context_chunk_ids=selected_context_chunk_ids,
             output_safety=output_safety,
+            shadow_verification=shadow_verification,
         )
 
     def _generated_refusal(
@@ -916,6 +953,7 @@ class ChatService:
                 "output_safety": (
                     result.output_safety.as_dict() if result.output_safety is not None else None
                 ),
+                "shadow_verification": result.shadow_verification,
             }
         )
         return payload
@@ -1003,3 +1041,17 @@ def _record_retrieval_stages(stages: StageLog, trace: RetrievalTrace) -> None:
             else ("no_candidates" if not trace.fusion_results else f"mode_{trace.mode.value}")
         )
         stages.record(Stage.RERANK, StageStatus.SKIPPED, reason=reason)
+
+
+def _verification_decision(
+    result: VerificationResult, cited_ids: tuple[str, ...]
+) -> EvidenceSufficiencyDecision:
+    if result.decision is not None:
+        return result.decision
+    return EvidenceSufficiencyDecision(
+        result.accepted,
+        1.0 if result.accepted else 0.0,
+        result.reason,
+        cited_ids if result.accepted else (),
+        (),
+    )

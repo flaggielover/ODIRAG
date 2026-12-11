@@ -54,6 +54,8 @@ def get_chat_service(
         prompt=runtime.grounded_answer_prompt,
         prompt_version=runtime.grounded_answer_prompt_version,
         recorder=runtime.observability_recorder,
+        shadow_verifiers=runtime.answer_shadow_verifiers,
+        shadow_timeout_seconds=runtime.answer_shadow_timeout_seconds,
     )
 
 

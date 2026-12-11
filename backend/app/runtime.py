@@ -24,6 +24,7 @@ from app.embedding import (
 from app.llm import CozeAdapter, DirectLLMAdapter, LLMOrchestrator
 from app.metrics import MetricsRecorder
 from app.rag import EvidenceSufficiencyGate
+from app.rag.verification import AnswerVerifier, CompositeAnswerVerifier, LexicalAnswerVerifier
 from app.rerank import (
     DeterministicRerankProvider,
     NoRerankProvider,
@@ -56,6 +57,8 @@ class ApplicationRuntime:
     retrieval_config: RetrievalConfig
     http_clients: tuple[httpx.AsyncClient, ...]
     observability_recorder: MetricsRecorder | None = None
+    answer_shadow_verifiers: tuple[AnswerVerifier, ...] = ()
+    answer_shadow_timeout_seconds: float = 0.25
 
     def retrieval_engine(self) -> RetrievalEngine:
         return RetrievalEngine(
@@ -102,6 +105,11 @@ def build_application_runtime(
         cost_per_1k_chars=settings.embedding_cost_per_1k_chars,
         version=settings.embedding_version,
     )
+    evidence_gate = EvidenceSufficiencyGate(
+        minimum_confidence=settings.evidence_sufficiency_minimum_confidence,
+        minimum_hit_contribution=(settings.evidence_sufficiency_minimum_hit_contribution),
+        minimum_answer_overlap=(settings.evidence_sufficiency_minimum_answer_overlap),
+    )
     return ApplicationRuntime(
         chunker=HeadingAwareChunker(load_chunking_config(chunking_path)),
         embedding_provider=embedding_provider,
@@ -110,11 +118,9 @@ def build_application_runtime(
         embedding_batcher=batcher,
         vector_store=_vector_store(settings),
         rerank_provider=_rerank_provider(settings),
-        evidence_sufficiency_gate=EvidenceSufficiencyGate(
-            minimum_confidence=settings.evidence_sufficiency_minimum_confidence,
-            minimum_hit_contribution=(settings.evidence_sufficiency_minimum_hit_contribution),
-            minimum_answer_overlap=(settings.evidence_sufficiency_minimum_answer_overlap),
-        ),
+        evidence_sufficiency_gate=evidence_gate,
+        answer_shadow_verifiers=_shadow_verifiers(settings, evidence_gate),
+        answer_shadow_timeout_seconds=settings.answer_shadow_timeout_ms / 1000,
         llm_orchestrator=_llm_orchestrator(settings, http_clients=http_clients),
         grounded_answer_prompt=grounded_prompt_path.read_text(encoding="utf-8"),
         grounded_answer_prompt_version=settings.grounded_answer_prompt_version,
@@ -234,3 +240,13 @@ def _load_bm25(path: Path) -> BM25Index:
     except (OSError, ValueError) as exc:
         logger.warning("bm25_snapshot_unavailable", path=str(path), error=str(exc))
         return BM25Index()
+
+
+def _shadow_verifiers(
+    settings: Settings, gate: EvidenceSufficiencyGate
+) -> tuple[AnswerVerifier, ...]:
+    verifiers: list[AnswerVerifier] = []
+    for name in dict.fromkeys(settings.answer_shadow_verifiers):
+        if name == "lexical+rules-v0":
+            verifiers.append(CompositeAnswerVerifier(LexicalAnswerVerifier(gate), name=name))
+    return tuple(verifiers)

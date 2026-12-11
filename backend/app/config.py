@@ -171,6 +171,11 @@ class Settings(BaseSettings):
     evidence_sufficiency_minimum_confidence: float = Field(default=0.45, ge=0.45, le=1)
     evidence_sufficiency_minimum_hit_contribution: float = Field(default=0.08, ge=0.05, le=1)
     evidence_sufficiency_minimum_answer_overlap: float = Field(default=0.2, ge=0.2, le=1)
+    # Shadow answer verifiers run on the same input as the production
+    # (lexical) verifier, are recorded in the trace and never change answers.
+    # Off by default; e.g. ODIRAG_ANSWER_SHADOW_VERIFIERS='["lexical+rules-v0"]'.
+    answer_shadow_verifiers: list[Literal["lexical+rules-v0"]] = Field(default_factory=list)
+    answer_shadow_timeout_ms: int = Field(default=250, ge=10, le=5000)
 
     chunking_config_path: Path = Path("../config/chunking.yaml")
     embedding_provider: Literal["remote", "deterministic"] = "remote"
