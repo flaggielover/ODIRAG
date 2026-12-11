@@ -692,6 +692,39 @@ async def run_condition(
     return queries, {**meta, "results": summarise(queries, results)}, results
 
 
+def _columnar(results: dict[str, list[dict[str, Any]]]) -> dict[str, Any]:
+    """Per-query rows as one field list plus one compact array per query."""
+
+    fields = list(next(iter(results.values()))[0])
+    return {
+        "fields": fields,
+        "rows": {
+            name: [[row[f] for f in fields] for row in rows] for name, rows in results.items()
+        },
+    }
+
+
+def _dump(report: dict[str, Any]) -> str:
+    """Indented JSON, with each per-query row on one line."""
+
+    def dumps(value: Any) -> str:
+        return json.dumps(value, ensure_ascii=False)
+
+    per_query = report["per_query_primary"]
+    head = json.dumps(
+        {k: v for k, v in report.items() if k != "per_query_primary"}, ensure_ascii=False, indent=1
+    )
+    blocks = ",\n".join(
+        f"  {dumps(name)}: [\n" + ",\n".join(f"   {dumps(row)}" for row in rows) + "\n  ]"
+        for name, rows in per_query["rows"].items()
+    )
+    section = (
+        f' "per_query_primary": {{\n  "fields": {dumps(per_query["fields"])},\n'
+        f'  "rows": {{\n{blocks}\n  }}\n }}'
+    )
+    return head[:-2] + ",\n" + section + "\n}\n"
+
+
 def _subqueries(query: str) -> list[str]:
     from app.retrieval.adaptive import QueryProfiler, decompose
 
@@ -762,7 +795,7 @@ def main() -> int:
         "inputs": inputs,
         "primary_condition": "passage/distractors",
         "conditions": conditions,
-        "per_query_primary": primary_rows,
+        "per_query_primary": _columnar(primary_rows),
         "compound_subqueries_adaptive_all": primary_subqueries,
         "query_meta": query_meta,
     }
@@ -782,10 +815,7 @@ def main() -> int:
                 )
     if arguments.json:
         arguments.json.parent.mkdir(parents=True, exist_ok=True)
-        arguments.json.write_text(
-            json.dumps(report, ensure_ascii=False, separators=(",", ":"), indent=0) + "\n",
-            "utf-8",
-        )
+        arguments.json.write_text(_dump(report), "utf-8")
     return 0
 
 
