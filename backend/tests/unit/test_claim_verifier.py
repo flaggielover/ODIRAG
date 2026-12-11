@@ -1,4 +1,6 @@
-"""claims-rules-v1: semantic normalisation, atomic claims and claim-level verdicts.
+"""claims-rules-v1 behaviour kept by claims-rules-v2.
+
+Semantic normalisation, atomic claims and claim-level verdicts.
 
 Examples are written for these tests; they are not taken from the held-out sets.
 """
@@ -121,7 +123,9 @@ def test_atomic_claims_split_connectors_hedges_and_citations() -> None:
         ClaimKind.HEDGE,
     ]
     assert claims[0].text == "补助标准为每人2000元"
-    assert claims[0].citations == (1, 2)  # citations bind at sentence level
+    # v2: a marker binds to the clause it follows (v1 bound both to the sentence).
+    assert claims[0].citations == (1,)
+    assert claims[1].citations == (2,)
     assert claims[1].text.startswith("并且")
 
 
@@ -198,6 +202,10 @@ def test_hedges_cross_document_and_citation_binding() -> None:
     )
     assert _verify("申报截止时间为2025年5月31日[1]。", first, second)[0]
     accepted, reason, _ = _verify("申报截止时间为2025年5月31日[2]。", first, second)
+    # v2: the cited document states another date, so the claim is contradicted there.
+    assert not accepted and reason == "claim_contradicted:citation_binding:date_value"
+    silent = "乙办法规定，申报材料须加盖公章。"
+    accepted, reason, _ = _verify("申报截止时间为2025年5月31日[2]。", first, silent)
     assert not accepted and reason == "claim_not_supported:citation_binding"
     assert "citation_invalid" in _verify("申报截止时间为2025年5月31日[3]。", first, second)[2]
     both = ("人才可获得生活补贴。", "生活补贴每人每月3000元，最长发放三年。")

@@ -1,4 +1,8 @@
-"""Deterministic claim-level verifier (``claims-rules-v1``, research prototype).
+"""Deterministic claim-level verifier (``claims-rules-v2``, research prototype).
+
+``claims-rules-v1`` (commit ca78946) and ``v1.1`` (906e7ad) are frozen; their
+results stay in docs/research/phase3/results/verifier_layers_v1.json. v2 is
+the review-hardening release (V7-01, V7-02); its changes are marked "v2".
 
 Pipeline for one answer:
 
@@ -13,22 +17,36 @@ Pipeline for one answer:
 
    * coverage      every clause must be lexically covered (content bigrams);
    * values        each number / date is compared with the best-aligned value
-                   unit: different value or unit -> contradicted, opposite bound
-                   (不超过 vs 不低于) -> contradicted, absent -> not supported;
+                   unit through :func:`quantity_relation` / :func:`date_relation`
+                   (v2): exact, cap, floor and range are sets of admissible
+                   values; no overlap -> contradicted, an exact value claimed
+                   for a stated bound or a date more precise than the evidence
+                   -> not supported, absent -> not supported;
    * entities      members of closed exclusive sets (首次/重新, 博士/硕士,
                    成都/重庆, 一次性/分三年 ...) absent from the evidence while
                    the evidence names another member -> contradicted;
    * exceptions    a claim about an excluded group must carry the opposite
-                   polarity of the general rule;
+                   polarity of the general rule; a universal claim (所有企业)
+                   over a rule with an exclusion is contradicted (v2);
    * polarity, modality (obligation vs permission) per aligned clause;
-   * condition strength (necessary stated, sufficient claimed) and
-     over-generalisation (所有 vs 符合条件的) -> not supported;
-   * roles         the same duty bound to a different actor -> contradicted.
+   * condition strength (necessary stated, sufficient claimed, and v2: necessary
+     claimed, not stated), a dropped conjoined condition (v2), a dropped
+     qualifier such as 原则上 (v2), a total negation claimed for a partial one
+     (v2) and over-generalisation (所有 vs 符合条件的) -> not supported;
+   * roles         the same duty bound to a different actor -> contradicted;
+   * relations     agent and recipient swapped (企业向财政部门报送 vs
+                   财政部门向企业报送) -> contradicted (v2).
 
 4. Hedge claims ("文件未明确有效期") are contradicted when the evidence does
    state a definite value for the topic, supported otherwise.
-5. Citation binding: a claim that is supported by the evidence set but not by
-   the documents it cites is not supported.
+5. Citation integrity (v2) is decided separately from the rules and can only
+   lower a verdict: a citation that names no evidence (index out of range,
+   unknown UUID) -> ``citation_invalid``; a cited claim that its own cited
+   documents do not support -> ``citation_binding``; a contradiction found in
+   the cited documents is kept. ``metadata["citation_status"]`` records the
+   status per claim (uncited / bound / invalid / unbound) and
+   ``metadata["claim_citations"]`` the indices, so a second stage can be
+   given only the cited evidence.
 
 The answer is accepted only if every claim is supported. A continuous score
 (``metadata["score"]``) supports risk-coverage analysis. This verifier is not
@@ -56,14 +74,21 @@ from app.rag.verification.semantics import (
     Quantity,
     canonical_requirements,
     comparators_conflict,
+    condition_conjuncts,
     condition_strength,
     content_bigrams,
+    date_relation,
     dates,
+    directed_relations,
     exceptions,
     exclusive_entities,
     modality,
+    negation_scope,
+    normalise_numbers,
     polarity,
+    qualifiers,
     quantities,
+    quantity_relation,
     recall,
     restrictive_modifiers,
     role_bindings,
@@ -92,6 +117,8 @@ class Thresholds:
     exception_subject: float = 0.75
     exception_predicate: float = 0.5
     hedge_topic: float = 0.6
+    conjunct_kept: float = 0.6  # a condition counts as kept above this recall (v2)
+    conjunct_dropped: float = 0.34  # and as dropped below this one (v2)
 
 
 @dataclass(frozen=True, slots=True)
@@ -210,6 +237,15 @@ def _confusable_units(left: str, right: str) -> bool:
     return left != right and left.split("_")[0] == right.split("_")[0] == "duration"
 
 
+def _bound_finding(claimed: Quantity, stated: Quantity) -> _Finding:
+    return _Finding(
+        ClaimVerdictLabel.NOT_SUPPORTED,
+        "quantity_bound",
+        f"{claimed.surface} ({claimed.comparator}) not implied by {stated.surface}"
+        f" ({stated.comparator})",
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class _Finding:
     label: ClaimVerdictLabel
@@ -217,15 +253,25 @@ class _Finding:
     detail: str
 
 
+ALGORITHM_ID = "claims-rules-v2"
+
+
+class CitationStatus:
+    UNCITED = "uncited"
+    BOUND = "bound"
+    INVALID = "invalid"
+    UNBOUND = "unbound"
+
+
 class ClaimRulesVerifier:
-    """``claims-rules-v1``: atomic claims checked by deterministic rules."""
+    """``claims-rules-v2``: atomic claims checked by deterministic rules."""
 
     def __init__(
         self,
         thresholds: Thresholds | None = None,
         extractor: AtomicClaimExtractor | None = None,
         *,
-        name: str = "claims-rules-v1",
+        name: str = ALGORITHM_ID,
     ) -> None:
         self.thresholds = thresholds or Thresholds()
         self.extractor = extractor or AtomicClaimExtractor()
@@ -236,16 +282,18 @@ class ClaimRulesVerifier:
 
     def verify_sync(self, request: VerificationInput) -> VerificationResult:
         started = perf_counter()
-        texts = request.evidence_texts
+        texts = tuple(normalise_numbers(text) for text in request.evidence_texts)
         chunk_ids = [hit.chunk_id for hit in request.cited_hits]
         claims = self.extractor.extract(request.answer, chunk_ids)
         all_docs = _index_evidence(texts, range(len(texts)))
         verdicts: list[ClaimVerdict] = []
         scores: list[float] = []
+        statuses: list[str] = []
         for claim in claims:
-            verdict, score = self._verify_claim(claim, texts, all_docs)
+            verdict, score, status = self._verify_claim(claim, texts, all_docs)
             verdicts.append(verdict)
             scores.append(score)
+            statuses.append(status)
         checked = [
             verdict
             for verdict, claim in zip(verdicts, claims, strict=True)
@@ -272,48 +320,72 @@ class ClaimRulesVerifier:
                 "claim_scores": [round(score, 4) for score in scores],
                 "claims": len(claims),
                 "claim_kinds": [claim.kind.value for claim in claims],
+                "claim_citations": [list(claim.citations) for claim in claims],
+                "citation_status": statuses,
             },
         )
 
     # ------------------------------------------------------------------ #
     def _verify_claim(
         self, claim: AtomicClaim, texts: Sequence[str], evidence: _Evidence
-    ) -> tuple[ClaimVerdict, float]:
+    ) -> tuple[ClaimVerdict, float, str]:
         base = Claim(claim.index, claim.text)
         if claim.kind is ClaimKind.META:
-            return ClaimVerdict(base, ClaimVerdictLabel.SUPPORTED, "meta", None), 1.0
+            return ClaimVerdict(base, ClaimVerdictLabel.SUPPORTED, "meta", None), 1.0, "uncited"
         if claim.kind is ClaimKind.HEDGE:
             finding = self._hedge(claim, evidence)
             score = 1.0 if finding.label is ClaimVerdictLabel.SUPPORTED else 0.0
-            return ClaimVerdict(base, finding.label, finding.check, finding.detail), score
+            return (
+                ClaimVerdict(base, finding.label, finding.check, finding.detail),
+                score,
+                CitationStatus.UNCITED,
+            )
         findings, coverage = self._check(claim, evidence)
         label, check, detail = self._resolve(findings)
-        if label is ClaimVerdictLabel.SUPPORTED and claim.citations:
-            invalid = [index for index in claim.citations if not 1 <= index <= len(texts)]
-            if invalid:
-                label, check, detail = (
-                    ClaimVerdictLabel.NOT_SUPPORTED,
-                    "citation_invalid",
-                    f"cited evidence {invalid} does not exist",
-                )
+        status, citation = self._citation(claim, texts)
+        # Citation integrity can only lower the verdict: CONTRADICTED stays.
+        if citation is not None and label is not ClaimVerdictLabel.CONTRADICTED:
+            if citation.label is ClaimVerdictLabel.CONTRADICTED or (
+                label is ClaimVerdictLabel.SUPPORTED
+            ):
+                label, check, detail = citation.label, citation.check, citation.detail
             else:
-                cited = _index_evidence(texts, [index - 1 for index in claim.citations])
-                cited_findings, _ = self._check(claim, cited)
-                cited_label, cited_check, _ = self._resolve(cited_findings)
-                if cited_label is not ClaimVerdictLabel.SUPPORTED:
-                    label, check, detail = (
-                        ClaimVerdictLabel.NOT_SUPPORTED,
-                        "citation_binding",
-                        f"supported by the evidence set but not by cited {list(claim.citations)}"
-                        f" ({cited_check})",
-                    )
+                detail = f"{detail}; {citation.check}: {citation.detail}"
         if label is ClaimVerdictLabel.CONTRADICTED:
             score = 0.0
         elif label is ClaimVerdictLabel.NOT_SUPPORTED:
             score = 0.25 * coverage
         else:
             score = 0.5 + 0.5 * coverage
-        return ClaimVerdict(base, label, check, detail), score
+        return ClaimVerdict(base, label, check, detail), score, status
+
+    def _citation(self, claim: AtomicClaim, texts: Sequence[str]) -> tuple[str, _Finding | None]:
+        """Citation status and the finding it implies, independent of the rule verdict."""
+
+        out_of_range = [index for index in claim.citations if not 1 <= index <= len(texts)]
+        if out_of_range or claim.invalid_citations:
+            named = [str(index) for index in out_of_range] + list(claim.invalid_citations)
+            return CitationStatus.INVALID, _Finding(
+                ClaimVerdictLabel.NOT_SUPPORTED,
+                "citation_invalid",
+                f"cited evidence {named} does not exist",
+            )
+        if not claim.citations:
+            return CitationStatus.UNCITED, None
+        cited = _index_evidence(texts, [index - 1 for index in claim.citations])
+        cited_findings, _ = self._check(claim, cited)
+        cited_label, cited_check, cited_detail = self._resolve(cited_findings)
+        if cited_label is ClaimVerdictLabel.SUPPORTED:
+            return CitationStatus.BOUND, None
+        if cited_label is ClaimVerdictLabel.CONTRADICTED:
+            return CitationStatus.UNBOUND, _Finding(
+                cited_label, f"citation_binding:{cited_check}", cited_detail or ""
+            )
+        return CitationStatus.UNBOUND, _Finding(
+            ClaimVerdictLabel.NOT_SUPPORTED,
+            "citation_binding",
+            f"not supported by its cited evidence {list(claim.citations)} ({cited_check})",
+        )
 
     @staticmethod
     def _resolve(findings: Sequence[_Finding]) -> tuple[ClaimVerdictLabel, str, str | None]:
@@ -332,6 +404,7 @@ class ClaimRulesVerifier:
         self._clause_logic(claim, evidence, findings, check_polarity=not exception_applied)
         self._sentence_logic(claim, evidence, findings)
         self._roles(claim, evidence, findings)
+        self._relations(claim, evidence, findings)
         return findings, coverage
 
     # ------------------------------------------------------------------ #
@@ -414,18 +487,31 @@ class ClaimRulesVerifier:
         findings = ClaimRulesVerifier._aligned_quantity(claimed, tied)
         if findings is not None:
             return findings
-        anywhere = [q for q in everywhere if _quantity_match(claimed, q)]
-        if anywhere:
-            if all(comparators_conflict(claimed.comparator, q.comparator) for q in anywhere):
-                return [
-                    _Finding(
-                        ClaimVerdictLabel.CONTRADICTED,
-                        "quantity_comparator",
-                        f"{claimed.surface} ({claimed.comparator}) vs bound"
-                        f" {anywhere[0].comparator} in evidence",
-                    )
-                ]
+        same_unit = [q for q in everywhere if q.unit == claimed.unit]
+        relations = [(quantity_relation(claimed, q), q) for q in same_unit]
+        if any(relation == "entails" for relation, _ in relations):
             return []
+        same_value_unknown = [
+            q
+            for relation, q in relations
+            if relation == "unknown" and same_value(q.value, claimed.value)
+        ]
+        if same_value_unknown:
+            return [_bound_finding(claimed, same_value_unknown[0])]
+        conflicting = [
+            q
+            for relation, q in relations
+            if relation == "contradicts" and same_value(q.value, claimed.value)
+        ]
+        if conflicting:
+            return [
+                _Finding(
+                    ClaimVerdictLabel.CONTRADICTED,
+                    "quantity_comparator",
+                    f"{claimed.surface} ({claimed.comparator}) vs bound"
+                    f" {conflicting[0].comparator} in evidence",
+                )
+            ]
         if _derived(claimed, everywhere):
             return []
         return [
@@ -438,20 +524,42 @@ class ClaimRulesVerifier:
 
     @staticmethod
     def _aligned_quantity(claimed: Quantity, tied: Sequence[_Unit]) -> list[_Finding] | None:
-        """Findings against the best-aligned value unit; ``None`` = not decided there."""
+        """Findings against the best-aligned value unit; ``None`` = not decided there.
 
-        matched = [q for unit in tied for q in unit.quantities if _quantity_match(claimed, q)]
-        if matched:
-            if all(comparators_conflict(claimed.comparator, q.comparator) for q in matched):
+        v2: values are compared with :func:`quantity_relation`. Any stated value
+        that entails the claim decides SUPPORTED; else an undecidable one (an
+        exact value claimed for a stated bound) decides NOT_SUPPORTED; else a
+        conflicting value of the same unit decides CONTRADICTED.
+        """
+
+        same_unit = [q for unit in tied for q in unit.quantities if q.unit == claimed.unit]
+        relations = [(quantity_relation(claimed, q), q) for q in same_unit]
+        if any(relation == "entails" for relation, _ in relations):
+            return []
+        unknown = [q for relation, q in relations if relation == "unknown"]
+        if unknown:
+            return [_bound_finding(claimed, unknown[0])]
+        if relations:
+            other = relations[0][1]
+            if same_value(other.value, claimed.value) and comparators_conflict(
+                claimed.comparator, other.comparator
+            ):
                 return [
                     _Finding(
                         ClaimVerdictLabel.CONTRADICTED,
                         "quantity_comparator",
                         f"{claimed.surface} ({claimed.comparator}) vs bound"
-                        f" {matched[0].comparator} in evidence",
+                        f" {other.comparator} in evidence",
                     )
                 ]
-            return []
+            return [
+                _Finding(
+                    ClaimVerdictLabel.CONTRADICTED,
+                    "quantity_value",
+                    f"{claimed.surface} ({claimed.comparator}) vs {other.surface}"
+                    f" ({other.comparator})",
+                )
+            ]
         same_class = [
             q for unit in tied for q in unit.quantities if _unit_class(q) == _unit_class(claimed)
         ]
@@ -483,19 +591,29 @@ class ClaimRulesVerifier:
     def _date(
         claimed: DateMention, tied: Sequence[_Unit], everywhere: Sequence[DateMention]
     ) -> list[_Finding]:
-        local = [d for unit in tied for d in unit.dates]
-        if any(claimed.matches(d) for d in local):
-            return []
-        if local:
-            return [
-                _Finding(
-                    ClaimVerdictLabel.CONTRADICTED,
-                    "date_value",
-                    f"{claimed.surface} vs {local[0].surface}",
-                )
-            ]
-        if any(claimed.matches(d) for d in everywhere):
-            return []
+        """v2: directional. A claim may be less precise than the evidence, never more."""
+
+        for pool, final in (([d for unit in tied for d in unit.dates], True), (everywhere, False)):
+            relations = [(date_relation(claimed, d), d) for d in pool]
+            if any(relation == "entails" for relation, _ in relations):
+                return []
+            vaguer = [d for relation, d in relations if relation == "unknown"]
+            if vaguer and (final or not any(r == "contradicts" for r, _ in relations)):
+                return [
+                    _Finding(
+                        ClaimVerdictLabel.NOT_SUPPORTED,
+                        "date_precision",
+                        f"{claimed.surface} is more precise than the evidence {vaguer[0].surface}",
+                    )
+                ]
+            if final and relations:
+                return [
+                    _Finding(
+                        ClaimVerdictLabel.CONTRADICTED,
+                        "date_value",
+                        f"{claimed.surface} vs {relations[0][1].surface}",
+                    )
+                ]
         return [
             _Finding(
                 ClaimVerdictLabel.NOT_SUPPORTED,
@@ -524,23 +642,47 @@ class ClaimRulesVerifier:
         self, claim: AtomicClaim, evidence: _Evidence, findings: list[_Finding]
     ) -> bool:
         claim_tokens = topical(content_bigrams(claim.text))
+        universal = universal_quantifier(claim.text)
+        previous: _Unit | None = None
         for sentence in evidence.sentences:
+            earlier = previous if previous is not None and previous.doc == sentence.doc else None
+            previous = sentence
             for exclusion in exceptions(sentence.text):
+                rule = exclusion.predicate or (earlier.text if earlier else "")
+                # 企业可享受减免。本办法不适用于小微企业。: the rule is the previous sentence.
                 subject = topical(content_bigrams(exclusion.excluded))
-                predicate = topical(content_bigrams(exclusion.predicate))
+                predicate = topical(content_bigrams(rule))
                 if not subject or not predicate:
                     continue
+                head = exclusion.excluded[-2:]
+                if (
+                    universal
+                    and head in claim.text
+                    and exclusion.excluded not in claim.text
+                    and recall(predicate - subject, claim_tokens)
+                    >= self.thresholds.exception_predicate
+                    and polarity(claim.text) == polarity(rule)
+                ):
+                    # 所有企业均可享受减免 vs 企业可享受减免 + 小微企业不适用 (v2).
+                    findings.append(
+                        _Finding(
+                            ClaimVerdictLabel.CONTRADICTED,
+                            "exception_ignored",
+                            f"evidence excludes {exclusion.excluded} from: {rule}",
+                        )
+                    )
+                    return True
                 if recall(subject, claim_tokens) < self.thresholds.exception_subject:
                     continue
                 if recall(predicate, claim_tokens) < self.thresholds.exception_predicate:
                     continue
-                expected = 1 - polarity(exclusion.predicate)
+                expected = 1 - polarity(rule)
                 if polarity(claim.text) != expected:
                     findings.append(
                         _Finding(
                             ClaimVerdictLabel.CONTRADICTED,
                             "exception",
-                            f"{exclusion.excluded} is excluded from: {exclusion.predicate}",
+                            f"{exclusion.excluded} is excluded from: {rule}",
                         )
                     )
                 return True
@@ -579,6 +721,29 @@ class ClaimRulesVerifier:
                         f"{claimed} claimed, {stated[0]} stated: {tied[0].text}",
                     )
                 )
+            scope = negation_scope(clause)
+            if scope == "total" and all(negation_scope(unit.text) == "partial" for unit in tied):
+                findings.append(
+                    _Finding(
+                        ClaimVerdictLabel.NOT_SUPPORTED,
+                        "negation_scope",
+                        f"total negation claimed, partial stated: {tied[0].text}",
+                    )
+                )
+            dropped = [
+                word
+                for unit in tied
+                for word in qualifiers(unit.text)
+                if word not in clause and not qualifiers(clause)
+            ]
+            if dropped and all(qualifiers(unit.text) for unit in tied):
+                findings.append(
+                    _Finding(
+                        ClaimVerdictLabel.NOT_SUPPORTED,
+                        "qualifier_dropped",
+                        f"evidence qualifies it with {dropped[0]}: {tied[0].text}",
+                    )
+                )
 
     def _sentence_logic(
         self, claim: AtomicClaim, evidence: _Evidence, findings: list[_Finding]
@@ -597,6 +762,18 @@ class ClaimRulesVerifier:
                     f"sufficient condition claimed; evidence: {tied[0].text}",
                 )
             )
+        if condition_strength(claim.text) == "necessary" and all(
+            condition_strength(unit.text) != "necessary" and modality(unit.text) != "obligation"
+            for unit in tied
+        ):
+            findings.append(
+                _Finding(
+                    ClaimVerdictLabel.NOT_SUPPORTED,
+                    "condition_necessity",
+                    f"necessary condition claimed; evidence: {tied[0].text}",
+                )
+            )
+        self._conjuncts(claim, tied, findings)
         claimed = quantities(claim.text)
         for unit in tied:
             if not _CONJUNCTION.search(unit.text):
@@ -642,6 +819,76 @@ class ClaimRulesVerifier:
                         ClaimVerdictLabel.NOT_SUPPORTED,
                         "over_generalization",
                         f"evidence restricts to {restrictions[0]}",
+                    )
+                )
+
+    def _conjuncts(
+        self, claim: AtomicClaim, tied: Sequence[_Unit], findings: list[_Finding]
+    ) -> None:
+        """A conjoined condition kept only in part (缴纳社保且完成登记 -> 缴纳社保), v2.
+
+        Dropping a conjunct of a *condition* weakens the antecedent, so the
+        claim says more than the evidence. Dropping a conjunct of the
+        predicate (应当申报并提交材料 -> 应当申报) is entailed and is not
+        flagged: only restrictive and conditional clauses are read.
+        """
+
+        claim_tokens = topical(content_bigrams(claim.text))
+        for unit in tied:
+            for parts in condition_conjuncts(unit.text):
+                scores = [
+                    recall(topical(content_bigrams(part)), claim_tokens)
+                    for part in parts
+                    if topical(content_bigrams(part))
+                ]
+                if len(scores) < 2:
+                    continue
+                kept = [score >= self.thresholds.conjunct_kept for score in scores]
+                lost = [
+                    part
+                    for part, score in zip(parts, scores, strict=False)
+                    if score < self.thresholds.conjunct_dropped
+                ]
+                if any(kept) and lost:
+                    findings.append(
+                        _Finding(
+                            ClaimVerdictLabel.NOT_SUPPORTED,
+                            "condition_dropped",
+                            f"evidence also requires {lost[0]}: {unit.text}",
+                        )
+                    )
+                    return
+
+    @staticmethod
+    def _relations(claim: AtomicClaim, evidence: _Evidence, findings: list[_Finding]) -> None:
+        """Agent and recipient of a transfer (报送 / 拨付 / 提交 ...) swapped, v2."""
+
+        stated = [
+            relation
+            for sentence in evidence.sentences
+            for relation in directed_relations(sentence.text)
+        ]
+        for relation in directed_relations(claim.text):
+            same_verb = [other for other in stated if other.verb == relation.verb]
+            forward = [
+                other
+                for other in same_verb
+                if same_actor(other.agent, relation.agent)
+                and same_actor(other.recipient, relation.recipient)
+            ]
+            reverse = [
+                other
+                for other in same_verb
+                if same_actor(other.agent, relation.recipient)
+                and same_actor(other.recipient, relation.agent)
+            ]
+            if reverse and not forward:
+                findings.append(
+                    _Finding(
+                        ClaimVerdictLabel.CONTRADICTED,
+                        "relation_direction",
+                        f"{relation.agent} {relation.verb} -> {relation.recipient} vs"
+                        f" {reverse[0].agent} -> {reverse[0].recipient}",
                     )
                 )
 
