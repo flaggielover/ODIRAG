@@ -7,11 +7,14 @@ of points from another embedding space. The report's "status" and the exit
 code agree:
 
   0  consistent    database, BM25 and vectors all compared and identical
-  1  inconsistent  a comparison that ran found a difference
+  1  inconsistent  a comparison that ran found a difference, or a point
+                   records an embedding model or version other than the
+                   expected one (even if the other field is missing)
   2  unknown       no comparison could run
   3  partial       what was compared agrees, but part was not compared
                    (e.g. --skip-vectors, no BM25 snapshot, points without an
-                   embedding version); --allow-partial maps this to 0
+                   embedding model or version); --allow-partial maps this,
+                   and only this, to 0
 
 Before Final Stabilization a partial check exited 0.
 

@@ -51,6 +51,7 @@ class ConsistencyReport:
     notes: tuple[str, ...] = field(default_factory=tuple)
     # Whether vector points could be checked against an expected embedding space.
     embedding_space_checked: bool = False
+    vector_points_without_embedding_model: int = 0
 
     @property
     def status(self) -> str:
@@ -60,9 +61,11 @@ class ConsistencyReport:
           was not compared);
         * unknown: no comparison ran;
         * partial: what was compared agrees, but a comparison or the
-          embedding-space check did not run (see ``notes``);
+          embedding-space check did not run, or a point lacks its embedding
+          model or version (see ``notes``);
         * consistent: database, BM25 and vectors were all compared, agree,
-          and every vector point is in the expected embedding space.
+          and every vector point records the expected embedding model and
+          version.
         """
 
         diffs = (self.database_vs_bm25, self.database_vs_vector, self.bm25_vs_vector)
@@ -76,6 +79,7 @@ class ConsistencyReport:
             all(diff is not None for diff in diffs)
             and self.embedding_space_checked
             and self.vector_points_without_embedding_version == 0
+            and self.vector_points_without_embedding_model == 0
         )
         return "consistent" if complete else "partial"
 
@@ -99,6 +103,7 @@ class ConsistencyReport:
             "vector_points_without_embedding_version": (
                 self.vector_points_without_embedding_version
             ),
+            "vector_points_without_embedding_model": self.vector_points_without_embedding_model,
             "vector_points_with_other_embedding": self.vector_points_with_other_embedding,
             "notes": list(self.notes),
         }
@@ -173,7 +178,7 @@ def check_consistency(
     if bm25 is None:
         notes.append("BM25 manifest not available: not compared")
     database_vs_vector = bm25_vs_vector = None
-    unhashed = without_version = other_embedding = 0
+    unhashed = without_version = without_model = other_embedding = 0
     if vector_points is None:
         notes.append("vector point list not available (not supported or skipped): not compared")
     else:
@@ -181,20 +186,27 @@ def check_consistency(
         database_vs_vector = diff_manifests(database, vectors)
         bm25_vs_vector = diff_manifests(bm25, vectors) if bm25 is not None else None
         for point in vector_points:
-            if point.embedding_version is None:
-                without_version += 1
-            elif expected_embedding is not None and (
-                point.embedding_version != expected_embedding.version
-                or (
+            # Model and version are separate facts: a known conflict in either
+            # is a different embedding space even if the other is missing
+            # (P2-04-R); a missing one only leaves the check incomplete.
+            without_model += point.embedding_model is None
+            without_version += point.embedding_version is None
+            if expected_embedding is not None and (
+                (
                     point.embedding_model is not None
                     and point.embedding_model != expected_embedding.model
                 )
+                or (
+                    point.embedding_version is not None
+                    and point.embedding_version != expected_embedding.version
+                )
             ):
                 other_embedding += 1
-        if without_version:
+        if without_version or without_model:
             notes.append(
-                "points indexed before Phase 1.5 carry no embedding version; "
-                "re-index them to make embedding-space checks complete"
+                "points without an embedding model or version (e.g. indexed before "
+                "Phase 1.5) cannot be placed in an embedding space; re-index them to "
+                "make embedding-space checks complete"
             )
         if expected_embedding is None:
             notes.append("no expected embedding space configured: vector embeddings not checked")
@@ -207,6 +219,7 @@ def check_consistency(
         vector_points_with_other_embedding=other_embedding,
         notes=tuple(notes),
         embedding_space_checked=vector_points is not None and expected_embedding is not None,
+        vector_points_without_embedding_model=without_model,
     )
 
 
