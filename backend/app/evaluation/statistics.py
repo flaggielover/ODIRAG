@@ -113,7 +113,10 @@ def cohen_kappa(first: Sequence[Hashable], second: Sequence[Hashable]) -> float:
     second_counts = Counter(second)
     expected = sum(first_counts[label] * second_counts[label] for label in first_counts) / n**2
     if expected == 1.0:
-        return 1.0
+        # Both annotators used one and the same label for every item: kappa is
+        # 0/0. Reporting 1.0 (the previous convention) would claim perfect
+        # chance-corrected agreement on a set with no variability.
+        raise ValueError("kappa is undefined when both annotators use a single label")
     return (observed - expected) / (1 - expected)
 
 

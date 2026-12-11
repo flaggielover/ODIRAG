@@ -40,7 +40,8 @@ def test_cohen_kappa() -> None:
     first = ["y"] * 10 + ["n"] * 10
     second = ["y"] * 7 + ["n"] * 3 + ["y"] * 3 + ["n"] * 7
     assert cohen_kappa(first, second) == pytest.approx(0.4)
-    assert cohen_kappa(["x", "x"], ["x", "x"]) == 1.0
+    with pytest.raises(ValueError, match="undefined"):
+        cohen_kappa(["x", "x"], ["x", "x"])
     with pytest.raises(ValueError):
         cohen_kappa(["a"], [])
 
