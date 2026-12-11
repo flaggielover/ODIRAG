@@ -7,6 +7,8 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
+import httpx
+
 from app.evaluation.metrics import (
     EvaluationAggregate,
     EvaluationSample,
@@ -15,6 +17,7 @@ from app.evaluation.metrics import (
     evaluate_samples,
 )
 from app.metrics import classify_error
+from app.providers import ProviderUnavailableError
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,6 +92,29 @@ ResultCallback = Callable[[EvaluationQuestionResult], Awaitable[None]]
 # Transient failures worth retrying. Anything else (bad data, programming
 # errors) fails the question immediately so it is visible, not masked.
 RETRYABLE_ERRORS: tuple[type[BaseException], ...] = (TimeoutError, ConnectionError, OSError)
+# HTTP statuses a remote provider returns for transient conditions.
+TRANSIENT_HTTP_STATUSES = frozenset({408, 425, 429, 500, 502, 503, 504})
+
+
+def is_retryable(exc: BaseException, retryable: tuple[type[BaseException], ...]) -> bool:
+    """Whether one failed attempt is worth repeating.
+
+    Remote embedding/LLM/rerank providers wrap network failures, timeouts and
+    HTTP errors in ``ProviderUnavailableError`` (a ``RuntimeError``), so the
+    exception type alone never matched ``RETRYABLE_ERRORS``. The wrapped cause
+    decides: transport errors and transient HTTP statuses are retried;
+    configuration errors (no cause, e.g. a missing API key) and other HTTP
+    errors are not.
+    """
+
+    if isinstance(exc, retryable):
+        return True
+    if not isinstance(exc, ProviderUnavailableError):
+        return False
+    cause = exc.__cause__
+    if isinstance(cause, httpx.HTTPStatusError):
+        return cause.response.status_code in TRANSIENT_HTTP_STATUSES
+    return isinstance(cause, (httpx.TransportError, *retryable))
 
 
 def _default_fatal_errors() -> tuple[type[BaseException], ...]:
@@ -231,7 +257,7 @@ class EvaluationRunner:
                 return _with_attempts(result, attempt)
             if self.fail_fast:
                 raise exc
-            if attempt >= self.max_attempts or not isinstance(exc, self.retryable):
+            if attempt >= self.max_attempts or not is_retryable(exc, self.retryable):
                 return _with_attempts(result, attempt)
             await asyncio.sleep(self.retry_backoff_seconds * (2 ** (attempt - 1)))
 

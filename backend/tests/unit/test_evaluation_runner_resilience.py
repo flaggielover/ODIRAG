@@ -191,3 +191,62 @@ def test_runner_rejects_invalid_limits() -> None:
         EvaluationRunner(_retrieve, _chat, concurrency=0)
     with pytest.raises(ValueError):
         EvaluationRunner(_retrieve, _chat, max_attempts=0)
+
+
+def _provider_error(cause: BaseException | None) -> Exception:
+    from app.providers import ProviderUnavailableError
+
+    error = ProviderUnavailableError("remote_embedding", "wrapped")
+    error.__cause__ = cause
+    return error
+
+
+def _http_status(status: int) -> BaseException:
+    import httpx
+
+    request = httpx.Request("POST", "https://provider.invalid/v1/embeddings")
+    return httpx.HTTPStatusError(
+        "status", request=request, response=httpx.Response(status, request=request)
+    )
+
+
+def _transport_timeout() -> BaseException:
+    import httpx
+
+    return httpx.ConnectTimeout(
+        "timed out", request=httpx.Request("POST", "https://provider.invalid/")
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("make_error", "expected_calls"),
+    [
+        # Providers wrap transport failures and HTTP errors in
+        # ProviderUnavailableError (a RuntimeError): retried by cause.
+        (lambda: _provider_error(_transport_timeout()), 3),
+        (lambda: _provider_error(_http_status(503)), 3),
+        (lambda: _provider_error(_http_status(429)), 3),
+        (lambda: _provider_error(ConnectionError("reset")), 3),
+        # Permanent: bad credentials, bad request, missing configuration.
+        (lambda: _provider_error(_http_status(401)), 1),
+        (lambda: _provider_error(_http_status(400)), 1),
+        (lambda: _provider_error(None), 1),
+    ],
+)
+async def test_wrapped_provider_failures_are_retried_only_when_transient(
+    make_error: object, expected_calls: int
+) -> None:
+    calls = 0
+
+    async def failing(_case: EvaluationCase) -> RetrievalResult:
+        nonlocal calls
+        calls += 1
+        raise make_error()  # type: ignore[operator]
+
+    result = await EvaluationRunner(failing, _chat, max_attempts=3, retry_backoff_seconds=0.0).run(
+        [_case(0)]
+    )
+
+    assert calls == expected_calls
+    assert result.questions[0].attempts == expected_calls
