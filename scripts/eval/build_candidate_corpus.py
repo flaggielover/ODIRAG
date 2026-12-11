@@ -12,6 +12,15 @@ Multi-document items quote two documents as ``Evidence A: ... Evidence B: ...``;
 those are split and attributed in ``expected_documents`` order, and kept only
 when the same document's text does not conflict with a single-document quote.
 
+Release state (B6-01): no document has cleared ``release_blockers`` (no source
+was re-fetched, no redistribution was approved, no human privacy review was
+done). The texts are therefore an *external input*: they are written to the
+gitignored ``data/external/`` tree and pinned by sha256, and only text-free
+metadata (``documents.metadata.jsonl``) is committed. Every document gets one
+automated personal-information screen, recorded as ``automated_scan_only``.
+Version 1.0.0 (texts in the repository, commit 1e341cc) is kept in the
+manifest history and is not rewritten.
+
 Usage (repo root):
   PYTHONPATH=backend python scripts/eval/build_candidate_corpus.py \
       --out data/evaluation/v2/candidate_corpus_v1
@@ -32,12 +41,17 @@ from typing import Any
 from app.benchmark.corpus import (
     ContentScope,
     CorpusManifest,
+    SensitivityReview,
     SourceDocument,
+    VerificationRecord,
     corpus_counts,
     corpus_version,
-    documents_to_jsonl,
+    metadata_to_jsonl,
     register_document,
+    release_gate_counts,
+    sensitive_pattern_hits,
     sha256_text,
+    texts_to_jsonl,
 )
 
 REPO = Path(__file__).resolve().parents[2]
@@ -45,6 +59,18 @@ SOURCE = REPO / "data/evaluation/phase_j_draft.json"
 SOURCE_SHA256 = "4cd1a2f853a2b021778ed4591fc16973c3f3dd52e82fdfa1f26cb50121af5969"
 _EVIDENCE_SPLIT = re.compile(r"\s*Evidence [A-Z]:\s*")
 _REFERS_TO_OTHER = re.compile(r"与另一份官方文件")
+TEXTS_FILE = "../../../external/benchmark_v2/candidate_corpus_v1/texts.jsonl"
+V1_0_HISTORY = {
+    "version": "1.0.0",
+    "text_distribution": "in_repository",
+    "documents_file": "documents.jsonl",
+    "documents_sha256": "8f6abd75a38f6aa3644295286c80081bf0d0605f4ba42c84aa1adcc774775344",
+    "corpus_version": (
+        "benchmark-corpus-v1:6baacb04dd909aaa469038a8ae18d646e7f9c8e990767d8c06958f40fc5e8d05"
+    ),
+    "commit": "1e341cc",
+    "status": "withdrawn from HEAD in 1.1.0 (B6-01); not rewritten in git history",
+}
 
 
 def outer_title(question: str) -> str | None:
@@ -148,40 +174,95 @@ def collect(
     return registered, conflicts
 
 
+def screen(documents: list[SourceDocument], checked_at: datetime) -> list[SourceDocument]:
+    """Record one automated personal-information screen per document."""
+
+    screened = []
+    for document in documents:
+        hits = sensitive_pattern_hits(document.text)
+        record = VerificationRecord(
+            check="sensitivity",
+            result="pattern_hits" if hits else "no_pattern_hits",
+            checked_at=checked_at,
+            checker="automated-scan",
+            method="app.benchmark.corpus.sensitive_pattern_hits (regex screen; not a review)",
+            evidence=json.dumps(hits, ensure_ascii=False, sort_keys=True) if hits else None,
+        )
+        screened.append(
+            document.model_copy(
+                update={
+                    "sensitivity_review": SensitivityReview.AUTOMATED_SCAN_ONLY,
+                    "verification_records": [*document.verification_records, record],
+                }
+            )
+        )
+    return screened
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--out", required=True)
-    parser.add_argument("--version", default="1.0.0")
+    parser.add_argument("--version", default="1.1.0")
+    parser.add_argument(
+        "--texts-out",
+        default=None,
+        help="external text file (default: the manifest's documents_file, under data/external/)",
+    )
     args = parser.parse_args(argv)
     raw = SOURCE.read_bytes()
     if hashlib.sha256(raw).hexdigest() != SOURCE_SHA256:
         raise SystemExit(f"{SOURCE} changed; the legacy draft is read-only")
     cases = json.loads(raw.decode("utf-8"))["cases"]
-    documents, conflicts = collect(cases)
+    collected, conflicts = collect(cases)
+    now = datetime.now(UTC).replace(microsecond=0)
+    documents = screen(collected, now)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    rendered = documents_to_jsonl(documents)
-    (out / "documents.jsonl").write_text(rendered, encoding="utf-8")
+    texts = texts_to_jsonl(documents)
+    texts_path = Path(args.texts_out) if args.texts_out else (out / TEXTS_FILE).resolve()
+    texts_path.parent.mkdir(parents=True, exist_ok=True)
+    texts_path.write_text(texts, encoding="utf-8")
+    metadata = metadata_to_jsonl(documents)
+    (out / "documents.metadata.jsonl").write_text(metadata, encoding="utf-8")
+    stale = out / "documents.jsonl"
+    if stale.exists():
+        stale.unlink()  # 1.0.0 layout; the texts are now an external input
+    pattern_hits = {
+        doc.document_id: json.loads(doc.verification_records[-1].evidence or "{}")
+        for doc in documents
+        if doc.verification_records[-1].result == "pattern_hits"
+    }
     manifest = CorpusManifest(
         corpus_id="odirag-candidate-corpus",
         version=args.version,
         corpus_version=corpus_version(documents),
-        documents_file="documents.jsonl",
-        documents_sha256=sha256_text(rendered),
+        documents_file=TEXTS_FILE,
+        documents_sha256=sha256_text(texts),
         document_count=len(documents),
         counts=corpus_counts(documents),
-        created_at=datetime.now(UTC).replace(microsecond=0),
+        created_at=now,
         description=(
             "Excerpts of public government documents quoted by the legacy Phase J draft "
-            f"(sha256 {SOURCE_SHA256[:12]}...). Excerpt scope only."
+            f"(sha256 {SOURCE_SHA256[:12]}...). Excerpt scope only. Texts are an external "
+            "input; only metadata is committed."
         ),
         limitations=[
             "Every document is an excerpt (the first indexed chunk), not the full text.",
-            "Source pages were not re-fetched: the government sites are not reachable from "
-            "the research environment. URLs and dates come from the legacy draft.",
-            "License status is an automatic candidate assessment and needs legal review.",
+            "No source page was re-fetched or compared: government sites are not reachable "
+            "from the research environment. URLs and dates come from the legacy draft "
+            "(published_on_status=unverified).",
+            "publisher and retrieved_at are unknown and left empty; they are not inferred.",
+            "Redistribution: Article 5 assessments are candidate bases only; no document "
+            "has an approved redistribution basis (no legal review was available).",
+            "Sensitivity: automated pattern screen only; no human review. "
+            f"{len(pattern_hits)} document(s) had pattern hits: {pattern_hits}.",
             f"{len(conflicts)} document(s) had conflicting quotes across legacy items.",
         ],
+        text_distribution="external_input",
+        metadata_file="documents.metadata.jsonl",
+        metadata_sha256=sha256_text(metadata),
+        release_gate=release_gate_counts(documents),
+        history=[V1_0_HISTORY],
     )
     (out / "manifest.json").write_text(
         json.dumps(
@@ -199,7 +280,9 @@ def main(argv: list[str] | None = None) -> int:
                 "documents": len(documents),
                 "conflicts": conflicts,
                 "corpus_version": manifest.corpus_version,
-                "counts": manifest.counts,
+                "texts": str(texts_path),
+                "release_gate": manifest.release_gate,
+                "pattern_hits": pattern_hits,
             },
             ensure_ascii=False,
             indent=2,

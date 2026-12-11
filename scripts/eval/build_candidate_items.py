@@ -17,9 +17,17 @@ Design choices (docs/research/phase2/BENCHMARK_V2_RESEARCH.md section 3):
 * hard negatives, counterfactual-premise items and paraphrases form variant
   families, which the splitter keeps together.
 
-Usage (repo root):
+Versions. ``SPECS`` is the 1.0.0 set (commit 1e341cc) and is never edited in
+place. 1.1.0 applies ``CORRECTIONS_1_1`` on top of it; each correction records
+the item, the fields, the old and new values and the reason, and the manifest
+changelog lists them (B6-05). 1.1.0 also derives an item's ``published_on``
+from its *latest* document date (unknown if any document is undated) instead of
+the earliest, and publishes evidence spans pinned by ``quote_sha256`` only
+(the corpus text is an external input, B6-01).
+
+Usage (repo root; needs the external corpus text, see the corpus README):
   PYTHONPATH=backend python scripts/eval/build_candidate_items.py \
-      --out data/evaluation/v2/candidate_v1
+      --out data/evaluation/v2/candidate_v1_1
 """
 
 from __future__ import annotations
@@ -28,12 +36,12 @@ import argparse
 import hashlib
 import json
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from app.benchmark.corpus import load_documents, locate_span
+from app.benchmark.corpus import load_external_corpus, locate_span, redact_spans
 from app.benchmark.schema import (
     SCHEMA_VERSION_V21,
     AnswerabilityScope,
@@ -53,6 +61,7 @@ from app.benchmark.schema import (
 
 REPO = Path(__file__).resolve().parents[2]
 CORPUS = REPO / "data/evaluation/v2/candidate_corpus_v1"
+CORPUS_MANIFEST = CORPUS / "manifest.json"
 LEGACY_DRAFT = REPO / "data/evaluation/phase_j_draft.json"
 LEGACY_SHA256 = "4cd1a2f853a2b021778ed4591fc16973c3f3dd52e82fdfa1f26cb50121af5969"
 
@@ -1024,6 +1033,127 @@ SPECS: list[Spec] = [
 ]
 
 
+@dataclass(frozen=True)
+class Correction:
+    key: str
+    changes: dict[str, Any]
+    reason: str
+
+
+# 1.1.0 corrections from the PR #6 review (B6-05). Each is a recorded change of
+# a *candidate* item; no Gold, held-out or frozen result is touched.
+CORRECTIONS_1_1: list[Correction] = [
+    Correction(
+        "storage-issuers",
+        {
+            "quotes": [
+                ("6b5c0bf5", "国家发展改革委 国家能源局关于印发"),
+                ("6b5c0bf5", "现予印发"),
+                ("6b5c0bf5", "国家发展改革委 国 家 能 源 局 2025年8月27日"),
+            ],
+            "notes": "Issuing bodies from the notice heading, 现予印发 and the signature block.",
+        },
+        "The old span (研究制定了) supports drafting, not issuing; the question asks who "
+        "issued (印发) the plan. The heading, 现予印发 and the signature support issuing.",
+    ),
+    Correction(
+        "recycled-count",
+        {
+            "answer_points": [
+                "落款列出7个部门",
+                "国家发展改革委、工业和信息化部、财政部、生态环境部、商务部、海关总署、市场监管总局",
+            ],
+            "quotes": [
+                (
+                    "e1bd4949",
+                    "国家发展改革委 工业和信息化部 财 政 部 生 态 环 境 部 商 务 部 海 关 总 署 "
+                    "市场监管总局 2025年12月23日",
+                )
+            ],
+            "notes": (
+                "The count is the number of bodies in the signature block. The body text's "
+                "list ends in 等部门, which does not by itself fix a total."
+            ),
+        },
+        "The 7 was read from a list ending in 等部门 (an open list), which does not support "
+        "a total; the signature block enumerates the issuing bodies.",
+    ),
+    Correction(
+        "eproc-repeal-unstated",
+        {
+            "quotes": [
+                (
+                    "0cc6fb0a",
+                    "在总结《四川省政府采购项目电子化采购管理暂行办法》（川财规〔2021〕8号，"
+                    "以下简称《暂行办法》）实施经验的基础上",
+                ),
+                ("0cc6fb0a", "自2025年7月10日起实施"),
+            ],
+        },
+        "The answer states the effective date, but the only span covered the history "
+        "sentence; the effective-date clause is now a span too.",
+    ),
+    Correction(
+        "tuition-no-conflict",
+        {
+            "qtype": QT.COMPARISON,
+            "phenomena": [P.COMPARISON, P.NUMERIC_CHANGE, P.HARD_NEGATIVE],
+            "notes": (
+                "Comparison of a bound with a value inside it (an apparent, not a real, "
+                "conflict). Kept out of conflict and extraction/retrieval aggregates."
+            ),
+        },
+        "Not a conflict item: answering requires comparing a cap with a value below it. "
+        "As a conflict item it inflated conflict-type aggregates.",
+    ),
+]
+
+
+def corrected_specs(version: str) -> tuple[list[Spec], list[dict[str, Any]]]:
+    """``SPECS`` with the corrections of ``version`` applied, and the change log."""
+
+    if version == "1.0.0":
+        return list(SPECS), []
+    if version != "1.1.0":
+        raise SystemExit(f"unknown candidate version {version}")
+    by_key = {correction.key: correction for correction in CORRECTIONS_1_1}
+    unknown = set(by_key) - {spec.key for spec in SPECS}
+    if unknown:
+        raise SystemExit(f"corrections for unknown items: {sorted(unknown)}")
+    specs: list[Spec] = []
+    log: list[dict[str, Any]] = []
+    for spec in SPECS:
+        correction = by_key.get(spec.key)
+        if correction is None:
+            specs.append(spec)
+            continue
+        updated = replace(spec, **correction.changes)
+        specs.append(updated)
+        log.append(
+            {
+                "item_id": f"cand-v1-{spec.key}",
+                "version": version,
+                "fields": sorted(correction.changes),
+                "old": {name: _plain(getattr(spec, name)) for name in sorted(correction.changes)},
+                "new": {
+                    name: _plain(getattr(updated, name)) for name in sorted(correction.changes)
+                },
+                "reason": correction.reason,
+            }
+        )
+    return specs, log
+
+
+def _plain(value: Any) -> Any:
+    if isinstance(value, list):
+        return [_plain(entry) for entry in value]
+    if isinstance(value, tuple):
+        # (prefix, quote): publish the quote's hash, not its text
+        prefix, quote = value
+        return {"document_prefix": prefix, "quote_sha256": sha256_text(quote)}
+    return value.value if hasattr(value, "value") else value
+
+
 def _legacy_chunks() -> dict[str, str]:
     raw = LEGACY_DRAFT.read_bytes()
     if hashlib.sha256(raw).hexdigest() != LEGACY_SHA256:
@@ -1038,8 +1168,9 @@ def _legacy_chunks() -> dict[str, str]:
     return mapping
 
 
-def build() -> tuple[list[BenchmarkItem], dict[str, Any]]:
-    documents = load_documents((CORPUS / "documents.jsonl").read_text(encoding="utf-8"))
+def build(version: str = "1.1.0") -> tuple[list[BenchmarkItem], dict[str, Any]]:
+    documents = load_external_corpus(CORPUS_MANIFEST)
+    specs, changes = corrected_specs(version)
     by_prefix: dict[str, Any] = {}
     for document in documents:
         prefix = document.document_id[:8]
@@ -1047,9 +1178,9 @@ def build() -> tuple[list[BenchmarkItem], dict[str, Any]]:
             raise SystemExit(f"ambiguous document prefix {prefix}")
         by_prefix[prefix] = document
     chunk_of = _legacy_chunks()
-    keys = {spec.key for spec in SPECS}
+    keys = {spec.key for spec in specs}
     items: list[BenchmarkItem] = []
-    for spec in SPECS:
+    for spec in specs:
         if spec.variant_of is not None and spec.variant_of not in keys:
             raise SystemExit(f"{spec.key}: unknown variant_of {spec.variant_of}")
         spans: list[EvidenceSpan] = []
@@ -1066,11 +1197,13 @@ def build() -> tuple[list[BenchmarkItem], dict[str, Any]]:
             document_id = by_prefix[prefix].document_id
             if document_id not in doc_ids:
                 doc_ids.append(document_id)
-        dates = [
-            by_prefix[document_id[:8]].published_on
-            for document_id in doc_ids
-            if by_prefix[document_id[:8]].published_on
-        ]
+        dates = [by_prefix[document_id[:8]].published_on for document_id in doc_ids]
+        if version == "1.0.0":
+            # 1.0.0 dated an item by its earliest document (B6-03 history).
+            item_date = min((day for day in dates if day), default=None)
+        else:
+            # The latest information the item depends on; unknown if any date is.
+            item_date = None if None in dates else max(day for day in dates if day)
         should_refuse = spec.behavior is ExpectedBehavior.REFUSE
         items.append(
             BenchmarkItem(
@@ -1082,9 +1215,7 @@ def build() -> tuple[list[BenchmarkItem], dict[str, Any]]:
                 should_refuse=should_refuse,
                 expected_answer_points=spec.answer_points,
                 evidence_chunk_ids=(
-                    []
-                    if should_refuse
-                    else [chunk_of[doc] for doc in doc_ids if doc in chunk_of]
+                    [] if should_refuse else [chunk_of[doc] for doc in doc_ids if doc in chunk_of]
                 ),
                 source_document_ids=doc_ids,
                 phenomena=spec.phenomena,
@@ -1096,23 +1227,45 @@ def build() -> tuple[list[BenchmarkItem], dict[str, Any]]:
                 answerability_scope=AnswerabilityScope.EXCERPT,
                 document_family=spec.family,
                 topic=spec.topic,
-                published_on=min(dates) if dates else None,
+                published_on=item_date,
             )
         )
-    return items, {"documents": {doc.document_id: doc for doc in documents}}
+    return items, {"documents": {doc.document_id: doc for doc in documents}, "changes": changes}
+
+
+CHANGELOG = {
+    "1.0.0": ["1.0.0: initial candidate set (Phase 2 research)."],
+    "1.1.0": [
+        "1.0.0: initial candidate set (Phase 2 research); items file withdrawn from HEAD "
+        "(quotes of uncleared corpus text), retrievable at commit 1e341cc, sha256 "
+        "cce39fd529ea8acf87015ad9b00148fdb5addcc30937dc8cb7486fe10d8584ae.",
+        "1.1.0: B6-05 label corrections (see corrections.json: storage-issuers, "
+        "recycled-count, eproc-repeal-unstated, tuition-no-conflict).",
+        "1.1.0: published_on is the latest cited document date (unknown if any is undated); "
+        "1.0.0 used the earliest (B6-03).",
+        "1.1.0: evidence spans carry quote_sha256 only; quotes are restored from the "
+        "external corpus with hydrate_spans (B6-01).",
+    ],
+}
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--out", required=True)
-    parser.add_argument("--version", default="1.0.0")
+    parser.add_argument("--version", default="1.1.0", choices=sorted(CHANGELOG))
     args = parser.parse_args(argv)
-    items, _ = build()
+    items, extra = build(args.version)
+    if args.version != "1.0.0":
+        items = redact_spans(items)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     text = items_to_jsonl(items)
     (out / "items.jsonl").write_text(text, encoding="utf-8")
-    corpus_manifest = json.loads((CORPUS / "manifest.json").read_text(encoding="utf-8"))
+    if extra["changes"]:
+        (out / "corrections.json").write_text(
+            json.dumps(extra["changes"], ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+    corpus_manifest = json.loads(CORPUS_MANIFEST.read_text(encoding="utf-8"))
     manifest = BenchmarkManifest(
         schema_version=SCHEMA_VERSION_V21,
         benchmark_id="odirag-candidate-v1",
@@ -1128,14 +1281,19 @@ def main(argv: list[str] | None = None) -> int:
             "AI-authored candidate items over excerpts of public government documents. "
             "Not human-verified; for annotation and development only."
         ),
-        changelog=["1.0.0: initial candidate set (Phase 2 research)."],
+        changelog=CHANGELOG[args.version],
     )
     (out / "manifest.json").write_text(
         json.dumps(manifest.model_dump(mode="json"), ensure_ascii=False, indent=2, sort_keys=True)
         + "\n",
         encoding="utf-8",
     )
-    print(json.dumps({"items": len(items), "counts": manifest.counts}, ensure_ascii=False))
+    print(
+        json.dumps(
+            {"items": len(items), "counts": manifest.counts, "changes": len(extra["changes"])},
+            ensure_ascii=False,
+        )
+    )
     return 0
 
 

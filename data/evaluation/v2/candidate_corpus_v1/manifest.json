@@ -2,6 +2,9 @@
   "corpus_id": "odirag-candidate-corpus",
   "corpus_version": "benchmark-corpus-v1:6baacb04dd909aaa469038a8ae18d646e7f9c8e990767d8c06958f40fc5e8d05",
   "counts": {
+    "access_status": {
+      "not_checked": 91
+    },
     "content_scope": {
       "excerpt": 91
     },
@@ -16,6 +19,10 @@
       "needs_review": 55,
       "statutory_exclusion_candidate": 36
     },
+    "published_on_status": {
+      "missing": 23,
+      "unverified": 68
+    },
     "published_year": {
       "2018": 1,
       "2022": 4,
@@ -25,22 +32,58 @@
       "2026": 6,
       "unknown": 23
     },
+    "redistribution_status": {
+      "candidate_basis": 36,
+      "not_assessed": 55
+    },
     "region": {
       "全国": 29,
       "四川省": 62
+    },
+    "sensitivity_review": {
+      "automated_scan_only": 91
+    },
+    "source_verification": {
+      "unverified": 91
     }
   },
-  "created_at": "2026-12-11T09:42:49Z",
-  "description": "Excerpts of public government documents quoted by the legacy Phase J draft (sha256 4cd1a2f853a2...). Excerpt scope only.",
+  "created_at": "2026-12-11T11:30:47Z",
+  "description": "Excerpts of public government documents quoted by the legacy Phase J draft (sha256 4cd1a2f853a2...). Excerpt scope only. Texts are an external input; only metadata is committed.",
   "document_count": 91,
-  "documents_file": "documents.jsonl",
-  "documents_sha256": "8f6abd75a38f6aa3644295286c80081bf0d0605f4ba42c84aa1adcc774775344",
+  "documents_file": "../../../external/benchmark_v2/candidate_corpus_v1/texts.jsonl",
+  "documents_sha256": "f363045bb4ac1bd08f859a06e744b069382c10fe33cac27b5cc50e3fa5ee0c08",
+  "history": [
+    {
+      "commit": "1e341cc",
+      "corpus_version": "benchmark-corpus-v1:6baacb04dd909aaa469038a8ae18d646e7f9c8e990767d8c06958f40fc5e8d05",
+      "documents_file": "documents.jsonl",
+      "documents_sha256": "8f6abd75a38f6aa3644295286c80081bf0d0605f4ba42c84aa1adcc774775344",
+      "status": "withdrawn from HEAD in 1.1.0 (B6-01); not rewritten in git history",
+      "text_distribution": "in_repository",
+      "version": "1.0.0"
+    }
+  ],
   "limitations": [
     "Every document is an excerpt (the first indexed chunk), not the full text.",
-    "Source pages were not re-fetched: the government sites are not reachable from the research environment. URLs and dates come from the legacy draft.",
-    "License status is an automatic candidate assessment and needs legal review.",
+    "No source page was re-fetched or compared: government sites are not reachable from the research environment. URLs and dates come from the legacy draft (published_on_status=unverified).",
+    "publisher and retrieved_at are unknown and left empty; they are not inferred.",
+    "Redistribution: Article 5 assessments are candidate bases only; no document has an approved redistribution basis (no legal review was available).",
+    "Sensitivity: automated pattern screen only; no human review. 1 document(s) had pattern hits: {'503e3928-c662-41ac-889f-b0afb55baf21': {'honorific_name': 2}}.",
     "0 document(s) had conflicting quotes across legacy items."
   ],
+  "metadata_file": "documents.metadata.jsonl",
+  "metadata_sha256": "d5a16aa1349657371112b17f070ded8e73d85334e06f9509c5308e162be9101f",
+  "release_gate": {
+    "blocked": 91,
+    "blocker:publisher missing": 91,
+    "blocker:redistribution candidate_basis": 36,
+    "blocker:redistribution not_assessed": 55,
+    "blocker:retrieved_at missing": 91,
+    "blocker:sensitivity automated_scan_only": 91,
+    "blocker:source access not_checked": 91,
+    "blocker:source text unverified": 91
+  },
   "schema_version": "benchmark-corpus-v1",
-  "version": "1.0.0"
+  "text_distribution": "external_input",
+  "version": "1.1.0"
 }

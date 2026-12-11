@@ -96,3 +96,7 @@ Thumbs.db
 # Local experiment environment (deploy/local)
 deploy/local/experiment.env
 data/experiment/
+
+# External research inputs that are not cleared for redistribution (B6-01).
+# Regenerate locally; see data/evaluation/v2/candidate_corpus_v1/README.md.
+data/external/

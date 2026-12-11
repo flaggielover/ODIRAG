@@ -1,0 +1,90 @@
+{
+  "error_count": 0,
+  "errors": [],
+  "manifest": {
+    "benchmark_id": "odirag-candidate-v1",
+    "item_count_matches": true,
+    "sha256_matches": true,
+    "status": "CANDIDATE_AI_AUTHORED",
+    "version": "1.1.0"
+  },
+  "passed": true,
+  "stats": {
+    "agreement": {
+      "disagreement_items": 0,
+      "double_annotated_items": 0,
+      "evidence_span_f1_mean": null,
+      "evidence_span_pairs": 0,
+      "kappa_question_type": null,
+      "kappa_should_refuse": null,
+      "kappa_verdict": null,
+      "unadjudicated_disagreements": 0
+    },
+    "coverage": {
+      "answerability_scope": {
+        "excerpt": 61
+      },
+      "expected_behavior": {
+        "answer": 50,
+        "answer_with_uncertainty": 1,
+        "correct_premise": 2,
+        "refuse": 8
+      },
+      "question_type": {
+        "comparison": 3,
+        "condition": 3,
+        "conflict": 1,
+        "exception": 2,
+        "fact_lookup": 15,
+        "multi_evidence": 3,
+        "subject_identification": 12,
+        "temporal": 14,
+        "unanswerable": 8
+      },
+      "untyped_items": 0
+    },
+    "duplicates": {
+      "duplicate_rate": 0.0,
+      "exact_groups": 0,
+      "items_involved": 0,
+      "near_duplicate_pairs": 0,
+      "threshold": 0.85
+    },
+    "evidence_spans": {
+      "items_with_spans": 53,
+      "problems": 0,
+      "spans": 68
+    },
+    "independence": {
+      "groups": 27,
+      "largest_group": 6,
+      "singleton_groups": 11
+    },
+    "independent_test_items": 0,
+    "item_count": 61,
+    "leakage": {},
+    "provenance": {
+      "llm_generated": 61
+    },
+    "splits": {
+      "dev": 61
+    },
+    "template_coupling": {
+      "label_purity": null,
+      "phenomenon_purity": null,
+      "refusal_only_templates": 0,
+      "skeleton_count": 61,
+      "templated_item_share": 0.0,
+      "templated_should_refuse_values": [],
+      "templated_skeletons": 0,
+      "top_skeletons": []
+    }
+  },
+  "warning_count": 1,
+  "warnings": [
+    {
+      "check": "agreement",
+      "message": "no double-annotated items: agreement cannot be measured"
+    }
+  ]
+}

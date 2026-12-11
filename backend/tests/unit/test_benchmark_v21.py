@@ -13,15 +13,22 @@ from pydantic import ValidationError
 from app.benchmark import load_items, run_checks
 from app.benchmark.corpus import (
     ContentScope,
+    CorpusInputError,
+    CorpusManifest,
     DocumentKind,
     LicenseStatus,
+    RedistributionStatus,
+    SensitivityReview,
     SourceDocument,
     classify_document_kind,
     corpus_version,
     header_document_number,
-    load_documents,
+    hydrate_spans,
+    load_external_corpus,
+    load_metadata,
     locate_span,
     register_document,
+    release_blockers,
     span_overlap_f1,
     verify_spans,
 )
@@ -49,7 +56,8 @@ from app.benchmark.splits import assign_splits, assign_temporal_splits, leakage_
 
 REPO = Path(__file__).resolve().parents[3]
 LEGACY = REPO / "data/evaluation/v2/legacy_phase_j"
-CANDIDATE = REPO / "data/evaluation/v2/candidate_v1"
+CANDIDATE = REPO / "data/evaluation/v2/candidate_v1_1"
+CANDIDATE_V1_0 = REPO / "data/evaluation/v2/candidate_v1"
 CORPUS = REPO / "data/evaluation/v2/candidate_corpus_v1"
 
 
@@ -365,13 +373,49 @@ def test_mask_titles_handles_nested_titles() -> None:
 # --------------------------------------------------------------------------- #
 # Committed corpus and candidate set
 # --------------------------------------------------------------------------- #
-def test_candidate_corpus_matches_its_manifest() -> None:
-    text = (CORPUS / "documents.jsonl").read_text(encoding="utf-8")
-    manifest = json.loads((CORPUS / "manifest.json").read_text(encoding="utf-8"))
-    documents = load_documents(text)
-    assert manifest["documents_sha256"] == sha256_text(text)
-    assert manifest["corpus_version"] == corpus_version(documents)
+def _external_corpus() -> dict[str, SourceDocument] | None:
+    """The hash-checked external corpus text, when it was regenerated locally."""
+
+    manifest = CORPUS / "manifest.json"
+    try:
+        documents = load_external_corpus(manifest)
+    except CorpusInputError:
+        return None
+    return {doc.document_id: doc for doc in documents}
+
+
+def test_candidate_corpus_commits_metadata_only_and_blocks_release() -> None:
+    manifest = CorpusManifest.model_validate_json(
+        (CORPUS / "manifest.json").read_text(encoding="utf-8")
+    )
+    assert manifest.text_distribution == "external_input"
+    assert not (CORPUS / "documents.jsonl").exists()
+    assert manifest.metadata_file is not None
+    text = (CORPUS / manifest.metadata_file).read_text(encoding="utf-8")
+    assert manifest.metadata_sha256 == sha256_text(text)
+    documents = load_metadata(text)
+    assert len(documents) == manifest.document_count == 91
+    assert all("text" not in json.loads(line) for line in text.splitlines())
     assert all(doc.content_scope is ContentScope.EXCERPT for doc in documents)
+    # Nothing is releasable, and the reasons are recorded, not papered over.
+    assert manifest.release_gate.get("releasable", 0) == 0
+    assert all(release_blockers(doc) for doc in documents)
+    assert all(doc.publisher is None and doc.retrieved_at is None for doc in documents)
+    assert all(doc.redistribution_status is not RedistributionStatus.APPROVED for doc in documents)
+    assert {doc.sensitivity_review for doc in documents} == {SensitivityReview.AUTOMATED_SCAN_ONLY}
+    # 1.0.0 (text in the repository) stays identifiable in the history.
+    assert manifest.history[0]["documents_sha256"].startswith("8f6abd75")
+    assert manifest.history[0]["corpus_version"] == manifest.corpus_version
+
+
+def test_external_corpus_text_reproduces_the_pinned_corpus() -> None:
+    documents = _external_corpus()
+    if documents is None:
+        pytest.skip("external corpus text not regenerated (data/external is gitignored)")
+    assert (
+        corpus_version(documents.values())
+        == json.loads((CORPUS / "manifest.json").read_text(encoding="utf-8"))["corpus_version"]
+    )
 
 
 def test_candidate_set_is_consistent_and_never_test_data() -> None:
@@ -380,17 +424,30 @@ def test_candidate_set_is_consistent_and_never_test_data() -> None:
         (CANDIDATE / "manifest.json").read_text(encoding="utf-8")
     )
     items = load_items(text)
+    assert manifest.version == "1.1.0"
     assert manifest.items_sha256 == sha256_text(text)
     assert manifest.status == "CANDIDATE_AI_AUTHORED"
     assert {item.provenance for item in items} == {Provenance.LLM_GENERATED}
     assert {item.split for item in items} == {Split.DEV}
     assert {item.status for item in items} == {ItemStatus.CANDIDATE}
     assert all(item.answerability_scope is AnswerabilityScope.EXCERPT for item in items)
-    documents = {
-        doc.document_id: doc
-        for doc in load_documents((CORPUS / "documents.jsonl").read_text(encoding="utf-8"))
-    }
-    assert verify_spans(items, documents) == []
+    # Spans are pinned by hash only: no verbatim corpus text is committed.
+    spans = [span for item in items for span in item.evidence_spans or ()]
+    assert spans and all(span.quote is None and span.quote_sha256 for span in spans)
+    # 1.0.0 is withdrawn from HEAD but stays identifiable.
+    assert not (CANDIDATE_V1_0 / "items.jsonl").exists()
+    old = BenchmarkManifest.model_validate_json(
+        (CANDIDATE_V1_0 / "manifest.json").read_text(encoding="utf-8")
+    )
+    assert old.items_sha256.startswith("cce39fd5")
+    documents = _external_corpus()
+    if documents is not None:
+        assert verify_spans(items, documents) == []
+        assert all(
+            span.quote
+            for item in hydrate_spans(items, documents)
+            for span in item.evidence_spans or ()
+        )
     report = run_checks(items, documents=documents, isolate_by=["topic"]).as_dict()
     assert report["passed"]
     # Unanswerable items are minimal edits of answerable ones, so the refusal
