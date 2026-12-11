@@ -13,6 +13,7 @@ from app.rag.verification.claim_verifier import ClaimRulesVerifier
 from app.rag.verification.hybrid import HybridClaimVerifier, HybridPolicy, NLIClaimJudge
 from app.rag.verification.llm_judge import (
     JudgeBudget,
+    JudgeSession,
     JudgeVerdict,
     LLMClaimJudge,
     build_prompt,
@@ -63,15 +64,17 @@ def test_parse_fails_closed_on_malformed_output() -> None:
 
 def test_prompt_numbers_evidence_and_respects_budget() -> None:
     prompt = build_prompt("园区可获50万元", ["甲" * 5000, "乙" * 5000], max_chars=1000)
-    assert "[1]" in prompt and "[2]" in prompt
-    assert len(prompt) < 1300
+    assert prompt is not None
+    assert "[1]" in prompt.user and "[2]" in prompt.user
+    assert prompt.total_chars <= 1000  # v2: system + user, a hard cap
 
 
 async def test_budget_and_timeout_fail_closed() -> None:
     reply = '{"label": "supported", "evidence": 1, "quote": "给予50万元奖励"}'
     judge = LLMClaimJudge(FakeClient(reply), JudgeBudget(max_calls=1))
-    first = await judge.judge("园区可获50万元奖励", EVIDENCE)
-    second = await judge.judge("园区可获50万元奖励", EVIDENCE)
+    session = judge.session()  # v2: the budget belongs to one request
+    first = await judge.judge("园区可获50万元奖励", EVIDENCE, session)
+    second = await judge.judge("园区可获50万元奖励", EVIDENCE, session)
     assert first.label is ClaimVerdictLabel.SUPPORTED
     assert second.check == "budget_exhausted"
     slow = LLMClaimJudge(FakeClient(reply, delay=0.2), JudgeBudget(timeout_s=0.01))
@@ -87,7 +90,12 @@ class StubJudge:
         self.label = label
         self.claims: list[str] = []
 
-    async def judge(self, claim: str, evidence_texts: object) -> JudgeVerdict:
+    def session(self) -> JudgeSession:
+        return JudgeSession(100)
+
+    async def judge(
+        self, claim: str, evidence_texts: object, session: JudgeSession | None = None
+    ) -> JudgeVerdict:
         self.claims.append(claim)
         return JudgeVerdict(self.label, "stub", "")
 
@@ -112,7 +120,9 @@ async def test_hybrid_rules_veto_and_escalation() -> None:
     paraphrase = await verifier.verify(_request("评比第一档次的园区能领到奖金。"))
     assert paraphrase.accepted and paraphrase.metadata["escalated"] == 1
     capped = HybridClaimVerifier(judge=approve, policy=HybridPolicy(max_escalations=0))
-    assert not (await capped.verify(_request("评比第一档次的园区能领到奖金。"))).accepted
+    result = await capped.verify(_request("评比第一档次的园区能领到奖金。"))
+    assert not result.accepted
+    assert result.claim_verdicts[0].check.startswith("budget_exhausted")  # v2
 
 
 async def test_nli_judge_adapter() -> None:

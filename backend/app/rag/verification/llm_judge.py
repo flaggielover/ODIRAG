@@ -1,18 +1,28 @@
-"""LLM claim judge (``llm-judge-v1``): interface, prompt and fail-closed parsing.
+"""LLM claim judge (``llm-judge-v2``): interface, prompt and fail-closed parsing.
 
-Not run in this repository: no LLM endpoint is configured for research and no
-paid API may be used without approval (docs/research/phase3). Tests drive it
-with a fake client. Design choices:
+``llm-judge-v1`` (commit 1fe7e85) is superseded; it was never run against a
+model. Not run in this repository either: no LLM endpoint is configured for
+research and no paid API may be used without approval (docs/research/phase3).
+Tests drive it with a fake client. Design (v2 changes after review V7-04):
 
 * one claim per call, evidence numbered exactly as cited, Chinese prompt;
+* hard request cap: system prompt + user prompt never exceed
+  ``max_prompt_chars``. Evidence is cut evenly; when even a minimal excerpt of
+  every item does not fit, the items that do not fit are left out and
+  recorded; a claim that does not fit on its own is not sent (``judge_error``);
 * the model must answer JSON with a label, the evidence number and a verbatim
-  quote; a SUPPORTED or CONTRADICTED label whose quote is not found in that
-  evidence item is downgraded to NOT_SUPPORTED (``ungrounded_quote``), so the
-  judge cannot accept on an invented justification;
-* hard budget: at most ``max_calls`` calls and ``max_prompt_chars`` characters
-  per prompt; claims beyond the budget are NOT_SUPPORTED (``budget_exhausted``);
-  timeouts and malformed output are NOT_SUPPORTED (``judge_error``). Every
-  failure mode rejects; none accepts.
+  quote. The number must be a real integer (``true`` is rejected) naming an
+  evidence item that was actually sent, and the quote must occur in the
+  excerpt that was sent, not in the full document. Otherwise a SUPPORTED or
+  CONTRADICTED label is downgraded to NOT_SUPPORTED (``ungrounded_quote``);
+* a quote that matches proves only that the quoted words exist in the
+  evidence the model saw. It does **not** prove that they entail the claim:
+  the label remains the model's judgement and is reported as such;
+* budget per request: every :meth:`LLMClaimJudge.session` has its own call
+  budget, so one request cannot exhaust another's. Claims beyond it are
+  NOT_SUPPORTED (``budget_exhausted``); timeouts, client errors and malformed
+  output are NOT_SUPPORTED (``judge_error``). Every failure mode rejects; none
+  accepts.
 """
 
 from __future__ import annotations
@@ -60,20 +70,67 @@ class JudgeVerdict:
     detail: str
 
 
-def build_prompt(claim: str, evidence_texts: Sequence[str], max_chars: int) -> str:
-    """Numbered evidence then the claim; evidence is cut evenly to fit ``max_chars``."""
+@dataclass(frozen=True, slots=True)
+class JudgePrompt:
+    """The user prompt and, per evidence number, the excerpt actually sent."""
 
-    room = max(200, max_chars - len(claim) - 80)
-    share = max(100, room // max(1, len(evidence_texts)))
-    blocks = [f"[{index}] {text[:share]}" for index, text in enumerate(evidence_texts, 1)]
-    return "证据：\n" + "\n".join(blocks) + f"\n\n待核查陈述：{claim}\n\n请输出 JSON。"
+    user: str
+    excerpts: tuple[str, ...]  # "" for an item left out of the prompt
+    left_out: tuple[int, ...]  # 1-based numbers of the items left out
+
+    @property
+    def total_chars(self) -> int:
+        return len(SYSTEM_PROMPT) + len(self.user)
+
+
+_HEADER = "证据：\n"
+MIN_EXCERPT = 40
+
+
+def _footer(claim: str) -> str:
+    return f"\n\n待核查陈述：{claim}\n\n请输出 JSON。"
+
+
+def _block(index: int, text: str) -> str:
+    return f"[{index}] {text}"
+
+
+def build_prompt(claim: str, evidence_texts: Sequence[str], max_chars: int) -> JudgePrompt | None:
+    """Numbered evidence then the claim, within ``max_chars`` including the system prompt.
+
+    Returns ``None`` when the system prompt, the claim and one minimal excerpt
+    cannot fit: such a request is never sent.
+    """
+
+    fixed = len(SYSTEM_PROMPT) + len(_HEADER) + len(_footer(claim))
+    room = max_chars - fixed
+    count = len(evidence_texts)
+    # Overhead of each block: "[n] " plus the newline that joins it to the next.
+    overhead = [len(_block(index, "")) + 1 for index in range(1, count + 1)]
+    kept = count
+    while kept and sum(overhead[:kept]) + kept * MIN_EXCERPT > room:
+        kept -= 1
+    if kept == 0:
+        return None
+    share = (room - sum(overhead[:kept])) // kept
+    excerpts = [text[:share] for text in evidence_texts[:kept]] + [""] * (count - kept)
+    blocks = [_block(index, excerpts[index - 1]) for index in range(1, kept + 1)]
+    user = _HEADER + "\n".join(blocks) + _footer(claim)
+    prompt = JudgePrompt(user, tuple(excerpts), tuple(range(kept + 1, count + 1)))
+    return prompt if prompt.total_chars <= max_chars else None
 
 
 _JSON = re.compile(r"\{.*\}", re.DOTALL)
 _SPACE = re.compile(r"\s+")
 
 
-def parse_verdict(raw: str, evidence_texts: Sequence[str]) -> JudgeVerdict:
+def parse_verdict(raw: str, sent_excerpts: Sequence[str]) -> JudgeVerdict:
+    """Parse the model's JSON; quotes are checked against ``sent_excerpts`` only.
+
+    ``sent_excerpts`` must be :attr:`JudgePrompt.excerpts`, the text the model
+    actually saw, not the full evidence documents.
+    """
+
     match = _JSON.search(raw)
     if match is None:
         return JudgeVerdict(ClaimVerdictLabel.NOT_SUPPORTED, "judge_error", "no JSON object")
@@ -94,44 +151,79 @@ def parse_verdict(raw: str, evidence_texts: Sequence[str]) -> JudgeVerdict:
         return JudgeVerdict(label, "llm_judge", reason)
     quote = _SPACE.sub("", str(payload.get("quote") or ""))
     index = payload.get("evidence")
-    if not isinstance(index, int) or not 1 <= index <= len(evidence_texts) or len(quote) < 4:
-        return JudgeVerdict(
-            ClaimVerdictLabel.NOT_SUPPORTED, "ungrounded_quote", "missing evidence number or quote"
-        )
-    if quote not in _SPACE.sub("", evidence_texts[index - 1]):
+    # bool is a subclass of int: "evidence": true must not read as evidence 1.
+    if (
+        type(index) is not int
+        or not 1 <= index <= len(sent_excerpts)
+        or not sent_excerpts[index - 1]
+        or len(quote) < 4
+    ):
         return JudgeVerdict(
             ClaimVerdictLabel.NOT_SUPPORTED,
             "ungrounded_quote",
-            f"quote not found in evidence [{index}]",
+            "missing or invalid evidence number, or no quote",
         )
+    if quote not in _SPACE.sub("", sent_excerpts[index - 1]):
+        return JudgeVerdict(
+            ClaimVerdictLabel.NOT_SUPPORTED,
+            "ungrounded_quote",
+            f"quote not found in the excerpt of evidence [{index}] that was sent",
+        )
+    # The quote exists in what the model saw; that is not proof of entailment.
     return JudgeVerdict(label, "llm_judge", f"[{index}] {quote[:80]} | {reason}")
 
 
+@dataclass(slots=True)
+class JudgeSession:
+    """Call budget of one verification request."""
+
+    max_calls: int
+    calls: int = 0
+
+    def take(self) -> bool:
+        if self.calls >= self.max_calls:
+            return False
+        self.calls += 1
+        return True
+
+
 class LLMClaimJudge:
-    """Second-stage judge for single claims. Stateful only through its budget."""
+    """Second-stage judge for single claims. Holds no state between requests."""
 
     def __init__(self, client: LLMJudgeClient, budget: JudgeBudget | None = None) -> None:
         self.client = client
         self.budget = budget or JudgeBudget()
-        self.name = f"llm-judge-v1:{client.model_name}"
-        self.calls = 0
+        self.name = f"llm-judge-v2:{client.model_name}"
 
-    def reset(self) -> None:
-        self.calls = 0
+    def session(self) -> JudgeSession:
+        return JudgeSession(self.budget.max_calls)
 
-    async def judge(self, claim: str, evidence_texts: Sequence[str]) -> JudgeVerdict:
-        if self.calls >= self.budget.max_calls:
+    async def judge(
+        self,
+        claim: str,
+        evidence_texts: Sequence[str],
+        session: JudgeSession | None = None,
+    ) -> JudgeVerdict:
+        session = session if session is not None else self.session()
+        prompt = build_prompt(claim, evidence_texts, self.budget.max_prompt_chars)
+        if prompt is None:
+            return JudgeVerdict(
+                ClaimVerdictLabel.NOT_SUPPORTED,
+                "judge_error",
+                f"request does not fit in {self.budget.max_prompt_chars} characters",
+            )
+        if not session.take():
             return JudgeVerdict(
                 ClaimVerdictLabel.NOT_SUPPORTED,
                 "budget_exhausted",
-                f"more than {self.budget.max_calls} judge calls",
+                f"more than {session.max_calls} judge calls in this request",
             )
-        self.calls += 1
-        prompt = build_prompt(claim, evidence_texts, self.budget.max_prompt_chars)
         try:
             raw = await asyncio.wait_for(
                 self.client.complete(
-                    system=SYSTEM_PROMPT, user=prompt, max_tokens=self.budget.max_output_tokens
+                    system=SYSTEM_PROMPT,
+                    user=prompt.user,
+                    max_tokens=self.budget.max_output_tokens,
                 ),
                 timeout=self.budget.timeout_s,
             )
@@ -139,4 +231,11 @@ class LLMClaimJudge:
             return JudgeVerdict(
                 ClaimVerdictLabel.NOT_SUPPORTED, "judge_error", f"{type(exc).__name__}: {exc}"[:200]
             )
-        return parse_verdict(raw, evidence_texts)
+        verdict = parse_verdict(raw, prompt.excerpts)
+        if prompt.left_out:
+            return JudgeVerdict(
+                verdict.label,
+                verdict.check,
+                f"{verdict.detail} | evidence left out of the prompt: {list(prompt.left_out)}",
+            )
+        return verdict

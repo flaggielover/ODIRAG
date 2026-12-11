@@ -289,11 +289,13 @@ class ClaimRulesVerifier:
         verdicts: list[ClaimVerdict] = []
         scores: list[float] = []
         statuses: list[str] = []
+        all_findings: list[list[str]] = []
         for claim in claims:
-            verdict, score, status = self._verify_claim(claim, texts, all_docs)
+            verdict, score, status, checks = self._verify_claim(claim, texts, all_docs)
             verdicts.append(verdict)
             scores.append(score)
             statuses.append(status)
+            all_findings.append(checks)
         checked = [
             verdict
             for verdict, claim in zip(verdicts, claims, strict=True)
@@ -322,45 +324,60 @@ class ClaimRulesVerifier:
                 "claim_kinds": [claim.kind.value for claim in claims],
                 "claim_citations": [list(claim.citations) for claim in claims],
                 "citation_status": statuses,
+                # Every failed check per claim, not only the reported one (v2).
+                "claim_findings": all_findings,
             },
         )
 
     # ------------------------------------------------------------------ #
     def _verify_claim(
         self, claim: AtomicClaim, texts: Sequence[str], evidence: _Evidence
-    ) -> tuple[ClaimVerdict, float, str]:
+    ) -> tuple[ClaimVerdict, float, str, list[str]]:
         base = Claim(claim.index, claim.text)
         if claim.kind is ClaimKind.META:
-            return ClaimVerdict(base, ClaimVerdictLabel.SUPPORTED, "meta", None), 1.0, "uncited"
+            verdict = ClaimVerdict(base, ClaimVerdictLabel.SUPPORTED, "meta", None)
+            return verdict, 1.0, CitationStatus.UNCITED, []
         if claim.kind is ClaimKind.HEDGE:
             finding = self._hedge(claim, evidence)
             score = 1.0 if finding.label is ClaimVerdictLabel.SUPPORTED else 0.0
+            failed = [] if finding.label is ClaimVerdictLabel.SUPPORTED else [finding.check]
             return (
                 ClaimVerdict(base, finding.label, finding.check, finding.detail),
                 score,
                 CitationStatus.UNCITED,
+                failed,
             )
         findings, coverage = self._check(claim, evidence)
         label, check, detail = self._resolve(findings)
-        status, citation = self._citation(claim, texts)
-        # Citation integrity can only lower the verdict: CONTRADICTED stays.
+        status, citation = self._citation(claim, texts, label)
+        # Citation integrity can only lower the verdict; a rule CONTRADICTED stays.
+        # A citation failure is reported in preference to a rule NOT_SUPPORTED.
         if citation is not None and label is not ClaimVerdictLabel.CONTRADICTED:
-            if citation.label is ClaimVerdictLabel.CONTRADICTED or (
-                label is ClaimVerdictLabel.SUPPORTED
-            ):
-                label, check, detail = citation.label, citation.check, citation.detail
-            else:
-                detail = f"{detail}; {citation.check}: {citation.detail}"
+            rule = f"{check}: {detail}" if label is ClaimVerdictLabel.NOT_SUPPORTED else None
+            label, check = citation.label, citation.check
+            detail = citation.detail if rule is None else f"{citation.detail}; rule {rule}"
         if label is ClaimVerdictLabel.CONTRADICTED:
             score = 0.0
         elif label is ClaimVerdictLabel.NOT_SUPPORTED:
             score = 0.25 * coverage
         else:
             score = 0.5 + 0.5 * coverage
-        return ClaimVerdict(base, label, check, detail), score, status
+        checks = [finding.check for finding in findings]
+        if citation is not None:
+            checks.append(citation.check)
+        return ClaimVerdict(base, label, check, detail), score, status, list(dict.fromkeys(checks))
 
-    def _citation(self, claim: AtomicClaim, texts: Sequence[str]) -> tuple[str, _Finding | None]:
-        """Citation status and the finding it implies, independent of the rule verdict."""
+    def _citation(
+        self, claim: AtomicClaim, texts: Sequence[str], rule_label: ClaimVerdictLabel
+    ) -> tuple[str, _Finding | None]:
+        """Citation status and the finding it implies, independent of the rule verdict.
+
+        ``unbound``: the cited documents contradict the claim, or the evidence
+        set supports it while its cited documents do not. When the rules cannot
+        support the claim on any evidence, the citation itself is not at fault:
+        the status stays ``bound`` and a second stage judges the claim against
+        the cited documents only.
+        """
 
         out_of_range = [index for index in claim.citations if not 1 <= index <= len(texts)]
         if out_of_range or claim.invalid_citations:
@@ -381,6 +398,8 @@ class ClaimRulesVerifier:
             return CitationStatus.UNBOUND, _Finding(
                 cited_label, f"citation_binding:{cited_check}", cited_detail or ""
             )
+        if rule_label is not ClaimVerdictLabel.SUPPORTED:
+            return CitationStatus.BOUND, None
         return CitationStatus.UNBOUND, _Finding(
             ClaimVerdictLabel.NOT_SUPPORTED,
             "citation_binding",
