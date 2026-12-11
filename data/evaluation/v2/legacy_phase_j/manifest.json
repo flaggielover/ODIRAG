@@ -1,0 +1,36 @@
+{
+  "benchmark_id": "odirag-legacy-phase-j",
+  "changelog": [
+    "1.0.0: imported 100 cases from data/evaluation/phase_j_draft.json without edits"
+  ],
+  "counts": {
+    "phenomenon": {
+      "condition": 11,
+      "entity_substitution": 1,
+      "explicit_fact": 12,
+      "list": 11,
+      "multi_evidence": 22,
+      "regional": 1,
+      "temporal": 13,
+      "unanswerable": 10
+    },
+    "provenance": {
+      "legacy_import": 100
+    },
+    "split": {
+      "dev": 100
+    },
+    "status": {
+      "candidate": 100
+    }
+  },
+  "created_at": "2026-12-11T04:30:39.255037Z",
+  "description": "Legacy Phase J draft Gold set imported read-only. AI-generated from the first indexed chunk of approved documents; 0 items human-verified. Historical runs used its expected_filters as oracle retrieval filters. Development/regression only; never report as independent human evaluation.",
+  "item_count": 100,
+  "items_file": "items.jsonl",
+  "items_sha256": "dd265dac0780f9bb6ef3064c31fe797e5024db52963cc45bb33971f5d3fcc12e",
+  "parent": "data/evaluation/phase_j_draft.json@sha256:4cd1a2f853a2b021778ed4591fc16973c3f3dd52e82fdfa1f26cb50121af5969",
+  "schema_version": "benchmark-v2.0",
+  "status": "LEGACY_BENCHMARK",
+  "version": "1.0.0"
+}
