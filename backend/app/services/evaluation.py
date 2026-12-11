@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import shutil
 import uuid
 from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
@@ -347,6 +348,7 @@ class EvaluationApplicationService:
             retry_backoff_seconds=options.retry_backoff_seconds,
             on_result=checkpoint,
         )
+        publishing = False
         try:
             # Loaded after the claim: checkpoints written by a previous owner
             # up to the moment it lost the run are all visible here.
@@ -401,7 +403,11 @@ class EvaluationApplicationService:
                 raise EvaluationConfigMismatchError(
                     "the indexed corpus changed while this run was executing"
                 )
-            output_dir = self.artifact_root / str(run_id)
+            # Each execution writes its own directory; only the owner of the
+            # lease publishes it (result_path) in the final transaction. A
+            # worker that lost the run can neither overwrite the published
+            # report set nor have its own published.
+            output_dir = self.artifact_root / str(run_id) / token
             artifacts = write_evaluation_reports(result, output_dir)
             await self._record_lineage(run_id, result)
             aggregate = asdict(result.aggregate)
@@ -421,10 +427,17 @@ class EvaluationApplicationService:
                 question.sample.evaluation_failed for question in result.questions
             )
             run.heartbeat_at = _utc_now()
+            publishing = True
             await self.repository.commit()
         except BaseException as exc:
+            if not publishing:
+                # Never published: nobody else writes this execution's
+                # directory, so removing it cannot touch a valid report. After
+                # a failed commit the outcome is unknown and the files stay.
+                _remove_execution_dir(self.artifact_root / str(run_id) / token)
             await self._end_execution(run_id, token, exc)
             raise
+        _prune_unpublished_executions(self.artifact_root / str(run_id), keep=token)
         return run
 
     async def resume(
@@ -1002,6 +1015,44 @@ def _token_count(payload: dict[str, Any]) -> int:
         for value in (prompt, completion)
         if isinstance(value, int) and not isinstance(value, bool) and value > 0
     )
+
+
+_EXECUTION_DIR = re.compile(r"[0-9a-f]{32}")
+
+
+def _remove_execution_dir(directory: Path) -> None:
+    try:
+        shutil.rmtree(directory)
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        _logger.warning(
+            "evaluation_report_cleanup_failed",
+            directory=directory.name,
+            error_type=exc.__class__.__name__,
+        )
+
+
+def _prune_unpublished_executions(run_root: Path, *, keep: str) -> None:
+    """Remove report directories of earlier executions of a completed run.
+
+    Called only after this execution committed the run as completed, a final
+    status no execution can claim again: every other execution directory
+    belongs to an execution that lost the run or crashed, and was never
+    published. Only directories named like an execution token are touched;
+    files of the old single-directory layout and anything else stay.
+    """
+
+    try:
+        candidates = [
+            child
+            for child in run_root.iterdir()
+            if child.name != keep and child.is_dir() and _EXECUTION_DIR.fullmatch(child.name)
+        ]
+    except OSError:
+        return
+    for child in candidates:
+        _remove_execution_dir(child)
 
 
 def _artifact_paths(output_dir: Path) -> dict[str, str]:
