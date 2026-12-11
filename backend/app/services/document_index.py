@@ -14,14 +14,19 @@ async def rebuild_runtime_bm25(repository: IndexRepository, runtime: Application
     database says is indexed even if the snapshot write fails; a failed write
     leaves the previous snapshot intact (``BM25Index.save`` is atomic) and the
     error propagates to the caller.
+
+    Rebuilds in one process are serialised: without the lock, a rebuild that
+    read the chunks first but finished building last would swap in (and
+    persist) an index older than the database.
     """
-    index = await BM25RebuildService(
-        repository,
-        embedding=runtime.embedding_spec,
-        chunking_signature=runtime.chunking_signature,
-    ).build_index()
-    runtime.bm25_index = index
-    await anyio.to_thread.run_sync(index.save, runtime.bm25_snapshot_path)
+    async with runtime.bm25_rebuild_lock:
+        index = await BM25RebuildService(
+            repository,
+            embedding=runtime.embedding_spec,
+            chunking_signature=runtime.chunking_signature,
+        ).build_index()
+        runtime.bm25_index = index
+        await anyio.to_thread.run_sync(index.save, runtime.bm25_snapshot_path)
 
 
 async def invalidate_document_retrieval(

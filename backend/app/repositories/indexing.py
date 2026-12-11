@@ -168,9 +168,31 @@ class IndexRepository:
         return {str(value) for value in (*chunk_ids.all(), *lineage_ids.all()) if value is not None}
 
     async def list_indexed_chunks(self) -> list[IndexedChunkRecord]:
+        # Only the columns the record needs: selecting whole Document rows
+        # shipped each document's full content and raw_content once per
+        # chunk (k chunks -> k copies), all decoded on the event loop.
         rows = (
             await self.session.execute(
-                select(Chunk, Document, Source)
+                select(
+                    Chunk.chunk_id,
+                    Document.document_id,
+                    Document.title,
+                    Chunk.content,
+                    Document.source_url,
+                    Document.source_id,
+                    Source.name,
+                    Source.official_status,
+                    Document.region,
+                    Document.city,
+                    Document.document_type,
+                    Document.issuing_authority,
+                    Document.document_number,
+                    Document.publish_date,
+                    Document.version,
+                    Chunk.section_path,
+                    Chunk.section_title,
+                    Chunk.page_number,
+                )
                 .join(Document, Document.id == Chunk.document_id)
                 .outerjoin(Source, Source.id == Document.source_id)
                 .where(
@@ -183,26 +205,26 @@ class IndexRepository:
         ).all()
         return [
             IndexedChunkRecord(
-                chunk_id=chunk.chunk_id,
-                document_id=document.document_id,
-                title=document.title,
-                content=chunk.content,
-                source_url=document.source_url,
-                source_id=document.source_id,
-                source_name=source.name if source is not None else None,
-                official_status=source.official_status if source is not None else None,
-                region=document.region,
-                city=document.city,
-                document_type=document.document_type,
-                issuing_authority=document.issuing_authority,
-                document_number=document.document_number,
-                publish_date=document.publish_date,
-                document_version=document.version,
-                section_path=chunk.section_path,
-                section_title=chunk.section_title,
-                page_number=chunk.page_number,
+                chunk_id=row[0],
+                document_id=row[1],
+                title=row[2],
+                content=row[3],
+                source_url=row[4],
+                source_id=row[5],
+                source_name=row[6],
+                official_status=row[7],
+                region=row[8],
+                city=row[9],
+                document_type=row[10],
+                issuing_authority=row[11],
+                document_number=row[12],
+                publish_date=row[13],
+                document_version=row[14],
+                section_path=row[15],
+                section_title=row[16],
+                page_number=row[17],
             )
-            for chunk, document, source in rows
+            for row in rows
         ]
 
     async def commit(self) -> None:

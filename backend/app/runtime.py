@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 import httpx
@@ -68,6 +69,9 @@ class ApplicationRuntime:
     embedding_spec: EmbeddingSpec | None = None
     untrusted_content_policy: UntrustedContentPolicy | None = None
     chunking_signature: str | None = None
+    # Serialises read-build-swap-save of the in-process BM25 index, so a
+    # rebuild that read the database earlier cannot replace a newer index.
+    bm25_rebuild_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     def retrieval_engine(self) -> RetrievalEngine:
         return RetrievalEngine(
