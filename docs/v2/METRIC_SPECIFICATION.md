@@ -115,6 +115,14 @@
 - 会改变某些值是否有定义、或改变数值的修改，至少提升次版本号（例如 2.0.0 → 2.1.0）；更改公式定义时提升主版本号。
 - 不同版本的报告不应直接比较；需要比较时，用同一版本的代码从逐题记录重新计算。逐题记录由 `metrics_v2.questions` 保存。
 
+## 7.1 配对的样本身份（item identity v2）
+
+- 配对比较（`compare_reports`、`paired_v2`）只使用**同一个样本**的结果。样本身份由报告中每道题的以下字段确定：`question`、`expected_document_ids`、`expected_chunk_ids`、`expected_answer_points`、`gold_expected_filters`、`should_refuse`。标签列表与顺序无关。
+- `gold_expected_filters` 是 Gold filter 标签。`retrieval_filters`（旧字段名为 `expected_filters`）是检索实际收到的 filter，属于实验设置，不属于样本身份。
+- 缺少任一身份字段的题目（例如在 `gold_expected_filters` 出现之前生成的报告）记为不可验证，列入 `excluded_from_pairing.unverifiable_question_ids`，原因写在 `unverifiable_reasons` 中。这些题目不参与任何配对统计。
+- 比较输出带有 `item_identity_version`（当前为 2）。版本 1 曾把 `expected_filters` 当作标签，见 `FINAL_STABILIZATION_REPORT.md` §7。
+- 样本身份不等于实验可比性：协议、语料版本和配置是否可比，由 `EvaluationApplicationService.compare` 另行检查。
+
 ## 8. 可验证性
 
 单元测试中的期望值全部手算或来自定义性质（注释中给出推导），不是调用被测实现得到的。例如：

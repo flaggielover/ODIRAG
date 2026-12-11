@@ -69,7 +69,7 @@
 | BM25 与向量的版本关联 | BM25 快照 schema 2 记录嵌入规格与切分签名，加载时校验清单；向量 payload 记录 `embedding_model` 和 `embedding_version`；配置漂移时记录 `bm25_snapshot_configuration_drift` 日志 | SQLite |
 | 重建失败后恢复 | 保存时用唯一临时文件，fsync 文件和目录，通过硬链接或复制保留 `.prev`，快照路径始终存在。修复了一个自己引入的问题：先重命名再替换，中间有快照缺失的窗口。测试在旧代码上失败 | SQLite |
 | 检索时的低成本检测 | `IndexConsistencyMonitor` 只核对向量命中（O(k) 次查找），不改变检索结果，在 trace 中写入 `index_inconsistent:*` 警告。通过真实的索引管线复现了 R-06 漂移 | SQLite |
-| 离线全量核对 | `scripts/index/check_consistency.py`。Final Stabilization（P2-04）之后，状态为 consistent、inconsistent、unknown、partial，对应退出码 0、1、2、3；部分一致不再报告为一致 | SQLite + 实际运行；PG 16 上端到端运行（空语料） |
+| 离线全量核对 | `scripts/index/check_consistency.py`。Final Stabilization（P2-04）之后，状态为 consistent、inconsistent、unknown、partial，对应退出码 0、1、2、3；部分一致不再报告为一致。P2-04-R 之后，嵌入模型和嵌入版本分别检查，任一项的已知冲突都判为 inconsistent | SQLite + 实际运行；PG 16 上端到端运行（空语料） |
 | Qdrant scroll | `list_point_summaries` 按客户端文档编写 | **未验证**（没有可用的 Qdrant 服务） |
 | 进程内重建竞态 | **本阶段新发现**：两个并发的重建可能让较旧的索引最后生效。已加锁（7792cf6）；去掉锁后测试失败 | SQLite + 真实（PG 上同样通过） |
 
@@ -136,6 +136,9 @@
 | P1-04 | Redis 基准执行 FLUSHDB，主机检查只是子串匹配 | 只删除本次运行写入的 key（命名空间加记账，异常时同样清理），URL 主机按解析结果校验（58e27a7） | 真实（Redis 7.0.15） |
 | P2-03 | 题干或 Gold 标签改动后，样本仍按 question ID 配对 | 严格配对要求样本指纹相等，排除的样本单独列出（7e9f314） | 单元 |
 | P2-04 | 部分一致被报告为 consistent | 新增 partial 和 unknown 状态，退出码一一对应（12a2dcd） | 单元 + PG 端到端 |
+| P1-03-R | 失去租约的 worker 在读到零个 checkpoint 后，仍能改写新 owner 已完成 run 的 corpus_version | 租约校验与写入合并为一条 token 条件 UPDATE（88cf0c3）。PG 双 session 测试：修复前失败，修复后通过 | 真实（PG 16.15） |
+| P2-03-R | 严格配对把检索实际收到的 filter 当成 Gold filter 标签 | 报告新增 `gold_expected_filters` 和 `retrieval_filters`；样本身份 v2 使用 Gold 标签；旧报告不可验证并给出原因（7277bef） | SQLite，真实报告链路 |
+| P2-04-R | 版本缺失掩盖了模型冲突；模型缺失、版本相同被判为 consistent | 模型和版本分别判断；已知冲突为 inconsistent，缺失为 partial（71f0b5c） | 单元 + CLI（内存向量库）；Qdrant **未验证** |
 
 回归结果（代码 12a2dcd）：
 

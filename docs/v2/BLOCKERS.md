@@ -88,6 +88,6 @@ B-01 更新：PostgreSQL CI 已经存在（`postgres-integration.yml`，本阶�
 
 ## Final Stabilization 之后
 
-- 未处理的审查发现已登记为技术债 TD-01 至 TD-09，见 `FINAL_STABILIZATION_REPORT.md` §4。
+- 未处理的审查发现已登记为技术债 TD-01 至 TD-10，见 `FINAL_STABILIZATION_REPORT.md` §4 和 §7.3。
 - B-03 更新：评测的 `corpus_version` 现在覆盖 BM25 中所有影响检索和引用的字段，但仍**不包含**向量库；报告中写明 `vector_store_verified=false`。解除条件不变：先完成 B-10 的 Qdrant 验证。
 - 生产发布说明中的 `ODIRAG_ALEMBIC_HEAD` 仍为 0012，这是生产环境的实际状态；部署本 PR 时需要更新为 0015（TD-05）。

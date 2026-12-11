@@ -178,3 +178,89 @@
 - `scripts/index/check_consistency.py`
 
 开发到此暂停，不开启新阶段。
+
+## 7. 定向收尾（Targeted Closure）
+
+Codex 对 `27dbc7052ab26cd0c042d26341d054e59bea0f66` 复核，结论为 REQUEST CHANGES，确认 P1-01、P1-02、P1-04 已关闭，并指出三项未完全关闭：P1-03-R、P2-03-R 和 P2-04-R。本节只处理这三项，流程与 §0 相同：先在 `27dbc70` 上复现并保存失败证据，再做最小修复。没有新增迁移，Alembic head 仍为 `0015_evaluation_execution_lease`；P1-01、P1-02、P1-04 的代码没有改动。
+
+### P1-03-R 失去租约的 worker 仍能写入 corpus_version
+
+| 项 | 内容 |
+|---|---|
+| 是否复现 | **是**（PostgreSQL 16.15，两个真实 session） |
+| 机制 | 执行在读取到零个已完成 checkpoint 后，用 ORM 赋值 `run.corpus_version = ...` 再 commit。ORM 的 UPDATE 只按主键匹配，事务中也没有续租，因此不受租约保护 |
+| 复现步骤 | run 在语料 X 上创建。Worker A 在语料 A 上认领 run，读到零个 checkpoint 后暂停。A 的租约过期后，Worker B 在语料 B 上重新认领，完成评测并发布报告。随后 A 恢复，写入 corpus_version |
+| 修复前证据 | B 已完成并发布（报告 `metadata.corpus_version` 为语料 B）后，数据库中 run 的 `corpus_version` 被 A 改成了语料 A（`bm25-retrieval-v2:2:a2f7…`，而 B 的版本是 `bm25-retrieval-v2:3:ec76…`），同时状态仍为 completed。数据库和已发布的报告从此互相矛盾 |
+| 修复方案 | 新增 `EvaluationRepository.record_corpus_version(run_id, token, corpus_version)`，执行单条条件 `UPDATE ... WHERE id AND execution_token = token AND status = 'running'`，租约校验和写入在同一条语句中完成。rowcount 不为 1 时抛出 `EvaluationLeaseLostError`；异常路径回滚，并且失去租约时不写任何状态 |
+| 相邻写路径 | 逐一核对：checkpoint（`save_question_result`）、`invalidate_completed_results` 和 `finish_run`，都在同一事务内的 `renew_lease` 之后执行。PG 上续租的 UPDATE 持有行锁直到 commit，竞争者的认领必须等待；续租失败时这些写入都不会发生。`release_run` 本身就是 token 条件 UPDATE。`_record_lineage` 只新增 lineage 行，与 `finish_run` 在同一事务；失去租约时整体回滚。没有发现其他缺口 |
+| 修复后结果 | 同一测试通过：A 收到 `EvaluationLeaseLostError`。数据库的 corpus_version 仍为语料 B，状态为 completed，run 的**每一列**与 B 完成时完全相同，已发布报告的 `metadata.corpus_version` 也是语料 B |
+| 测试 | `backend/tests/integration/test_evaluation_corpus_version_lease.py`（仅在 PG 上运行；SQLite 门禁中显示为 skipped） |
+| Commit | `88cf0c3` |
+
+### P2-03-R 严格配对用的是实际检索 filter，不是 Gold filter 标签
+
+| 项 | 内容 |
+|---|---|
+| 是否复现 | **是**（SQLite 测试部署，通过真实报告生成链路） |
+| 机制 | 报告中 `expected_filters` 的值来自 `case.expected_filters`，而它是 `request_filters()` 的结果：production 协议下是实验 filter，legacy_oracle_filters 协议下是 Gold 加实验 filter。第一轮的 `item_fingerprint` 把这个运行时设置当成了 Gold 标签 |
+| 修复前证据（`27dbc70`） | A. 只改 Gold filter：仍然配对（`changed_question_ids == []`）。B. Gold 相同、实验检索 filter 不同：两道题全部被排除（配对数 0，应为 2）。D. 缺少 Gold filter 标签的报告：仍被当成可验证的样本并参与配对。E. 同一数据集分别用 production 和 legacy_oracle 运行：答案题被排除（配对数 1，应为 2）。C. 改动期望证据：修复前已经能正确排除 |
+| 修复方案 | `EvaluationCase` 新增 `gold_filters` 字段，由 service 从题目的 Gold 标签填入。它只写进报告，不进入检索。报告的每道题新增 `gold_expected_filters`（Gold 标签，未知时为 null）和 `retrieval_filters`（检索实际收到的 filter）；`expected_filters` 保持原值，以保证兼容。样本身份改为 v2（`ITEM_IDENTITY_VERSION = 2`，写入每次比较的输出），由题干、期望文档、期望 chunk、答案要点、`gold_expected_filters` 和是否应拒答组成。缺少 Gold filter 标签的报告列入 `unverifiable_question_ids`，`unverifiable_reasons` 给出逐题原因 |
+| 修复后结果 | 6 个端到端测试通过：保存题目 → 按协议构造 case → ChatService/RetrievalEngine → `write_evaluation_reports` → `report()` → `compare_reports`。覆盖 A 至 E 五种情形，并断言 `paired` 和 `paired_v2` 中所有 McNemar 和 bootstrap 统计的 n 都不超过严格配对数。另有 1 个单元测试 |
+| 身份与可比性 | 样本身份只说明两份结果测量的是同一个题。两次 run 是否是可比较的实验，仍由服务层单独判断：协议不同时 `compare()` 直接拒绝；数据集版本或语料版本不同时给出警告。情形 E 中两次 run 的题目可以配对，但这两次 run 不能直接比较 |
+| 测试 | `backend/tests/integration/test_comparison_item_identity.py`；`backend/tests/unit/test_comparison_strict_pairing.py` |
+| Commit | `7277bef` |
+
+### P2-04-R 嵌入空间检查把未验证的点报告为一致
+
+| 项 | 内容 |
+|---|---|
+| 是否复现 | **是** |
+| 机制 | 循环先判断「版本缺失」并直接跳过，模型冲突因此被掩盖；模型缺失也不计入不完整 |
+| 修复前证据（`27dbc70`） | 模型不同、版本缺失 → `partial`，加 `--allow-partial` 时退出码为 0；模型缺失、版本相同 → `consistent`，退出码 0。CLI `_run` 在测试部署上得到相同结果 |
+| 修复方案 | 模型和版本分别判断。任一项存在已知冲突，即为 inconsistent；只有缺失、没有冲突，为 partial；所有点的两项都已验证且匹配，才是 consistent。新增 `vector_points_without_embedding_model` 计数，写入 JSON 报告。`--allow-partial` 只把 partial 映射为 0，inconsistent 始终退出 1 |
+| 修复后矩阵 | 模型和版本都相同 → consistent / 0；模型不同、版本相同 → inconsistent / 1；模型相同、版本不同 → inconsistent / 1；模型不同、版本缺失 → inconsistent / 1；模型缺失、版本不同 → inconsistent / 1；模型缺失、版本相同 → partial / 3；模型相同、版本缺失 → partial / 3；两者都缺失 → partial / 3。加 `--allow-partial` 时，只有 partial 变为 0 |
+| 测试 | `backend/tests/unit/test_consistency_status.py`：8 格矩阵，以及混合点（多个点的模型和版本缺失或冲突，其中只要一个冲突就是 inconsistent）；`backend/tests/integration/test_check_consistency_cli.py`：CLI 的退出码、`--allow-partial` 和 JSON 输出 |
+| 限制 | CLI 测试使用测试部署的内存向量库，交给 CLI 的只是 settings、database 和 runtime 句柄。**真实 Qdrant 仍未验证**（B-10） |
+| Commit | `71f0b5c` |
+
+### 7.1 全量回归（代码提交 `71f0b5c`）
+
+| 检查 | 结果 |
+|---|---|
+| Ruff、Black、Mypy（199 个源文件） | 通过 |
+| 后端完整测试（SQLite） | 959 passed、10 skipped、6 xfailed。比上一轮多 19 个通过的测试；多 1 个跳过的测试，即只在 PG 上运行的 P1-03-R 测试 |
+| 后端完整测试（PostgreSQL 16.15 + Redis 7.0.15，`pg_integration.sh all`） | 迁移往返与 `alembic check` 通过；969 passed、6 xfailed、0 skipped |
+| 前端 | lint、type-check、vitest 62 passed、build，全部通过。本轮没有改动前端 |
+| 6 项 strict xfail | 全部保留，仍为 xfail |
+
+修复前后的输出保存在本地会话中，没有提交。上表的修复前证据是从这些输出中摘录的。
+
+### 7.2 兼容性变化
+
+- **报告格式**：每道题新增 `gold_expected_filters` 和 `retrieval_filters` 两个字段，只增加不删除。`expected_filters` 的值不变，仍然是检索收到的 filter（名称沿用历史）。CSV 导出没有改动。
+- **比较输出**：`compare_reports` 和 `paired_v2` 新增 `item_identity_version: 2`；`excluded_from_pairing` 新增 `unverifiable_reasons`。在此之前生成的报告缺少 `gold_expected_filters`，与任何报告比较时，相关题目都会被列为不可验证，不进入配对统计。需要配对时，用当前代码在同一份数据集上重新运行。不会改写任何历史报告或 benchmark 标签。
+- **指标**：没有改变任何指标的数值或定义，因此 `METRIC_SPEC_VERSION` 仍为 2.1.0。
+- **一致性检查**：JSON 新增 `vector_points_without_embedding_model`。在修复前被判为 consistent 或 partial 的两类情形，现在分别是 partial（退出码 3）和 inconsistent（退出码 1）。
+- **评测执行**：失去租约的执行在写入语料版本时，会更早地收到 `EvaluationLeaseLostError`。持有租约的执行，行为没有变化。
+
+### 7.3 技术债更新
+
+本轮没有处理的事项仍按 §4 登记，包括：
+
+- `unknown == unknown` 的语料版本（TD-08）；
+- 孤立执行目录（TD-06）；
+- 语料版本不含 Qdrant（TD-07）；
+- 未审查的实验产物目录（TD-09）；
+- 独立心跳（TD-01）；
+- broker 入队前校验（TD-02）；
+- Redis 降级策略（TD-03）；
+- 6 项 strict xfail（TD-04）；
+- 真实 NLI、标注和 RAG 评测。
+
+新增一项：
+
+| 编号 | 来源 | 内容 | 建议 |
+|---|---|---|---|
+| TD-10 | P2-03-R | CSV 导出只有 `expected_filters` 一列（检索实际收到的 filter），没有 Gold filter 列。JSON 报告是配对的唯一依据，不受影响 | 需要用 CSV 审阅时，增加 `gold_expected_filters` 列 |
+
+另外，单次请求的 `IndexConsistencyMonitor` 只报告已知冲突，不对缺失字段下结论；它只发出告警，不判定语料一致。这是原有设计，本轮没有改动。

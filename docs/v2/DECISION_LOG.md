@@ -216,3 +216,21 @@
 - **决定**：配对必须是同一个样本（题干和 Gold 标签都相同），无法验证的样本不参与配对；一致性检查区分 partial 和 unknown，partial 的退出码为 3，可以用 `--allow-partial` 显式接受。
 - **理由**：不能把无法验证的部分说成已经验证。
 - **回滚**：revert `7e9f314` 和 `12a2dcd`。
+
+## DL-30 语料版本的写入与租约校验放在同一条语句中（P1-03-R）
+
+- **决定**：使用 `UPDATE ... WHERE id AND execution_token AND status='running'`，不采用「先检查、再写入」。
+- **理由**：分开的检查总会留下竞态窗口。条件 UPDATE 与 stale sweep（DL-26）采用同一种模式，不需要应用层锁。
+- **回滚**：revert `88cf0c3`。
+
+## DL-31 样本身份使用 Gold filter 标签，报告同时记录实际检索 filter（P2-03-R）
+
+- **决定**：报告新增 `gold_expected_filters` 和 `retrieval_filters`；`expected_filters` 保持原值，以兼容旧的读取方；没有 Gold 标签的旧报告一律视为不可验证，不按协议推断其中的 Gold。
+- **理由**：在 legacy_oracle 协议下，旧的 `expected_filters` 是 Gold 与实验 filter 的合并结果；在 production 协议下，它根本不含 Gold。两种情况都无法可靠地还原出 Gold 标签。指标数值没有变化，因此不提升 `METRIC_SPEC_VERSION`，只在比较输出中写入 `item_identity_version: 2`。
+- **回滚**：revert `7277bef`。
+
+## DL-32 嵌入空间检查：已知冲突优先于信息缺失（P2-04-R）
+
+- **决定**：模型和版本分别判断；任一项有已知冲突即为 inconsistent，`--allow-partial` 不能接受。
+- **理由**：缺失一项信息并不能抵消另一项的冲突。
+- **回滚**：revert `71f0b5c`。
