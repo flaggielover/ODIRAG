@@ -12,6 +12,22 @@ evaluation set is synthetic (single author, an AI assistant) or rule-generated. 
 results is an independent human evaluation**; they measure whether the rules handle the
 phenomena the author wrote down, not production accuracy.
 
+> **Round-2 correction (review of PR #7, findings V7-01 … V7-06).** Sections 1–11 describe
+> `claims-rules-v1` and its results; they are kept as the historical record and their numbers are
+> not edited. Read them with these corrections, detailed in §12:
+>
+> 1. The v1 headline comparison (§4.3) put `claims-rules-v1` **without** the query gate against
+>    `lexical+rules-v0` **with** the gate. On held-out v2 that comparison gives +17/45; with the gate
+>    on both sides the difference is +11/45 (McNemar p = 0.00098, passage sign-flip p = 0.0039).
+>    Most of the headline gain is real, but it is not a like-for-like number. §12.4 reports both.
+> 2. The v1 AURC (§4.4) depended on row order when scores tied. It is replaced by metric
+>    `aurc-ties-expected-v2` (`METRIC_SPEC_AURC.md`); v1 values are kept as historical.
+> 3. Held-out v2 and v0 were read for the v1 report. They are **exposed**: they now serve as a
+>    regression record (§12.3) and cannot be an independent holdout for v2 or any later version.
+> 4. v1 had correctness defects (citation binding, bounds, dates, conditions, exceptions,
+>    direction, judge plumbing). They are fixed in `claims-rules-v2`, `hybrid-v2`,
+>    `llm-judge-v2`; v1 and v1.1 remain reproducible at `ca78946` / `906e7ad`.
+
 ## 1. Research questions and hypotheses
 
 | ID | Question | Hypothesis (stated before the held-out run) |
@@ -165,6 +181,9 @@ the overfitting one expects from rules written while looking at the dev sets.
 
 ### 4.3 Paired comparison: claims-rules-v1 vs lexical+rules-v0
 
+> Historical. This comparison is **gate-asymmetric** (candidate without the gate, baseline with
+> it). Like-for-like comparisons are in §12.4.
+
 | Set | Correct only baseline / only candidate | McNemar exact p | Accuracy diff. (passage-clustered bootstrap 95%) | Cohen's h FAR / FRR |
 |---|---|---|---|---|
 | held-out v2 | 0 / 17 | 1.5e-5 | +0.38 [0.27, 0.49], 20 clusters | −0.74 / −1.12 |
@@ -177,6 +196,9 @@ fewer false rejects. Small, few-cluster sets: the intervals, not the point estim
 result.
 
 ### 4.4 Risk–coverage (claims-rules-v1 score)
+
+> Historical. These AURC values used the v1 definition, which ranks tied scores in file order and
+> is therefore order-dependent (V7-05). §12.5 reports the corrected metric.
 
 | Set | AURC | Optimal AURC | Excess AURC |
 |---|---|---|---|
@@ -249,6 +271,9 @@ No numbers are reported for them. The code paths are covered by tests with fake 
   new phrasing (E-01 … E-09) will produce errors until covered.
 - **Held-out sets are now spent** for claims-rules-v1.x; a new held-out set must be written and
   pinned before evaluating any change.
+- **(Round 2) The v2 rules were written with the review counterexamples in view.** Their
+  development numbers (§12.3) are optimistic by construction, and the exposed sets are a
+  regression record only. There is still no independent evaluation of any version.
 
 ## 9. Decision records
 
@@ -262,6 +287,14 @@ No numbers are reported for them. The code paths are covered by tests with fake 
 | DL-45 | Absence of a detected error is not support: unknown values are `not_supported`, never `supported`. | Keeps the refusal bar; matches the Phase 1 `ClaimCheck` contract. |
 | DL-46 | Held-out v2 and v0 are run once, after the rules were frozen; post-hoc fixes are versioned and not re-scored on them. | Requirement "不得使用既有 held-out 数据进行调参". |
 | DL-47 | Real-text perturbations are labelled by construction and reported as development stress data. | Provides real-text coverage without pretending to be human annotation. |
+| DL-48 | (Round 2) A fixed algorithm gets a new id (`claims-rules-v2`, `atomic-v2`, `hybrid-v2`, `llm-judge-v2`); old ids are never reused and old results files are never rewritten. | V7-06: results must be attributable to exactly one algorithm, code commit and input set. |
+| DL-49 | Citation integrity is a separate decision that can only lower a verdict and is never escalated to a model. | V7-01 / V7-03: a model must not repair a wrong or invented citation. |
+| DL-50 | A stated bound is a fact about the bound: exact-for-bound is `not_supported`, opposite or disjoint bounds are `contradicted`. | V7-02: 最高5000元 does not entail 5000元; 最低 vs 最高 is a contradiction. |
+| DL-51 | Dates are compared directionally: a claim may be less precise than the evidence, never more. | V7-02: 5月1日 does not support 2027年5月1日. |
+| DL-52 | A universal claim over a rule with an exclusion is contradicted; a non-universal restatement of the general rule is not flagged. | V7-02: 所有企业 vs 小微企业不适用. Flagging every restatement would reject faithful partial answers; recorded as a decision, not a measured optimum. |
+| DL-53 | The hybrid fails closed: judge error, timeout, budget or escalation cap give `not_supported`; a claim is escalated only if all its rule findings are lexical. | V7-03: uncertainty may not turn into acceptance. |
+| DL-54 | Comparisons are reported like-for-like (same gate; same verifier layer) at item and passage level; the gate-asymmetric v1 shape is kept only as a labelled reference. | V7-06. |
+| DL-55 | AURC is the expectation over random tie order (`aurc-ties-expected-v2`). | V7-05: a metric may not depend on file order. |
 
 ## 10. Acceptance criteria and reproduction
 
@@ -271,11 +304,13 @@ No numbers are reported for them. The code paths are covered by tests with fake 
   fail-closed parsing/budgets/timeouts, hybrid veto/escalation/budget, NLI-judge adapter.
 - Full backend suite: 993 passed, 10 skipped, 6 xfailed; `ruff`, `black --check`, `mypy app`
   clean.
-- Experiment (repo root; the corpus file comes from the Phase 2 branch):
+- Experiment v1 (historical, at `b60c092`; the corpus file came from the Phase 2 branch):
 
 ```bash
 PYTHONPATH=backend python scripts/eval/verifier_layers.py --corpus data/evaluation/v2/candidate_corpus_v1/documents.jsonl --include-heldout --json docs/research/phase3/results/verifier_layers_v1.json
 ```
+
+- Experiment v2: see §12.9.
 
 ## 11. Resources needed to go further
 
@@ -286,3 +321,146 @@ PYTHONPATH=backend python scripts/eval/verifier_layers.py --corpus data/evaluati
    claims.
 3. **Shadow deployment** of claims-rules-v1 next to the production validator to measure
    agreement and latency on real traffic before any decision role is considered.
+
+## 12. Round 2: review hardening (`claims-rules-v2`)
+
+Codex reviewed this PR at `90e5028` (REQUEST CHANGES, no P0). Every finding was reproduced on
+that commit before it was fixed. The reproduction scripts and their outputs (before and after)
+are summarised in §12.2. All numbers in this section come from
+`results/verifier_layers_v2.json`, produced at `6893dac` (code unchanged since).
+
+### 12.1 Fixes
+
+| ID | Finding | Fix | Commit |
+|---|---|---|---|
+| V7-01 | citations bound per sentence (swapped [1]/[2] passed), unknown UUIDs dropped silently, any 以上/上述/如需… claim exempt as meta | markers bind to their clause, a cited clause closes its claim, unmarked claims inherit the next marker in the sentence, else the previous one; unknown UUID / out-of-range index → `citation_invalid`; citation status (uncited / bound / invalid / unbound) decided independently and can only lower a verdict; meta only for whole-claim reference templates with no number, date, negation, modality, condition, role or relation | `ce96e7d` (+ `157e4e1` for the unbound rule) |
+| V7-02 | separators, bounds, conditions, exceptions, direction, dates | `normalise_numbers` before clause splitting; bound words read across the clause up to the previous value (strict words must touch the number); ranges; `quantity_relation` over exact / cap / floor / range; dropped conjoined conditions; necessary ↔ sufficient both ways; dropped qualifiers; partial vs total negation; `X不适用` / `不适用于X` take the preceding rule (same or previous sentence), universal claims over an exclusion are contradicted; swapped agent/recipient of transfer verbs; directional `date_relation`. Unsure → `not_supported` | `ce96e7d` |
+| V7-03 | judge could upgrade a claim with a bad citation, saw all evidence, a lexical first finding could hide a non-lexical one, failures kept the rule verdict, NLI conflict collapsed to support | citation failures never escalated; judge gets only the claim's cited evidence; escalation only if every finding is lexical (`claim_findings`); error / timeout / budget / escalation cap → `not_supported`; NLI entail+contradict → `nli_conflict` | `157e4e1` |
+| V7-04 | request uncapped (12 774 chars vs 6 000), `true` accepted as index 1, quote checked against text never sent, budget shared across requests | system + user ≤ cap, items that do not fit are left out and recorded, oversized claims never sent; strict `int` index naming a sent item; quote checked against the sent excerpt; per-request `JudgeSession`; documented that a quote match proves existence, not entailment | `157e4e1` |
+| V7-05 | AURC depended on row order (0.25 ↔ 0.75) | `aurc-ties-expected-v2` (closed-form expectation over tie order) + step integral; spec `METRIC_SPEC_AURC.md`; v1 values kept | `b59eec8` |
+| V7-06 | v1/v1.1/new not separable, exposed sets used as holdout, gate-asymmetric headline | new ids; hash-pinned inputs verified on entry (sets, corpus, frozen v1 results); exposed sets labelled; like-for-like comparisons at item and passage level; new results file; new development set of review counterexamples | `6893dac`, `853ad02` |
+
+### 12.2 Reproduction before and after
+
+| Case | v1 (`90e5028`) | v2 |
+|---|---|---|
+| swapped [2]/[1] | accepted (one merged claim) | rejected, both claims `citation_binding:quantity_value` (cited document contradicts) |
+| unknown UUID | accepted | `citation_invalid` |
+| 上述补贴无需申报 | `meta`, accepted | factual, `unsupported_content` |
+| 1,000元 vs 1000元 | contradicted (split into "1，000元") | supported |
+| 最低 vs 最高, 4 word orders | only "最低为" form caught (1/4 + the review's own example) | 4/4 `quantity_comparator` |
+| dropped 就业登记 condition | accepted | `condition_dropped` |
+| 所有企业 vs 小微企业不适用 | accepted | `exception_ignored` |
+| 企业向财政部门报送 swapped | accepted | `relation_direction` |
+| 2027年5月1日 vs 5月1日; 5月15日 vs 5月 | accepted | `date_precision` |
+| judge upgrades [99] | accepted (`llm_judge<-quantity_absent`) | `citation_invalid`, 0 judge calls |
+| request size, cap 6 000 | 12 774 chars (120 items) | 5 987 / 5 999 chars sent (system + user) |
+| `"evidence": true` | supported | `ungrounded_quote` |
+| quote outside the sent excerpt | supported | `ungrounded_quote` |
+| third request, budget 2 | `budget_exhausted` | each request has its own budget |
+
+Regression tests: `test_claim_verifier_v2.py` (V7-01/02, review examples plus structurally
+different counterexamples and passing controls), `test_llm_judge_hybrid_v2.py` (V7-03/04),
+`test_risk_coverage.py` (V7-05). Two v1 tests changed meaning and were updated with a comment:
+citations now bind per clause, and a cited document that states another date now contradicts.
+
+### 12.3 Results (`verifier_layers_v2.json`; FAR / FRR as k/n)
+
+| Set (role) | lexical+rules-v0 | claims-rules-v2 | gate+claims-rules-v2 |
+|---|---|---|---|
+| dev v2 (development) | 10/40, 19/33 | 0/40, 0/33 | 0/40, 14/33 |
+| phenomena v1 (development) | 1/24, 15/17 | 1/24, 0/17 | 0/24, 14/17 |
+| review counterexamples (development, written with the fixes) | 0/25, 11/12 | 0/25, 0/12 | 0/25, 11/12 |
+| real perturbations, corpus 1.0.0 (development stress) | 4/103, 2/74 | 1/103, 0/74 | 1/103, 1/74 |
+| held-out v2 (**exposed**) | 11/25, 10/20 | 3/25, 1/20 | 3/25, 7/20 |
+| held-out v0 (**historical regression**) | 5/40, 16/20 | 3/40, 6/20 | 2/40, 15/20 |
+
+The real-perturbation numbers are identical with the external corpus 1.1.0 texts (sha256
+`f363045b…`). Item flips v1 → v2 on every set (analysis only; no rule was changed after these
+runs): held-out v0 `vc0-p04-unfaithful_negation` now rejected (`quantity_bound`, a correct
+catch), `vc0-p09-faithful_paraphrase` now accepted, and `vc0-p03-faithful_paraphrase` **newly
+rejected** (`qualifier_dropped`: the answer says 一般, the evidence 原则上; the rule does not
+treat them as equivalent — a v2 false reject, recorded as debt, not fixed against an exposed set).
+No other set changed on any item. The remaining phenomena false accept
+(`vp1-13-cross_document-one_doc_only`, payment schedule across two documents) is the v1 miss.
+
+### 12.4 Comparisons (item-level McNemar; passage-level cluster bootstrap and exact sign-flip)
+
+| Set | Comparison | Correct (cand. vs base) | McNemar p | Δacc [95% passage CI] | sign-flip p |
+|---|---|---|---|---|---|
+| held-out v2 | same gate: gate+v2 vs lexical+rules-v0 | 35 vs 24 /45 | 0.00098 | +0.24 [0.12, 0.38] | 0.0039 |
+| held-out v2 | verifier only: v2 vs v1 (frozen) | 41 vs 41 | 1.0 | 0 | 1.0 |
+| held-out v2 | gate-asymmetric (v1 headline shape) | 41 vs 24 | 1.5e-5 | +0.38 [0.27, 0.49] | 6.1e-5 |
+| held-out v0 | same gate | 43 vs 39 /60 | 0.125 | +0.07 [0.00, 0.15] | 0.25 |
+| held-out v0 | verifier only: v2 vs v1 | 51 vs 50 | 1.0 | +0.02 [−0.03, 0.07] | 1.0 |
+| held-out v0 | same gate: gate+v2 vs gate+v1 | 43 vs 44 | 1.0 | −0.02 [−0.05, 0.00] | 1.0 |
+| real perturbations | same gate | 175 vs 171 /177 | 0.125 | +0.02 [0.01, 0.04] | 0.125 |
+| phenomena v1 | same gate | 27 vs 25 /41 | 0.5 | +0.05 [0.00, 0.13] | 0.5 |
+
+Reading: with the gate on both sides, the claim layer still beats the production composite on
+the exposed held-out v2 set, by about a quarter of the items rather than the 38 % the v1
+headline suggested. On held-out v0 the like-for-like difference is small and not significant.
+v2 matches v1 on every set except held-out v0, where one item is gained and one lost
+(§12.3). The v2 fixes target phenomena that none of the old sets contains (only the new
+development set does), so these sets cannot show their benefit, and they are not independent.
+
+### 12.5 AURC (`aurc-ties-expected-v2`; v1 row-order definition on the same v2 scores in brackets)
+
+| Set | AURC | step integral | optimal | excess | tied answers |
+|---|---|---|---|---|---|
+| dev v2 | 0.193 (0.193) | 0.274 | 0.193 | 0.000 | 66/73 |
+| phenomena v1 | 0.237 (0.236) | 0.285 | 0.227 | 0.009 | 31/41 |
+| review counterexamples | 0.319 (0.319) | 0.387 | 0.319 | 0.000 | 34/37 |
+| held-out v2 (exposed) | 0.260 (0.248) | 0.307 | 0.201 | 0.059 | 40/45 |
+| held-out v0 (regression) | 0.359 (0.364) | 0.436 | 0.306 | 0.053 | 49/60 |
+| real perturbations | 0.225 (0.236) | 0.284 | 0.219 | 0.006 | 158/177 |
+
+Most answers share a score with others, which is why the row-order definition was unstable.
+
+### 12.6 Not run (unchanged)
+
+NLI, LLM judge and `hybrid-v2` with a judge: no local model, no GPU, model hosts blocked, no
+approved endpoint. No model or paid API was called; the judge and hybrid are exercised only with
+fake clients and stub judges in unit tests.
+
+### 12.7 Technical debt and known limits of v2
+
+| ID | Item |
+|---|---|
+| TD-3-01 | Qualifier synonyms (一般 / 原则上 / 通常) are not unified: `vc0-p03` false reject. Needs new development evidence before a change. |
+| TD-3-02 | A comma between digit groups of three is always a thousands separator: an enumeration written 100,200,300 is misread. |
+| TD-3-03 | Relation direction covers 向 … V and V … 至/给/到 with a fixed verb list; passive (由 … 报送至) and nominalised forms are not parsed. |
+| TD-3-04 | Exclusion scope reaches only the same or the previous sentence of the same document. |
+| TD-3-05 | Bound words are read across the clause; a bound word that qualifies an unnumbered quantity earlier in the clause can still be misattributed (`最高一次性…` where 一次 cuts the segment). |
+| TD-3-06 | Condition conjuncts are recognised only in restrictive relative clauses and 如/若/凡/只要 clauses; condition lists split by 和 are not read. |
+| TD-3-07 | Cross-document payment schedule (`vp1-13`) still accepted. |
+| TD-3-08 | The hybrid's conservative failure mode will raise false rejects when a judge backend is flaky; not measurable without a backend. |
+| TD-3-09 | No independent evaluation exists for any version; held-out v2/v0 are exposed. A new, pinned, independently annotated holdout is required before any claim of improvement beyond these sets. |
+
+### 12.8 Acceptance status
+
+| Criterion | Status |
+|---|---|
+| V7-01 … V7-05 reproduced, fixed, regression-tested | done |
+| V7-06 lineage, pinned inputs, like-for-like comparisons, new results file, v1 kept | done |
+| Research modules off by default; production answers unchanged | unchanged: not wired into `ChatService` |
+| No paid API / model calls | none made |
+| Independent evaluation | **not available** (TD-3-09) |
+
+### 12.9 Reproduction
+
+Checks at the round-2 head (local, Python 3.13): `ruff`, `black --check`, `mypy app` clean;
+full backend suite 1105 passed, 10 skipped, 6 xfailed.
+
+```bash
+# unit tests (backend/)
+pytest tests/unit/test_claim_verifier.py tests/unit/test_claim_verifier_v2.py \
+       tests/unit/test_llm_judge_hybrid.py tests/unit/test_llm_judge_hybrid_v2.py \
+       tests/unit/test_risk_coverage.py
+# experiment (repo root). The corpus text is not in git: use the candidate corpus 1.0.0
+# documents.jsonl (sha256 8f6abd75…, benchmark branch commit 1e341cc) or the external
+# 1.1.0 texts.jsonl (sha256 f363045b…); any other file is refused.
+PYTHONPATH=backend python scripts/eval/verifier_layers.py --corpus <pinned corpus file> \
+    --include-exposed --json docs/research/phase3/results/verifier_layers_v2.json
+```
+
