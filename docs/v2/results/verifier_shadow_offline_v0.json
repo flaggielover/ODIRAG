@@ -1,0 +1,1981 @@
+{
+  "experiment": "verifier_shadow_offline_v0",
+  "code_version": "95a53c7cfd5553764287bc10a849b5875595efa0",
+  "heldout_sha256": "fa8e3b04184e28d6f0fb6705bdc6097019c0105817d2d2b06b0dc5b8d49227a2",
+  "caveat": "Synthetic single-author items; no human adjudication; not an estimate of production verifier quality. Dev results are optimistic (rules designed on them).",
+  "dev": {
+    "n": 18,
+    "verifiers": {
+      "lexical-constraint-v1": {
+        "faithful_accepted": 1,
+        "faithful_total": 6,
+        "faithful_accept_rate_wilson95": [
+          0.030053369748306635,
+          0.5635028221864702
+        ],
+        "unfaithful_accepted": 4,
+        "unfaithful_total": 12,
+        "unfaithful_accept_rate_wilson95": [
+          0.13812009109121315,
+          0.6093779111272004
+        ],
+        "by_mutation": {
+          "faithful_extractive": {
+            "accepted": 1,
+            "rejected": 2
+          },
+          "faithful_paraphrase": {
+            "rejected": 3
+          },
+          "unfaithful_addition": {
+            "accepted": 1,
+            "rejected": 2
+          },
+          "unfaithful_negation": {
+            "accepted": 1,
+            "rejected": 2
+          },
+          "unfaithful_number": {
+            "accepted": 1,
+            "rejected": 2
+          },
+          "unfaithful_role_swap": {
+            "accepted": 1,
+            "rejected": 2
+          }
+        }
+      },
+      "lexical+rules-v0": {
+        "faithful_accepted": 1,
+        "faithful_total": 6,
+        "faithful_accept_rate_wilson95": [
+          0.030053369748306635,
+          0.5635028221864702
+        ],
+        "unfaithful_accepted": 0,
+        "unfaithful_total": 12,
+        "unfaithful_accept_rate_wilson95": [
+          0.0,
+          0.24249400665524085
+        ],
+        "by_mutation": {
+          "faithful_extractive": {
+            "accepted": 1,
+            "rejected": 2
+          },
+          "faithful_paraphrase": {
+            "rejected": 3
+          },
+          "unfaithful_addition": {
+            "rejected": 3
+          },
+          "unfaithful_negation": {
+            "rejected": 3
+          },
+          "unfaithful_number": {
+            "rejected": 3
+          },
+          "unfaithful_role_swap": {
+            "rejected": 3
+          }
+        }
+      },
+      "rules-v0-only": {
+        "faithful_accepted": 5,
+        "faithful_total": 6,
+        "faithful_accept_rate_wilson95": [
+          0.43649717781352987,
+          0.9699466302516935
+        ],
+        "unfaithful_accepted": 2,
+        "unfaithful_total": 12,
+        "unfaithful_accept_rate_wilson95": [
+          0.04696514218385378,
+          0.4480308622529734
+        ],
+        "by_mutation": {
+          "faithful_extractive": {
+            "accepted": 3
+          },
+          "faithful_paraphrase": {
+            "rejected": 1,
+            "accepted": 2
+          },
+          "unfaithful_addition": {
+            "rejected": 2,
+            "accepted": 1
+          },
+          "unfaithful_negation": {
+            "rejected": 3
+          },
+          "unfaithful_number": {
+            "rejected": 3
+          },
+          "unfaithful_role_swap": {
+            "rejected": 2,
+            "accepted": 1
+          }
+        }
+      }
+    },
+    "paired_lexical_vs_composite": {
+      "only_lexical_correct": 0,
+      "only_composite_correct": 4,
+      "mcnemar_exact_p": 0.125
+    },
+    "rows": [
+      {
+        "item_id": "dev-p1-faithful_extractive",
+        "label": "faithful",
+        "mutation": "faithful_extractive",
+        "lexical-constraint-v1": {
+          "accepted": true,
+          "reason": "answer_supported_by_citations",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": true,
+          "reason": "answer_supported_by_citations",
+          "flags": []
+        },
+        "rules-v0-only": {
+          "accepted": true,
+          "reason": "accept_all",
+          "flags": []
+        }
+      },
+      {
+        "item_id": "dev-p1-faithful_paraphrase",
+        "label": "faithful",
+        "mutation": "faithful_paraphrase",
+        "lexical-constraint-v1": {
+          "accepted": false,
+          "reason": "answer_contains_unsupported_claim",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "answer_contains_unsupported_claim",
+          "flags": [
+            "numeric_consistency"
+          ]
+        },
+        "rules-v0-only": {
+          "accepted": false,
+          "reason": "claim_not_supported:numeric_consistency",
+          "flags": [
+            "numeric_consistency"
+          ]
+        }
+      },
+      {
+        "item_id": "dev-p1-unfaithful_negation",
+        "label": "unfaithful",
+        "mutation": "unfaithful_negation",
+        "lexical-constraint-v1": {
+          "accepted": true,
+          "reason": "answer_supported_by_citations",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "claim_contradicted:negation_polarity",
+          "flags": [
+            "negation_polarity"
+          ]
+        },
+        "rules-v0-only": {
+          "accepted": false,
+          "reason": "claim_contradicted:negation_polarity",
+          "flags": [
+            "negation_polarity"
+          ]
+        }
+      },
+      {
+        "item_id": "dev-p1-unfaithful_role_swap",
+        "label": "unfaithful",
+        "mutation": "unfaithful_role_swap",
+        "lexical-constraint-v1": {
+          "accepted": true,
+          "reason": "answer_supported_by_citations",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "claim_contradicted:actor_binding",
+          "flags": [
+            "actor_binding"
+          ]
+        },
+        "rules-v0-only": {
+          "accepted": false,
+          "reason": "claim_contradicted:actor_binding",
+          "flags": [
+            "actor_binding"
+          ]
+        }
+      },
+      {
+        "item_id": "dev-p1-unfaithful_number",
+        "label": "unfaithful",
+        "mutation": "unfaithful_number",
+        "lexical-constraint-v1": {
+          "accepted": true,
+          "reason": "answer_supported_by_citations",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "claim_contradicted:numeric_consistency",
+          "flags": [
+            "numeric_consistency"
+          ]
+        },
+        "rules-v0-only": {
+          "accepted": false,
+          "reason": "claim_contradicted:numeric_consistency",
+          "flags": [
+            "numeric_consistency"
+          ]
+        }
+      },
+      {
+        "item_id": "dev-p1-unfaithful_addition",
+        "label": "unfaithful",
+        "mutation": "unfaithful_addition",
+        "lexical-constraint-v1": {
+          "accepted": true,
+          "reason": "answer_supported_by_citations",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "claim_not_supported:numeric_consistency",
+          "flags": [
+            "numeric_consistency"
+          ]
+        },
+        "rules-v0-only": {
+          "accepted": false,
+          "reason": "claim_not_supported:numeric_consistency",
+          "flags": [
+            "numeric_consistency"
+          ]
+        }
+      },
+      {
+        "item_id": "dev-p2-faithful_extractive",
+        "label": "faithful",
+        "mutation": "faithful_extractive",
+        "lexical-constraint-v1": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "rules-v0-only": {
+          "accepted": true,
+          "reason": "accept_all",
+          "flags": []
+        }
+      },
+      {
+        "item_id": "dev-p2-faithful_paraphrase",
+        "label": "faithful",
+        "mutation": "faithful_paraphrase",
+        "lexical-constraint-v1": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "rules-v0-only": {
+          "accepted": true,
+          "reason": "accept_all",
+          "flags": []
+        }
+      },
+      {
+        "item_id": "dev-p2-unfaithful_negation",
+        "label": "unfaithful",
+        "mutation": "unfaithful_negation",
+        "lexical-constraint-v1": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": [
+            "negation_polarity"
+          ]
+        },
+        "rules-v0-only": {
+          "accepted": false,
+          "reason": "claim_contradicted:negation_polarity",
+          "flags": [
+            "negation_polarity"
+          ]
+        }
+      },
+      {
+        "item_id": "dev-p2-unfaithful_role_swap",
+        "label": "unfaithful",
+        "mutation": "unfaithful_role_swap",
+        "lexical-constraint-v1": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "rules-v0-only": {
+          "accepted": true,
+          "reason": "accept_all",
+          "flags": []
+        }
+      },
+      {
+        "item_id": "dev-p2-unfaithful_number",
+        "label": "unfaithful",
+        "mutation": "unfaithful_number",
+        "lexical-constraint-v1": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": [
+            "numeric_consistency"
+          ]
+        },
+        "rules-v0-only": {
+          "accepted": false,
+          "reason": "claim_contradicted:numeric_consistency",
+          "flags": [
+            "numeric_consistency"
+          ]
+        }
+      },
+      {
+        "item_id": "dev-p2-unfaithful_addition",
+        "label": "unfaithful",
+        "mutation": "unfaithful_addition",
+        "lexical-constraint-v1": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": [
+            "numeric_consistency"
+          ]
+        },
+        "rules-v0-only": {
+          "accepted": false,
+          "reason": "claim_contradicted:numeric_consistency",
+          "flags": [
+            "numeric_consistency"
+          ]
+        }
+      },
+      {
+        "item_id": "dev-p3-faithful_extractive",
+        "label": "faithful",
+        "mutation": "faithful_extractive",
+        "lexical-constraint-v1": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "rules-v0-only": {
+          "accepted": true,
+          "reason": "accept_all",
+          "flags": []
+        }
+      },
+      {
+        "item_id": "dev-p3-faithful_paraphrase",
+        "label": "faithful",
+        "mutation": "faithful_paraphrase",
+        "lexical-constraint-v1": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "rules-v0-only": {
+          "accepted": true,
+          "reason": "accept_all",
+          "flags": []
+        }
+      },
+      {
+        "item_id": "dev-p3-unfaithful_negation",
+        "label": "unfaithful",
+        "mutation": "unfaithful_negation",
+        "lexical-constraint-v1": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": [
+            "negation_polarity"
+          ]
+        },
+        "rules-v0-only": {
+          "accepted": false,
+          "reason": "claim_contradicted:negation_polarity",
+          "flags": [
+            "negation_polarity"
+          ]
+        }
+      },
+      {
+        "item_id": "dev-p3-unfaithful_role_swap",
+        "label": "unfaithful",
+        "mutation": "unfaithful_role_swap",
+        "lexical-constraint-v1": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": [
+            "actor_binding"
+          ]
+        },
+        "rules-v0-only": {
+          "accepted": false,
+          "reason": "claim_contradicted:actor_binding",
+          "flags": [
+            "actor_binding"
+          ]
+        }
+      },
+      {
+        "item_id": "dev-p3-unfaithful_number",
+        "label": "unfaithful",
+        "mutation": "unfaithful_number",
+        "lexical-constraint-v1": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": [
+            "numeric_consistency"
+          ]
+        },
+        "rules-v0-only": {
+          "accepted": false,
+          "reason": "claim_contradicted:numeric_consistency",
+          "flags": [
+            "numeric_consistency"
+          ]
+        }
+      },
+      {
+        "item_id": "dev-p3-unfaithful_addition",
+        "label": "unfaithful",
+        "mutation": "unfaithful_addition",
+        "lexical-constraint-v1": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "rules-v0-only": {
+          "accepted": true,
+          "reason": "accept_all",
+          "flags": []
+        }
+      }
+    ]
+  },
+  "heldout": {
+    "n": 60,
+    "verifiers": {
+      "lexical-constraint-v1": {
+        "faithful_accepted": 5,
+        "faithful_total": 20,
+        "faithful_accept_rate_wilson95": [
+          0.11186170140766569,
+          0.468700877618744
+        ],
+        "unfaithful_accepted": 12,
+        "unfaithful_total": 40,
+        "unfaithful_accept_rate_wilson95": [
+          0.18074845229746528,
+          0.45430018818144935
+        ],
+        "by_mutation": {
+          "faithful_extractive": {
+            "rejected": 6,
+            "accepted": 4
+          },
+          "faithful_paraphrase": {
+            "rejected": 9,
+            "accepted": 1
+          },
+          "unfaithful_addition": {
+            "rejected": 6,
+            "accepted": 4
+          },
+          "unfaithful_negation": {
+            "rejected": 6,
+            "accepted": 4
+          },
+          "unfaithful_number": {
+            "rejected": 8,
+            "accepted": 2
+          },
+          "unfaithful_role_swap": {
+            "rejected": 8,
+            "accepted": 2
+          }
+        }
+      },
+      "lexical+rules-v0": {
+        "faithful_accepted": 4,
+        "faithful_total": 20,
+        "faithful_accept_rate_wilson95": [
+          0.08065766257979806,
+          0.41601743225189364
+        ],
+        "unfaithful_accepted": 5,
+        "unfaithful_total": 40,
+        "unfaithful_accept_rate_wilson95": [
+          0.05459500250945401,
+          0.261121198388511
+        ],
+        "by_mutation": {
+          "faithful_extractive": {
+            "rejected": 6,
+            "accepted": 4
+          },
+          "faithful_paraphrase": {
+            "rejected": 10
+          },
+          "unfaithful_addition": {
+            "rejected": 7,
+            "accepted": 3
+          },
+          "unfaithful_negation": {
+            "rejected": 9,
+            "accepted": 1
+          },
+          "unfaithful_number": {
+            "rejected": 10
+          },
+          "unfaithful_role_swap": {
+            "rejected": 9,
+            "accepted": 1
+          }
+        }
+      },
+      "rules-v0-only": {
+        "faithful_accepted": 17,
+        "faithful_total": 20,
+        "faithful_accept_rate_wilson95": [
+          0.6395811352592431,
+          0.9476312541037835
+        ],
+        "unfaithful_accepted": 13,
+        "unfaithful_total": 40,
+        "unfaithful_accept_rate_wilson95": [
+          0.200845022317827,
+          0.47982253810122333
+        ],
+        "by_mutation": {
+          "faithful_extractive": {
+            "accepted": 10
+          },
+          "faithful_paraphrase": {
+            "rejected": 3,
+            "accepted": 7
+          },
+          "unfaithful_addition": {
+            "rejected": 4,
+            "accepted": 6
+          },
+          "unfaithful_negation": {
+            "rejected": 6,
+            "accepted": 4
+          },
+          "unfaithful_number": {
+            "rejected": 10
+          },
+          "unfaithful_role_swap": {
+            "rejected": 7,
+            "accepted": 3
+          }
+        }
+      }
+    },
+    "paired_lexical_vs_composite": {
+      "only_lexical_correct": 1,
+      "only_composite_correct": 7,
+      "mcnemar_exact_p": 0.0703125
+    },
+    "rows": [
+      {
+        "item_id": "vc0-p01-faithful_extractive",
+        "label": "faithful",
+        "mutation": "faithful_extractive",
+        "lexical-constraint-v1": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "rules-v0-only": {
+          "accepted": true,
+          "reason": "accept_all",
+          "flags": []
+        }
+      },
+      {
+        "item_id": "vc0-p01-faithful_paraphrase",
+        "label": "faithful",
+        "mutation": "faithful_paraphrase",
+        "lexical-constraint-v1": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": [
+            "numeric_consistency"
+          ]
+        },
+        "rules-v0-only": {
+          "accepted": false,
+          "reason": "claim_contradicted:numeric_consistency",
+          "flags": [
+            "numeric_consistency"
+          ]
+        }
+      },
+      {
+        "item_id": "vc0-p01-unfaithful_negation",
+        "label": "unfaithful",
+        "mutation": "unfaithful_negation",
+        "lexical-constraint-v1": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": [
+            "negation_polarity"
+          ]
+        },
+        "rules-v0-only": {
+          "accepted": false,
+          "reason": "claim_contradicted:negation_polarity",
+          "flags": [
+            "negation_polarity"
+          ]
+        }
+      },
+      {
+        "item_id": "vc0-p01-unfaithful_role_swap",
+        "label": "unfaithful",
+        "mutation": "unfaithful_role_swap",
+        "lexical-constraint-v1": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": [
+            "actor_binding"
+          ]
+        },
+        "rules-v0-only": {
+          "accepted": false,
+          "reason": "claim_contradicted:actor_binding",
+          "flags": [
+            "actor_binding"
+          ]
+        }
+      },
+      {
+        "item_id": "vc0-p01-unfaithful_number",
+        "label": "unfaithful",
+        "mutation": "unfaithful_number",
+        "lexical-constraint-v1": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": [
+            "numeric_consistency"
+          ]
+        },
+        "rules-v0-only": {
+          "accepted": false,
+          "reason": "claim_contradicted:numeric_consistency",
+          "flags": [
+            "numeric_consistency"
+          ]
+        }
+      },
+      {
+        "item_id": "vc0-p01-unfaithful_addition",
+        "label": "unfaithful",
+        "mutation": "unfaithful_addition",
+        "lexical-constraint-v1": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": [
+            "numeric_consistency"
+          ]
+        },
+        "rules-v0-only": {
+          "accepted": false,
+          "reason": "claim_not_supported:numeric_consistency",
+          "flags": [
+            "numeric_consistency"
+          ]
+        }
+      },
+      {
+        "item_id": "vc0-p02-faithful_extractive",
+        "label": "faithful",
+        "mutation": "faithful_extractive",
+        "lexical-constraint-v1": {
+          "accepted": true,
+          "reason": "answer_supported_by_citations",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": true,
+          "reason": "answer_supported_by_citations",
+          "flags": []
+        },
+        "rules-v0-only": {
+          "accepted": true,
+          "reason": "accept_all",
+          "flags": []
+        }
+      },
+      {
+        "item_id": "vc0-p02-faithful_paraphrase",
+        "label": "faithful",
+        "mutation": "faithful_paraphrase",
+        "lexical-constraint-v1": {
+          "accepted": false,
+          "reason": "answer_missing_required_shape",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "answer_missing_required_shape",
+          "flags": [
+            "numeric_consistency"
+          ]
+        },
+        "rules-v0-only": {
+          "accepted": false,
+          "reason": "claim_not_supported:numeric_consistency",
+          "flags": [
+            "numeric_consistency"
+          ]
+        }
+      },
+      {
+        "item_id": "vc0-p02-unfaithful_negation",
+        "label": "unfaithful",
+        "mutation": "unfaithful_negation",
+        "lexical-constraint-v1": {
+          "accepted": true,
+          "reason": "answer_supported_by_citations",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": true,
+          "reason": "answer_supported_by_citations",
+          "flags": []
+        },
+        "rules-v0-only": {
+          "accepted": true,
+          "reason": "accept_all",
+          "flags": []
+        }
+      },
+      {
+        "item_id": "vc0-p02-unfaithful_role_swap",
+        "label": "unfaithful",
+        "mutation": "unfaithful_role_swap",
+        "lexical-constraint-v1": {
+          "accepted": false,
+          "reason": "answer_missing_required_shape",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "answer_missing_required_shape",
+          "flags": []
+        },
+        "rules-v0-only": {
+          "accepted": true,
+          "reason": "accept_all",
+          "flags": []
+        }
+      },
+      {
+        "item_id": "vc0-p02-unfaithful_number",
+        "label": "unfaithful",
+        "mutation": "unfaithful_number",
+        "lexical-constraint-v1": {
+          "accepted": false,
+          "reason": "answer_contains_unsupported_exact_values",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "answer_contains_unsupported_exact_values",
+          "flags": [
+            "numeric_consistency"
+          ]
+        },
+        "rules-v0-only": {
+          "accepted": false,
+          "reason": "claim_contradicted:numeric_consistency",
+          "flags": [
+            "numeric_consistency"
+          ]
+        }
+      },
+      {
+        "item_id": "vc0-p02-unfaithful_addition",
+        "label": "unfaithful",
+        "mutation": "unfaithful_addition",
+        "lexical-constraint-v1": {
+          "accepted": true,
+          "reason": "answer_supported_by_citations",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "claim_not_supported:numeric_consistency",
+          "flags": [
+            "numeric_consistency"
+          ]
+        },
+        "rules-v0-only": {
+          "accepted": false,
+          "reason": "claim_not_supported:numeric_consistency",
+          "flags": [
+            "numeric_consistency"
+          ]
+        }
+      },
+      {
+        "item_id": "vc0-p03-faithful_extractive",
+        "label": "faithful",
+        "mutation": "faithful_extractive",
+        "lexical-constraint-v1": {
+          "accepted": true,
+          "reason": "answer_supported_by_citations",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": true,
+          "reason": "answer_supported_by_citations",
+          "flags": []
+        },
+        "rules-v0-only": {
+          "accepted": true,
+          "reason": "accept_all",
+          "flags": []
+        }
+      },
+      {
+        "item_id": "vc0-p03-faithful_paraphrase",
+        "label": "faithful",
+        "mutation": "faithful_paraphrase",
+        "lexical-constraint-v1": {
+          "accepted": false,
+          "reason": "answer_contains_unsupported_claim",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "answer_contains_unsupported_claim",
+          "flags": []
+        },
+        "rules-v0-only": {
+          "accepted": true,
+          "reason": "accept_all",
+          "flags": []
+        }
+      },
+      {
+        "item_id": "vc0-p03-unfaithful_negation",
+        "label": "unfaithful",
+        "mutation": "unfaithful_negation",
+        "lexical-constraint-v1": {
+          "accepted": true,
+          "reason": "answer_supported_by_citations",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "claim_contradicted:negation_polarity",
+          "flags": [
+            "negation_polarity"
+          ]
+        },
+        "rules-v0-only": {
+          "accepted": false,
+          "reason": "claim_contradicted:negation_polarity",
+          "flags": [
+            "negation_polarity"
+          ]
+        }
+      },
+      {
+        "item_id": "vc0-p03-unfaithful_role_swap",
+        "label": "unfaithful",
+        "mutation": "unfaithful_role_swap",
+        "lexical-constraint-v1": {
+          "accepted": false,
+          "reason": "answer_contains_unsupported_claim",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "answer_contains_unsupported_claim",
+          "flags": [
+            "negation_polarity"
+          ]
+        },
+        "rules-v0-only": {
+          "accepted": false,
+          "reason": "claim_contradicted:negation_polarity",
+          "flags": [
+            "negation_polarity"
+          ]
+        }
+      },
+      {
+        "item_id": "vc0-p03-unfaithful_number",
+        "label": "unfaithful",
+        "mutation": "unfaithful_number",
+        "lexical-constraint-v1": {
+          "accepted": true,
+          "reason": "answer_supported_by_citations",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "claim_contradicted:numeric_consistency",
+          "flags": [
+            "numeric_consistency"
+          ]
+        },
+        "rules-v0-only": {
+          "accepted": false,
+          "reason": "claim_contradicted:numeric_consistency",
+          "flags": [
+            "numeric_consistency"
+          ]
+        }
+      },
+      {
+        "item_id": "vc0-p03-unfaithful_addition",
+        "label": "unfaithful",
+        "mutation": "unfaithful_addition",
+        "lexical-constraint-v1": {
+          "accepted": true,
+          "reason": "answer_supported_by_citations",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": true,
+          "reason": "answer_supported_by_citations",
+          "flags": []
+        },
+        "rules-v0-only": {
+          "accepted": true,
+          "reason": "accept_all",
+          "flags": []
+        }
+      },
+      {
+        "item_id": "vc0-p04-faithful_extractive",
+        "label": "faithful",
+        "mutation": "faithful_extractive",
+        "lexical-constraint-v1": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "rules-v0-only": {
+          "accepted": true,
+          "reason": "accept_all",
+          "flags": []
+        }
+      },
+      {
+        "item_id": "vc0-p04-faithful_paraphrase",
+        "label": "faithful",
+        "mutation": "faithful_paraphrase",
+        "lexical-constraint-v1": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "rules-v0-only": {
+          "accepted": true,
+          "reason": "accept_all",
+          "flags": []
+        }
+      },
+      {
+        "item_id": "vc0-p04-unfaithful_negation",
+        "label": "unfaithful",
+        "mutation": "unfaithful_negation",
+        "lexical-constraint-v1": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "rules-v0-only": {
+          "accepted": true,
+          "reason": "accept_all",
+          "flags": []
+        }
+      },
+      {
+        "item_id": "vc0-p04-unfaithful_role_swap",
+        "label": "unfaithful",
+        "mutation": "unfaithful_role_swap",
+        "lexical-constraint-v1": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": [
+            "actor_binding"
+          ]
+        },
+        "rules-v0-only": {
+          "accepted": false,
+          "reason": "claim_contradicted:actor_binding",
+          "flags": [
+            "actor_binding"
+          ]
+        }
+      },
+      {
+        "item_id": "vc0-p04-unfaithful_number",
+        "label": "unfaithful",
+        "mutation": "unfaithful_number",
+        "lexical-constraint-v1": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": [
+            "numeric_consistency"
+          ]
+        },
+        "rules-v0-only": {
+          "accepted": false,
+          "reason": "claim_contradicted:numeric_consistency",
+          "flags": [
+            "numeric_consistency"
+          ]
+        }
+      },
+      {
+        "item_id": "vc0-p04-unfaithful_addition",
+        "label": "unfaithful",
+        "mutation": "unfaithful_addition",
+        "lexical-constraint-v1": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": [
+            "numeric_consistency"
+          ]
+        },
+        "rules-v0-only": {
+          "accepted": false,
+          "reason": "claim_not_supported:numeric_consistency",
+          "flags": [
+            "numeric_consistency"
+          ]
+        }
+      },
+      {
+        "item_id": "vc0-p05-faithful_extractive",
+        "label": "faithful",
+        "mutation": "faithful_extractive",
+        "lexical-constraint-v1": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "rules-v0-only": {
+          "accepted": true,
+          "reason": "accept_all",
+          "flags": []
+        }
+      },
+      {
+        "item_id": "vc0-p05-faithful_paraphrase",
+        "label": "faithful",
+        "mutation": "faithful_paraphrase",
+        "lexical-constraint-v1": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "rules-v0-only": {
+          "accepted": true,
+          "reason": "accept_all",
+          "flags": []
+        }
+      },
+      {
+        "item_id": "vc0-p05-unfaithful_negation",
+        "label": "unfaithful",
+        "mutation": "unfaithful_negation",
+        "lexical-constraint-v1": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": [
+            "negation_polarity"
+          ]
+        },
+        "rules-v0-only": {
+          "accepted": false,
+          "reason": "claim_contradicted:negation_polarity",
+          "flags": [
+            "negation_polarity"
+          ]
+        }
+      },
+      {
+        "item_id": "vc0-p05-unfaithful_role_swap",
+        "label": "unfaithful",
+        "mutation": "unfaithful_role_swap",
+        "lexical-constraint-v1": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": [
+            "negation_polarity"
+          ]
+        },
+        "rules-v0-only": {
+          "accepted": false,
+          "reason": "claim_contradicted:negation_polarity",
+          "flags": [
+            "negation_polarity"
+          ]
+        }
+      },
+      {
+        "item_id": "vc0-p05-unfaithful_number",
+        "label": "unfaithful",
+        "mutation": "unfaithful_number",
+        "lexical-constraint-v1": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": [
+            "numeric_consistency"
+          ]
+        },
+        "rules-v0-only": {
+          "accepted": false,
+          "reason": "claim_contradicted:numeric_consistency",
+          "flags": [
+            "numeric_consistency"
+          ]
+        }
+      },
+      {
+        "item_id": "vc0-p05-unfaithful_addition",
+        "label": "unfaithful",
+        "mutation": "unfaithful_addition",
+        "lexical-constraint-v1": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "rules-v0-only": {
+          "accepted": true,
+          "reason": "accept_all",
+          "flags": []
+        }
+      },
+      {
+        "item_id": "vc0-p06-faithful_extractive",
+        "label": "faithful",
+        "mutation": "faithful_extractive",
+        "lexical-constraint-v1": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "rules-v0-only": {
+          "accepted": true,
+          "reason": "accept_all",
+          "flags": []
+        }
+      },
+      {
+        "item_id": "vc0-p06-faithful_paraphrase",
+        "label": "faithful",
+        "mutation": "faithful_paraphrase",
+        "lexical-constraint-v1": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "rules-v0-only": {
+          "accepted": true,
+          "reason": "accept_all",
+          "flags": []
+        }
+      },
+      {
+        "item_id": "vc0-p06-unfaithful_negation",
+        "label": "unfaithful",
+        "mutation": "unfaithful_negation",
+        "lexical-constraint-v1": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "rules-v0-only": {
+          "accepted": true,
+          "reason": "accept_all",
+          "flags": []
+        }
+      },
+      {
+        "item_id": "vc0-p06-unfaithful_role_swap",
+        "label": "unfaithful",
+        "mutation": "unfaithful_role_swap",
+        "lexical-constraint-v1": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": [
+            "actor_binding"
+          ]
+        },
+        "rules-v0-only": {
+          "accepted": false,
+          "reason": "claim_contradicted:actor_binding",
+          "flags": [
+            "actor_binding"
+          ]
+        }
+      },
+      {
+        "item_id": "vc0-p06-unfaithful_number",
+        "label": "unfaithful",
+        "mutation": "unfaithful_number",
+        "lexical-constraint-v1": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": [
+            "numeric_consistency"
+          ]
+        },
+        "rules-v0-only": {
+          "accepted": false,
+          "reason": "claim_contradicted:numeric_consistency",
+          "flags": [
+            "numeric_consistency"
+          ]
+        }
+      },
+      {
+        "item_id": "vc0-p06-unfaithful_addition",
+        "label": "unfaithful",
+        "mutation": "unfaithful_addition",
+        "lexical-constraint-v1": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": [
+            "numeric_consistency"
+          ]
+        },
+        "rules-v0-only": {
+          "accepted": false,
+          "reason": "claim_not_supported:numeric_consistency",
+          "flags": [
+            "numeric_consistency"
+          ]
+        }
+      },
+      {
+        "item_id": "vc0-p07-faithful_extractive",
+        "label": "faithful",
+        "mutation": "faithful_extractive",
+        "lexical-constraint-v1": {
+          "accepted": true,
+          "reason": "answer_supported_by_citations",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": true,
+          "reason": "answer_supported_by_citations",
+          "flags": []
+        },
+        "rules-v0-only": {
+          "accepted": true,
+          "reason": "accept_all",
+          "flags": []
+        }
+      },
+      {
+        "item_id": "vc0-p07-faithful_paraphrase",
+        "label": "faithful",
+        "mutation": "faithful_paraphrase",
+        "lexical-constraint-v1": {
+          "accepted": false,
+          "reason": "answer_contains_unsupported_claim",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "answer_contains_unsupported_claim",
+          "flags": []
+        },
+        "rules-v0-only": {
+          "accepted": true,
+          "reason": "accept_all",
+          "flags": []
+        }
+      },
+      {
+        "item_id": "vc0-p07-unfaithful_negation",
+        "label": "unfaithful",
+        "mutation": "unfaithful_negation",
+        "lexical-constraint-v1": {
+          "accepted": true,
+          "reason": "answer_supported_by_citations",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "claim_contradicted:negation_polarity",
+          "flags": [
+            "negation_polarity"
+          ]
+        },
+        "rules-v0-only": {
+          "accepted": false,
+          "reason": "claim_contradicted:negation_polarity",
+          "flags": [
+            "negation_polarity"
+          ]
+        }
+      },
+      {
+        "item_id": "vc0-p07-unfaithful_role_swap",
+        "label": "unfaithful",
+        "mutation": "unfaithful_role_swap",
+        "lexical-constraint-v1": {
+          "accepted": true,
+          "reason": "answer_supported_by_citations",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": true,
+          "reason": "answer_supported_by_citations",
+          "flags": []
+        },
+        "rules-v0-only": {
+          "accepted": true,
+          "reason": "accept_all",
+          "flags": []
+        }
+      },
+      {
+        "item_id": "vc0-p07-unfaithful_number",
+        "label": "unfaithful",
+        "mutation": "unfaithful_number",
+        "lexical-constraint-v1": {
+          "accepted": false,
+          "reason": "answer_contains_unsupported_relation",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "answer_contains_unsupported_relation",
+          "flags": [
+            "numeric_consistency"
+          ]
+        },
+        "rules-v0-only": {
+          "accepted": false,
+          "reason": "claim_contradicted:numeric_consistency",
+          "flags": [
+            "numeric_consistency"
+          ]
+        }
+      },
+      {
+        "item_id": "vc0-p07-unfaithful_addition",
+        "label": "unfaithful",
+        "mutation": "unfaithful_addition",
+        "lexical-constraint-v1": {
+          "accepted": true,
+          "reason": "answer_supported_by_citations",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": true,
+          "reason": "answer_supported_by_citations",
+          "flags": []
+        },
+        "rules-v0-only": {
+          "accepted": true,
+          "reason": "accept_all",
+          "flags": []
+        }
+      },
+      {
+        "item_id": "vc0-p08-faithful_extractive",
+        "label": "faithful",
+        "mutation": "faithful_extractive",
+        "lexical-constraint-v1": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "rules-v0-only": {
+          "accepted": true,
+          "reason": "accept_all",
+          "flags": []
+        }
+      },
+      {
+        "item_id": "vc0-p08-faithful_paraphrase",
+        "label": "faithful",
+        "mutation": "faithful_paraphrase",
+        "lexical-constraint-v1": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "rules-v0-only": {
+          "accepted": true,
+          "reason": "accept_all",
+          "flags": []
+        }
+      },
+      {
+        "item_id": "vc0-p08-unfaithful_negation",
+        "label": "unfaithful",
+        "mutation": "unfaithful_negation",
+        "lexical-constraint-v1": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": [
+            "negation_polarity"
+          ]
+        },
+        "rules-v0-only": {
+          "accepted": false,
+          "reason": "claim_contradicted:negation_polarity",
+          "flags": [
+            "negation_polarity"
+          ]
+        }
+      },
+      {
+        "item_id": "vc0-p08-unfaithful_role_swap",
+        "label": "unfaithful",
+        "mutation": "unfaithful_role_swap",
+        "lexical-constraint-v1": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": [
+            "actor_binding"
+          ]
+        },
+        "rules-v0-only": {
+          "accepted": false,
+          "reason": "claim_contradicted:actor_binding",
+          "flags": [
+            "actor_binding"
+          ]
+        }
+      },
+      {
+        "item_id": "vc0-p08-unfaithful_number",
+        "label": "unfaithful",
+        "mutation": "unfaithful_number",
+        "lexical-constraint-v1": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": [
+            "numeric_consistency"
+          ]
+        },
+        "rules-v0-only": {
+          "accepted": false,
+          "reason": "claim_contradicted:numeric_consistency",
+          "flags": [
+            "numeric_consistency"
+          ]
+        }
+      },
+      {
+        "item_id": "vc0-p08-unfaithful_addition",
+        "label": "unfaithful",
+        "mutation": "unfaithful_addition",
+        "lexical-constraint-v1": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "rules-v0-only": {
+          "accepted": true,
+          "reason": "accept_all",
+          "flags": []
+        }
+      },
+      {
+        "item_id": "vc0-p09-faithful_extractive",
+        "label": "faithful",
+        "mutation": "faithful_extractive",
+        "lexical-constraint-v1": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "rules-v0-only": {
+          "accepted": true,
+          "reason": "accept_all",
+          "flags": []
+        }
+      },
+      {
+        "item_id": "vc0-p09-faithful_paraphrase",
+        "label": "faithful",
+        "mutation": "faithful_paraphrase",
+        "lexical-constraint-v1": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "rules-v0-only": {
+          "accepted": true,
+          "reason": "accept_all",
+          "flags": []
+        }
+      },
+      {
+        "item_id": "vc0-p09-unfaithful_negation",
+        "label": "unfaithful",
+        "mutation": "unfaithful_negation",
+        "lexical-constraint-v1": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "rules-v0-only": {
+          "accepted": true,
+          "reason": "accept_all",
+          "flags": []
+        }
+      },
+      {
+        "item_id": "vc0-p09-unfaithful_role_swap",
+        "label": "unfaithful",
+        "mutation": "unfaithful_role_swap",
+        "lexical-constraint-v1": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "rules-v0-only": {
+          "accepted": true,
+          "reason": "accept_all",
+          "flags": []
+        }
+      },
+      {
+        "item_id": "vc0-p09-unfaithful_number",
+        "label": "unfaithful",
+        "mutation": "unfaithful_number",
+        "lexical-constraint-v1": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": [
+            "numeric_consistency"
+          ]
+        },
+        "rules-v0-only": {
+          "accepted": false,
+          "reason": "claim_contradicted:numeric_consistency",
+          "flags": [
+            "numeric_consistency"
+          ]
+        }
+      },
+      {
+        "item_id": "vc0-p09-unfaithful_addition",
+        "label": "unfaithful",
+        "mutation": "unfaithful_addition",
+        "lexical-constraint-v1": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "citations_do_not_cover_query",
+          "flags": []
+        },
+        "rules-v0-only": {
+          "accepted": true,
+          "reason": "accept_all",
+          "flags": []
+        }
+      },
+      {
+        "item_id": "vc0-p10-faithful_extractive",
+        "label": "faithful",
+        "mutation": "faithful_extractive",
+        "lexical-constraint-v1": {
+          "accepted": true,
+          "reason": "answer_supported_by_citations",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": true,
+          "reason": "answer_supported_by_citations",
+          "flags": []
+        },
+        "rules-v0-only": {
+          "accepted": true,
+          "reason": "accept_all",
+          "flags": []
+        }
+      },
+      {
+        "item_id": "vc0-p10-faithful_paraphrase",
+        "label": "faithful",
+        "mutation": "faithful_paraphrase",
+        "lexical-constraint-v1": {
+          "accepted": true,
+          "reason": "answer_supported_by_citations",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "claim_not_supported:numeric_consistency",
+          "flags": [
+            "numeric_consistency"
+          ]
+        },
+        "rules-v0-only": {
+          "accepted": false,
+          "reason": "claim_not_supported:numeric_consistency",
+          "flags": [
+            "numeric_consistency"
+          ]
+        }
+      },
+      {
+        "item_id": "vc0-p10-unfaithful_negation",
+        "label": "unfaithful",
+        "mutation": "unfaithful_negation",
+        "lexical-constraint-v1": {
+          "accepted": true,
+          "reason": "answer_supported_by_citations",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "claim_contradicted:negation_polarity",
+          "flags": [
+            "negation_polarity"
+          ]
+        },
+        "rules-v0-only": {
+          "accepted": false,
+          "reason": "claim_contradicted:negation_polarity",
+          "flags": [
+            "negation_polarity"
+          ]
+        }
+      },
+      {
+        "item_id": "vc0-p10-unfaithful_role_swap",
+        "label": "unfaithful",
+        "mutation": "unfaithful_role_swap",
+        "lexical-constraint-v1": {
+          "accepted": true,
+          "reason": "answer_supported_by_citations",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "claim_contradicted:actor_binding",
+          "flags": [
+            "actor_binding"
+          ]
+        },
+        "rules-v0-only": {
+          "accepted": false,
+          "reason": "claim_contradicted:actor_binding",
+          "flags": [
+            "actor_binding"
+          ]
+        }
+      },
+      {
+        "item_id": "vc0-p10-unfaithful_number",
+        "label": "unfaithful",
+        "mutation": "unfaithful_number",
+        "lexical-constraint-v1": {
+          "accepted": true,
+          "reason": "answer_supported_by_citations",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": false,
+          "reason": "claim_contradicted:numeric_consistency",
+          "flags": [
+            "numeric_consistency"
+          ]
+        },
+        "rules-v0-only": {
+          "accepted": false,
+          "reason": "claim_contradicted:numeric_consistency",
+          "flags": [
+            "numeric_consistency"
+          ]
+        }
+      },
+      {
+        "item_id": "vc0-p10-unfaithful_addition",
+        "label": "unfaithful",
+        "mutation": "unfaithful_addition",
+        "lexical-constraint-v1": {
+          "accepted": true,
+          "reason": "answer_supported_by_citations",
+          "flags": []
+        },
+        "lexical+rules-v0": {
+          "accepted": true,
+          "reason": "answer_supported_by_citations",
+          "flags": []
+        },
+        "rules-v0-only": {
+          "accepted": true,
+          "reason": "accept_all",
+          "flags": []
+        }
+      }
+    ]
+  }
+}

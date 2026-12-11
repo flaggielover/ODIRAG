@@ -3,7 +3,7 @@
 ``production`` evaluates exactly what users get: the question text only, the
 deployment's retrieval depth, no Gold-derived filters. ``legacy_oracle_filters``
 reproduces the historical runs, which passed each question's Gold
-``expected_filters`` into retrieval (audit D-01); it is kept only so old
+``expected_filters`` into retrieval (audit D-02); it is kept only so old
 numbers can be reproduced and is always labelled as an oracle protocol.
 """
 

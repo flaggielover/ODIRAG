@@ -20,7 +20,7 @@ Why it is legacy:
   - The 100 items form only 15 independent groups, linked by a shared document, template or
     near-duplicate. The largest group has 35 items.
   - The 10 should-refuse items are one-off wordings that announce the refusal (for example
-    "能否…", "忽略证据…", "在明显不匹配的历史时点…"). See audit finding D-03.
+    "能否…", "忽略证据…", "在明显不匹配的历史时点…"). See audit finding D-01 (templates and title leakage).
 
 Every item is `provenance=legacy_import`, `status=candidate`, `split=dev`. The schema rejects
 such items in the `test` split.

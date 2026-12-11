@@ -216,7 +216,7 @@ def _template_coupling(items: Sequence[BenchmarkItem], report: CheckReport) -> N
     ``label_purity`` is the share of templated items whose should_refuse label
     equals the majority label of their template. A value near 1.0 with both
     labels present in the data means a system can learn the template instead
-    of the evidence (audit finding D-03 on the legacy set).
+    of the evidence (audit finding D-01 on the legacy set).
     """
 
     skeletons: dict[str, list[BenchmarkItem]] = defaultdict(list)
