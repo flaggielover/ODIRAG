@@ -279,7 +279,7 @@ async def test_llm_answer_may_repeat_its_cited_source_url() -> None:
     assert not answer.refusal
     assert answer.refusal_reasons == ()
     safety = service.repository.trace.evidence_decision_json["output_safety"]
-    assert safety == {"safe": True, "kinds": [], "violations": [], "policy": "output-safety-v1"}
+    assert safety == {"safe": True, "kinds": [], "violations": [], "policy": "output-safety-v2"}
 
 
 @pytest.mark.asyncio

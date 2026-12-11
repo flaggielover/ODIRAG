@@ -18,6 +18,8 @@ from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from app.rag.output_safety import POLICY_VERSION as OUTPUT_SAFETY_POLICY_VERSION
+
 if TYPE_CHECKING:
     from app.models import EvaluationQuestion
     from app.services.chat import ChatService
@@ -38,6 +40,11 @@ PROTOCOL_DESCRIPTIONS: dict[EvaluationProtocol, str] = {
         "production quality and must not be reported as production metrics."
     ),
 }
+# Version of the pipeline snapshot layout. 2: adds generation.provider and this
+# field; output_safety.policy is read from the policy module instead of a
+# literal. Runs started under schema 1 cannot be resumed under schema 2 (the
+# fingerprint differs), which is the intended fail-safe.
+PIPELINE_FINGERPRINT_SCHEMA = 2
 # Depth used by historical runs when the request did not specify one.
 LEGACY_DEFAULT_TOP_K = 10
 
@@ -60,7 +67,20 @@ def request_filters(
 
 
 def canonical_fingerprint(payload: Any) -> str:
-    encoded = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    """SHA-256 of canonical JSON: key order, whitespace and Unicode form do not matter.
+
+    Only JSON-native values are accepted (``TypeError`` otherwise): silently
+    stringifying, e.g., a set would make the hash depend on iteration order.
+    NaN/Infinity are rejected for the same reason (no canonical JSON form).
+    """
+
+    encoded = json.dumps(
+        payload,
+        sort_keys=True,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        allow_nan=False,
+    )
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
@@ -77,6 +97,9 @@ def pipeline_config(chat_service: ChatService) -> dict[str, Any]:
     grounding = chat_service.grounding
     orchestrator = chat_service.orchestrator
     return {
+        # Bumped whenever fields are added, so fingerprints of different
+        # snapshot shapes can never collide.
+        "fingerprint_schema": PIPELINE_FINGERPRINT_SCHEMA,
         "retrieval": {
             "bm25_top_k": config.bm25_top_k,
             "vector_top_k": config.vector_top_k,
@@ -104,6 +127,11 @@ def pipeline_config(chat_service: ChatService) -> dict[str, Any]:
         },
         "generation": {
             "mode": "llm" if orchestrator is not None else "extractive",
+            "provider": (
+                str(getattr(orchestrator, "provider_name", "unknown"))
+                if orchestrator is not None
+                else None
+            ),
             "model": orchestrator.model_name if orchestrator is not None else None,
             "prompt_version": chat_service.prompt_version,
             "prompt_sha256": hashlib.sha256(chat_service.prompt.encode("utf-8")).hexdigest(),
@@ -115,7 +143,7 @@ def pipeline_config(chat_service: ChatService) -> dict[str, Any]:
                 for verifier in chat_service.shadow_verifiers
             ),
         },
-        "output_safety": {"policy": "output-safety-v1"},
+        "output_safety": {"policy": OUTPUT_SAFETY_POLICY_VERSION},
     }
 
 

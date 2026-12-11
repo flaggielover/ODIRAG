@@ -209,7 +209,7 @@ async def test_production_protocol_never_passes_gold_filters_into_retrieval(
     deployment = await client.get("/api/evaluations/deployment-config", headers=auth_headers)
     assert deployment.status_code == 200
     deployment_body = deployment.json()
-    assert deployment_body["pipeline"]["output_safety"]["policy"] == "output-safety-v1"
+    assert deployment_body["pipeline"]["output_safety"]["policy"] == "output-safety-v2"
     serialized = str(deployment_body).lower()
     for secret_marker in ("api_key", "password", "secret", "authorization"):
         assert secret_marker not in serialized

@@ -73,3 +73,19 @@ def test_code_version_prefers_build_revision(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setenv("ODIRAG_SOURCE_REVISION", "unknown")
     monkeypatch.setenv("ODIRAG_SOURCE_COMMIT", "def456")
     assert code_version() == "def456"
+
+
+def test_canonical_fingerprint_is_order_independent_and_strict() -> None:
+    import math
+
+    from app.evaluation.protocol import canonical_fingerprint
+
+    left = {"b": [1, 2], "a": {"y": "值", "x": 0.5}}
+    right = {"a": {"x": 0.5, "y": "值"}, "b": [1, 2]}
+    assert canonical_fingerprint(left) == canonical_fingerprint(right)
+    # List order is meaningful (question order, ranked results).
+    assert canonical_fingerprint({"b": [2, 1]}) != canonical_fingerprint({"b": [1, 2]})
+    with pytest.raises(TypeError):
+        canonical_fingerprint({"ids": {"a", "b"}})
+    with pytest.raises(ValueError):
+        canonical_fingerprint({"threshold": math.nan})

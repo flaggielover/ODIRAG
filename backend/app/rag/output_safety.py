@@ -75,7 +75,9 @@ class OutputSafetyReport:
         }
 
 
-POLICY_VERSION = "output-safety-v1"
+# v2: image and raw-HTML detection follow marked's grammar (fewer false refusals,
+# same rejections of renderable images, HTML and links); see DECISION_LOG.
+POLICY_VERSION = "output-safety-v2"
 _EXCERPT_CHARS = 80
 _SAFE_SCHEMES = frozenset({"http", "https"})
 _DANGEROUS_SCHEMES = (
@@ -92,11 +94,40 @@ _DANGEROUS_SCHEMES = (
 # Chinese full stop directly after a URL) terminates a candidate.
 _URL_CHARS = r"A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%"
 _TRAILING_PUNCTUATION = ".,;:!?*_~'\")]}>"
-_MARKDOWN_IMAGE = re.compile(r"!\s*\[")
-# Raw HTML a Markdown renderer would pass through: complete tags, comments,
-# processing instructions/declarations, and the opening of known resource-
-# loading tags even when the closing ``>`` is missing or far away.
-_HTML_TAG = re.compile(r"</?[A-Za-z][A-Za-z0-9:-]*(?:\s[^<>]*)?/?>")
+# Start of an inline image. Only ``![label](`` renders an image: reference-
+# style images need a link reference definition, which is reported on its own
+# (REFERENCE_DEFINITION), and ``![1]`` or ``! [1]`` render as plain text
+# (checked against marked 15 by scripts/audit/output_safety_differential.py).
+_IMAGE_OPEN = re.compile(r"!\[")
+_IMAGE_LABEL_SCAN_LIMIT = 2000
+# Raw HTML that marked passes through, following its grammar (ASCII only; a
+# Python ``\w`` would also match CJK, which marked does not):
+# inline tags with CommonMark attributes, closing tags, and the start of
+# block-level HTML (type 1 and type 6 starts, whose attributes are not
+# validated). Comments, processing instructions and declarations are in
+# ``_HTML_SPECIAL``; ``_RESOURCE_TAG`` adds a deliberately looser net for
+# tags that can load resources.
+_ASCII_WORD = "A-Za-z0-9_"
+_HTML_ATTRIBUTE = (
+    rf"\s+[A-Za-z:_][{_ASCII_WORD}.:-]*"
+    rf"(?:\s*=\s*\"[^\"]*\"|\s*=\s*'[^']*'|\s*=\s*[^\s\"'=<>`]+)?"
+)
+_BLOCK_HTML_TAGS = (
+    "address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|"
+    "details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|"
+    "h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|meta|nav|noframes|"
+    "ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|"
+    "tr|track|ul"
+)
+_HTML_TAG = re.compile(
+    rf"</[A-Za-z][{_ASCII_WORD}:-]*\s*>"
+    rf"|<[A-Za-z][{_ASCII_WORD}-]*(?:{_HTML_ATTRIBUTE})*?\s*/?>"
+)
+_HTML_BLOCK_START = re.compile(
+    rf"^ {{0,3}}(?:<(?:script|pre|style|textarea)(?:[\s>]|$)"
+    rf"|</?(?:{_BLOCK_HTML_TAGS})(?: +|/?>|$))",
+    re.IGNORECASE | re.MULTILINE,
+)
 _HTML_SPECIAL = re.compile(r"<(?:!--|!\[CDATA\[|![A-Za-z]|\?)")
 _RESOURCE_TAG = re.compile(
     r"<\s*/?\s*(?:img|image|svg|math|iframe|frame|frameset|object|embed|video|audio|"
@@ -160,9 +191,9 @@ def inspect_model_output(text: str, allowed_urls: Iterable[str]) -> OutputSafety
     def add(kind: ViolationKind, excerpt: str) -> None:
         violations.append(OutputViolation(kind, excerpt[:_EXCERPT_CHARS]))
 
-    for match in _MARKDOWN_IMAGE.finditer(normalized):
-        add(ViolationKind.MARKDOWN_IMAGE, normalized[match.start() : match.start() + 60])
-    for pattern in (_RESOURCE_TAG, _HTML_TAG, _HTML_SPECIAL):
+    for start in _inline_image_starts(normalized):
+        add(ViolationKind.MARKDOWN_IMAGE, normalized[start : start + 60])
+    for pattern in (_RESOURCE_TAG, _HTML_TAG, _HTML_SPECIAL, _HTML_BLOCK_START):
         for match in pattern.finditer(normalized):
             add(ViolationKind.HTML_MARKUP, match.group(0))
     for match in _REFERENCE_DEFINITION.finditer(normalized):
@@ -195,6 +226,37 @@ def inspect_model_output(text: str, allowed_urls: Iterable[str]) -> OutputSafety
     for match in _PROTOCOL_RELATIVE.finditer(masked):
         add(ViolationKind.PROTOCOL_RELATIVE_URL, match.group(0))
     return OutputSafetyReport(tuple(_dedupe(violations)))
+
+
+def _inline_image_starts(text: str) -> list[int]:
+    """Positions of ``![`` whose (bracket-balanced) label is followed by ``(``."""
+
+    starts: list[int] = []
+    for match in _IMAGE_OPEN.finditer(text):
+        depth = 1
+        index = match.end()
+        limit = min(len(text), index + _IMAGE_LABEL_SCAN_LIMIT)
+        while index < limit:
+            char = text[index]
+            if char == "\\":
+                index += 2
+                continue
+            if char == "\n" and text[index + 1 : index + 2] == "\n":
+                break  # a blank line ends the paragraph, and the label
+            if char == "[":
+                depth += 1
+            elif char == "]":
+                depth -= 1
+                if depth == 0:
+                    if text[index + 1 : index + 2] == "(":
+                        starts.append(match.start())
+                    break
+            index += 1
+        else:
+            # Label not closed within the scan limit: report conservatively.
+            if index >= _IMAGE_LABEL_SCAN_LIMIT + match.end():
+                starts.append(match.start())
+    return starts
 
 
 def _check_link_target(target: str, allowed: frozenset[str], add: _AddViolation) -> None:
