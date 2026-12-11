@@ -3,6 +3,14 @@
 All rewrites are deterministic and conservative. Every sub-query keeps words
 of the original query only (no invented entities), so a rewrite can narrow or
 split the question but cannot change what is asked.
+
+Topic inheritance (R8-02). A follow-up question is completed with the first
+question's topic only when it is a clear ellipsis: it opens with a predicate or
+interrogative (no subject of its own) and carries none of its own region, time,
+negation, comparison, identifier or subject constraints. ``X呢`` follow-ups
+whose ``X`` is a region or a time replace that slot of the first question. In
+every other case the follow-up is kept as written (or dropped when it has no
+content of its own), because the original query is always sub-query zero.
 """
 
 from __future__ import annotations
@@ -34,6 +42,92 @@ _INTERROGATIVE = re.compile(
     r"请问|是什么|是多少|有哪些|有什么|分别是|分别|什么时候|什么|多少|怎么样|怎么|如何|"
     r"哪些|哪个|哪天|哪一天|哪年|是否|能否|可不可以|吗|呢|[？?。，,！!]"
 )
+# Constraints a follow-up can carry on its own; any of them blocks inheritance.
+_PROVINCES = (
+    "北京|天津|上海|重庆|河北|山西|辽宁|吉林|黑龙江|江苏|浙江|安徽|福建|江西|山东|河南|"
+    "湖北|湖南|广东|海南|四川|贵州|云南|陕西|甘肃|青海|台湾|内蒙古|广西|西藏|宁夏|新疆|"
+    "香港|澳门"
+)
+_REGION = re.compile(
+    rf"(?:{_PROVINCES})(?:省|市|自治区)?|[一-鿿]{{2,4}}?(?:省|市|自治州|州|区|县)(?![场级民])"
+)
+_TIME = re.compile(
+    r"\d{4}\s*年(?:度)?|\d{1,2}\s*月|(?:今|去|明|前|后)年|(?:本|上|下)(?:年度|季度|月)"
+)
+_NEGATION = re.compile(r"不|非|未|无|没有|除外|除了|例外")
+_COMPARE = re.compile(r"相比|比较|对比|区别|不同|差异|异同|和|与|跟|同|还是|或者")
+_IDENTIFIER = re.compile(r"〔\d{4}〕|\d+\s*号|第[一二三四五六七八九十百\d]+条")
+_SUBJECT = re.compile(
+    r"^[一-鿿]{0,8}?(?:企业|单位|个人|人员|人才|机构|学校|医院|公司|项目|产品|办法|"
+    r"通知|规定|意见|细则|政策|补贴|补助|资金)"
+)
+# Openings of a subject-less follow-up: it continues the previous question.
+_ELLIPSIS_OPENING = re.compile(
+    r"^(?:能|可|可以|是否|有效期|期限|多久|多长|什么时候|何时|从|自|哪|几|需要|需|要|"
+    r"怎么|如何|怎样|有没有|有哪些|有什么|多少|是|申请|申报|办理|适用|还|标准|条件|"
+    r"材料|流程|截止|到期|最高|最多|最低)"
+)
+_SLOT_FOLLOW_UP = re.compile(r"^(?P<slot>[^，,]{1,12}?)(?:的情况|的话|又)?呢$")
+
+
+def constraints(text: str) -> frozenset[str]:
+    """Kinds of constraint ``text`` states on its own (region, time, negation, ...)."""
+
+    kinds = {
+        name
+        for name, pattern in (
+            ("region", _REGION),
+            ("time", _TIME),
+            ("negation", _NEGATION),
+            ("comparison", _COMPARE),
+            ("identifier", _IDENTIFIER),
+        )
+        if pattern.search(text)
+    }
+    if _SUBJECT.search(text) and not _ELLIPSIS_OPENING.match(text):
+        kinds.add("subject")
+    return frozenset(kinds)
+
+
+def _slot_kind(text: str) -> tuple[str, re.Pattern[str]] | None:
+    for name, pattern in (("time", _TIME), ("region", _REGION)):
+        if pattern.fullmatch(text):
+            return name, pattern
+    return None
+
+
+def complete_follow_up(first: str, follow_up: str) -> tuple[str | None, str]:
+    """The follow-up as a stand-alone sub-query, and how it was obtained.
+
+    Returns ``(sub_query, mode)`` where mode is ``inherited`` (topic of
+    ``first`` prepended), ``slot_substituted`` (``X呢`` with X replacing the
+    same kind of slot in ``first``), ``kept`` (follow-up as written) or
+    ``dropped`` (no content of its own; the original query covers it).
+    """
+
+    slot_match = _SLOT_FOLLOW_UP.match(follow_up)
+    if slot_match:
+        slot = slot_match.group("slot")
+        kind = _slot_kind(slot)
+        if kind is not None:
+            found = kind[1].findall(first)
+            if len(found) == 1:
+                return first.replace(found[0], slot, 1), "slot_substituted"
+        return None, "dropped"
+    if not _bigrams(keyword_form(follow_up)) - {" "}:
+        return None, "dropped"
+    topic_match = _TOPIC.search(first)
+    topic = topic_match.group("topic").rstrip("是的为在") if topic_match else ""
+    if (
+        topic
+        and not _bigrams(follow_up) & _bigrams(topic)
+        and not constraints(follow_up)
+        and _ELLIPSIS_OPENING.match(follow_up)
+    ):
+        return f"{topic}{follow_up}", "inherited"
+    return follow_up, "kept"
+
+
 SYNONYMS: tuple[tuple[str, str], ...] = (
     ("补贴", "补助"),
     ("补助", "补贴"),
@@ -58,15 +152,16 @@ def decompose(query: str, profile: QueryProfile, *, max_subqueries: int = 4) -> 
     """Sub-queries for a complex question; the original query is always first."""
 
     parts: list[str] = []
-    questions = [_clean(part) for part in _QUESTION_SPLIT.split(query) if len(part.strip()) >= 4]
+    questions = [_clean(part) for part in _QUESTION_SPLIT.split(query)]
+    questions = [question for question in questions if len(question) >= 2]
+    if questions and len(questions[0]) < 4:
+        questions = []
     if len(questions) > 1:
-        topic_match = _TOPIC.search(questions[0])
-        topic = topic_match.group("topic") if topic_match else ""
-        for index, question in enumerate(questions):
-            if index and topic and not _bigrams(question) & _bigrams(topic):
-                # Elliptical follow-up (能管多少年): carry the first question's topic.
-                question = f"{topic}{question}"
-            parts.append(question)
+        parts.append(questions[0])
+        for question in questions[1:]:
+            completed, _mode = complete_follow_up(questions[0], question)
+            if completed:
+                parts.append(completed)
     if QueryIntent.COMPARISON in profile.intents:
         for question in questions or [query]:
             match = _COMPARISON.search(question)

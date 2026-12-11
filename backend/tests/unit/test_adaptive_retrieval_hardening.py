@@ -1,4 +1,4 @@
-"""Review fix R8-01: budgets, timeouts and backend failures."""
+"""Review fixes R8-01 (budgets, timeouts, failures) and R8-02 (follow-up drift)."""
 
 from __future__ import annotations
 
@@ -12,7 +12,10 @@ from app.retrieval.adaptive import (
     AdaptivePolicy,
     AdaptiveRetrievalConfig,
     FixedPolicy,
+    QueryProfiler,
+    decompose,
 )
+from app.retrieval.adaptive.planning import complete_follow_up, constraints
 from app.retrieval.models import RetrievalHit
 
 COMPOUND = "四川补贴从什么时候开始？另外，重庆申请需要什么材料？"
@@ -166,3 +169,87 @@ async def test_fixed_policy_has_the_same_failure_handling() -> None:
 def test_error_budget_validation() -> None:
     with pytest.raises(ValueError):
         AdaptiveRetrievalConfig(max_backend_errors=0)
+
+
+# --------------------------------------------------------------------------- #
+# R8-02 follow-up completion
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        # Own region: never takes the first question's region-bearing topic.
+        (COMPOUND, ["四川补贴从什么时候开始", "重庆申请需要什么材料"]),
+        # Own subject and negation.
+        (
+            "成都的补贴什么时候发放？另外，不符合条件的企业可以申请吗？",
+            ["成都的补贴什么时候发放", "不符合条件的企业可以申请吗"],
+        ),
+        # Bare time follow-up replaces the time slot.
+        ("2023年的标准是多少？2024年呢？", ["2023年的标准是多少", "2024年的标准是多少"]),
+        # Bare region follow-up replaces the region slot.
+        ("四川补贴从什么时候开始？重庆呢？", ["四川补贴从什么时候开始", "重庆补贴从什么时候开始"]),
+        # Clear ellipsis inherits the topic.
+        (
+            "某某市技能培训补贴办法从哪天开始施行？能管多少年？",
+            ["某某市技能培训补贴办法从哪天开始施行", "某某市技能培训补贴办法能管多少年"],
+        ),
+        (
+            "四川补贴从什么时候开始？另外，申请需要什么材料？",
+            ["四川补贴从什么时候开始", "四川补贴申请需要什么材料"],
+        ),
+        # The topic does not end in a copula.
+        (
+            "高新技术企业认定条件是什么？能管多少年？",
+            ["高新技术企业认定条件是什么", "高新技术企业认定条件能管多少年"],
+        ),
+        # Own time constraint: kept as written.
+        (
+            "某市政策从哪天起施行？另外，2025年还适用吗？",
+            ["某市政策从哪天起施行", "2025年还适用吗"],
+        ),
+        # Slot follow-up with no slot to replace: dropped, the original covers it.
+        ("四川省补贴多少？2024年呢？", ["四川省补贴多少"]),
+        # Comparison follow-up with no slot of the same kind: not rewritten.
+        ("成都人才补贴标准是多少？和重庆相比呢？", ["成都人才补贴标准是多少"]),
+    ],
+)
+def test_follow_up_keeps_its_own_constraints(query: str, expected: list[str]) -> None:
+    parts = decompose(query, QueryProfiler().profile(query))
+    assert parts[0] == query and parts[1:] == expected
+
+
+def test_no_sub_query_mixes_two_regions() -> None:
+    regions = ("四川", "重庆", "成都", "北京")
+    for first, second in (("四川", "重庆"), ("成都", "北京"), ("重庆", "四川")):
+        for tail in ("申请需要什么材料", "补贴标准是多少", "什么时候截止"):
+            query = f"{first}补贴从什么时候开始？另外，{second}{tail}？"
+            for part in decompose(query, QueryProfiler().profile(query))[1:]:
+                assert sum(region in part for region in regions) <= 1, part
+
+
+@pytest.mark.parametrize(
+    ("text", "kinds"),
+    [
+        ("重庆申请需要什么材料", {"region"}),
+        ("2024年还适用吗", {"time"}),
+        ("不适用于小微企业吗", {"negation"}),
+        ("和重庆相比呢", {"region", "comparison"}),
+        ("川财规〔2021〕8号还有效吗", {"identifier"}),
+        ("申请需要什么材料", set()),
+        ("能管多少年", set()),
+    ],
+)
+def test_constraint_detection(text: str, kinds: set[str]) -> None:
+    assert kinds <= constraints(text)
+    if not kinds:
+        assert constraints(text) == frozenset()
+
+
+def test_completion_modes_are_reported() -> None:
+    assert complete_follow_up("四川补贴从什么时候开始", "申请需要什么材料") == (
+        "四川补贴申请需要什么材料",
+        "inherited",
+    )
+    assert complete_follow_up("四川补贴从什么时候开始", "重庆申请需要什么材料")[1] == "kept"
+    assert complete_follow_up("2023年的标准是多少", "2024年呢")[1] == "slot_substituted"
+    assert complete_follow_up("补贴标准是多少", "呢呢") == (None, "dropped")
