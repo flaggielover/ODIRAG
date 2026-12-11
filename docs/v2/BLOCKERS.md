@@ -13,7 +13,7 @@
   - 仓库 CI 的迁移冒烟测试使用 SQLite，PostgreSQL 不在 CI 覆盖范围内。
   - `scripts/validate-nginx-configs.sh` 与容器构建需要 Docker，本地未运行，交给 PR 上的 CI。
 - **解除条件**：
-  1. 在预发 PG 的生产数据副本上执行 `alembic upgrade head`（当前 head 为 `0014_evaluation_reproducibility`），记录耗时；
+  1. 在预发 PG 的生产数据副本上执行 `alembic upgrade head`（当前 head 为 `0015_evaluation_execution_lease`，Final Stabilization 没有新增迁移），记录耗时；
   2. 运行一次 `POST /evaluations/jobs`，设置 `concurrency=2`。
 
 ## B-02 没有真实 LLM、嵌入或 rerank 服务，也没有凭据
@@ -85,3 +85,9 @@
 | B-13 | 没有生产规模的 PG | 迁移 0015 在大表上的耗时与锁表时间未知（列为可空，预计只改元数据，但未测） | 本地 PG 上做了迁移往返 | 在生产数据副本上执行 `alembic upgrade head` 并计时 |
 
 B-01 更新：PostgreSQL CI 已经存在（`postgres-integration.yml`，本阶段增加了 Redis 服务）。原文中“PostgreSQL 不在 CI 覆盖范围内”一句已经过时。
+
+## Final Stabilization 之后
+
+- 未处理的审查发现已登记为技术债 TD-01 至 TD-09，见 `FINAL_STABILIZATION_REPORT.md` §4。
+- B-03 更新：评测的 `corpus_version` 现在覆盖 BM25 中所有影响检索和引用的字段，但仍**不包含**向量库；报告中写明 `vector_store_verified=false`。解除条件不变：先完成 B-10 的 Qdrant 验证。
+- 生产发布说明中的 `ODIRAG_ALEMBIC_HEAD` 仍为 0012，这是生产环境的实际状态；部署本 PR 时需要更新为 0015（TD-05）。

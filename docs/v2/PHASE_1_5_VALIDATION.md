@@ -69,7 +69,7 @@
 | BM25 与向量的版本关联 | BM25 快照 schema 2 记录嵌入规格与切分签名，加载时校验清单；向量 payload 记录 `embedding_model` 和 `embedding_version`；配置漂移时记录 `bm25_snapshot_configuration_drift` 日志 | SQLite |
 | 重建失败后恢复 | 保存时用唯一临时文件，fsync 文件和目录，通过硬链接或复制保留 `.prev`，快照路径始终存在。修复了一个自己引入的问题：先重命名再替换，中间有快照缺失的窗口。测试在旧代码上失败 | SQLite |
 | 检索时的低成本检测 | `IndexConsistencyMonitor` 只核对向量命中（O(k) 次查找），不改变检索结果，在 trace 中写入 `index_inconsistent:*` 警告。通过真实的索引管线复现了 R-06 漂移 | SQLite |
-| 离线全量核对 | `scripts/index/check_consistency.py`，退出码 0/1/2 | SQLite + 实际运行 |
+| 离线全量核对 | `scripts/index/check_consistency.py`。Final Stabilization（P2-04）之后，状态为 consistent、inconsistent、unknown、partial，对应退出码 0、1、2、3；部分一致不再报告为一致 | SQLite + 实际运行；PG 16 上端到端运行（空语料） |
 | Qdrant scroll | `list_point_summaries` 按客户端文档编写 | **未验证**（没有可用的 Qdrant 服务） |
 | 进程内重建竞态 | **本阶段新发现**：两个并发的重建可能让较旧的索引最后生效。已加锁（7792cf6）；去掉锁后测试失败 | SQLite + 真实（PG 上同样通过） |
 
@@ -123,3 +123,24 @@
 | G-9 | BM25 快照 `json.dumps` 是一次持有 GIL 的 C 调用 | 留待以后：G-2 剩余的约 148 ms 停顿主要来自这里和 `np.unique` | — | 离线 |
 | G-10 | 重复嵌入和检索 | 评测适配器对每题只调用一次 `answer()`，chat 阶段复用其结果，没有重复检索；查询嵌入有进程内的 in-flight 去重和 Redis 缓存 | — | 静态审查 |
 | G-11 | N+1 查询 | 聊天路径的数据库调用是常数次；评测每题多一次 `get_trace` 读取（取 token 和成本），可以接受 | — | 静态审查 |
+
+## Final Stabilization（独立审查 P1-01 至 P1-04、P2-03、P2-04）
+
+逐项细节见 `FINAL_STABILIZATION_REPORT.md`。每一项都先在修复前的代码上用负向测试复现，再修复。
+
+| 编号 | 发现 | 修复 | 等级 |
+|---|---|---|---|
+| P1-01 | stale sweep 先读后写，ORM 的 UPDATE 只按主键匹配，会覆盖已被重新认领或已经完成的 run | 改为单条条件 UPDATE ... RETURNING（88ec674）。PG 双 session 加行锁的竞态测试：修复前失败，修复后连续 10 次通过 | 真实 |
+| P1-02 | 失去租约的 worker 会覆盖新 owner 已发布的报告文件 | 每次执行使用独立目录，只有持有租约的执行发布 `result_path`；完成后清理孤立目录（f9475cc） | SQLite + 真实 |
+| P1-03 | 语料版本不含标题、metadata 和来源；并发时每题 service 用的是新索引；运行中的重建检测不到，checkpoint 仍可复用 | 指纹覆盖全部检索字段，版本加作用域前缀；run 固定一个 BM25 快照；检测到漂移时作废 checkpoint；报告写明 `vector_store_verified=false`（8ddcea4） | SQLite + 真实；Qdrant **未验证** |
+| P1-04 | Redis 基准执行 FLUSHDB，主机检查只是子串匹配 | 只删除本次运行写入的 key（命名空间加记账，异常时同样清理），URL 主机按解析结果校验（58e27a7） | 真实（Redis 7.0.15） |
+| P2-03 | 题干或 Gold 标签改动后，样本仍按 question ID 配对 | 严格配对要求样本指纹相等，排除的样本单独列出（7e9f314） | 单元 |
+| P2-04 | 部分一致被报告为 consistent | 新增 partial 和 unknown 状态，退出码一一对应（12a2dcd） | 单元 + PG 端到端 |
+
+回归结果（代码 12a2dcd）：
+
+| 检查 | 结果 |
+|---|---|
+| SQLite | 940 passed、9 skipped、6 xfailed |
+| `pg_integration.sh all`（PG 16.15 + Redis 7.0.15） | 迁移往返 OK；949 passed、6 xfailed |
+| 前端 | lint、type-check、62 个单元测试、build 全部通过 |
