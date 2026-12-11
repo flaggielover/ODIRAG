@@ -25,6 +25,7 @@ EXPECTED_TABLES = {
     "retrieval_configs",
     "evaluation_questions",
     "evaluation_runs",
+    "evaluation_question_results",
     "experiments",
     "query_traces",
     "alerts",

@@ -6,6 +6,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.evaluation.protocol import EvaluationProtocol
 from app.retrieval import RetrievalMode
 
 
@@ -32,7 +33,10 @@ class EvaluationRunRequest(BaseModel):
     retrieval_mode: RetrievalMode = RetrievalMode.HYBRID_RERANK
     retrieval_version: str | None = Field(default=None, max_length=48)
     prompt_version: str | None = Field(default=None, max_length=64)
-    top_k: int = Field(default=10, ge=1, le=100)
+    # None = the deployment's final_top_k (production) or the historical 10
+    # (legacy_oracle_filters). An explicit value is still honoured.
+    top_k: int | None = Field(default=None, ge=1, le=100)
+    protocol: EvaluationProtocol = EvaluationProtocol.PRODUCTION
 
     @model_validator(mode="after")
     def require_verified_inline_questions(self) -> EvaluationRunRequest:
@@ -48,7 +52,8 @@ class EvaluationMatrixRequest(BaseModel):
     category: str | None = Field(default=None, max_length=128)
     retrieval_version: str | None = Field(default=None, max_length=48)
     prompt_version: str | None = Field(default=None, max_length=64)
-    top_k: int = Field(default=10, ge=1, le=100)
+    top_k: int | None = Field(default=None, ge=1, le=100)
+    protocol: EvaluationProtocol = EvaluationProtocol.PRODUCTION
 
     @model_validator(mode="after")
     def require_verified_inline_questions(self) -> EvaluationMatrixRequest:
@@ -84,6 +89,28 @@ class EvaluationRunResponse(BaseModel):
     average_cost: Decimal | None
     result_path: str | None
     created_at: datetime
+    status: str = "completed"
+    protocol: str | None = None
+    config_fingerprint: str | None = None
+    dataset_version: str | None = None
+    corpus_version: str | None = None
+    code_version: str | None = None
+    completed_question_count: int = 0
+    failed_question_count: int = 0
+    heartbeat_at: datetime | None = None
+    error_summary: str | None = None
+
+
+class EvaluationJobRequest(EvaluationRunRequest):
+    concurrency: int = Field(default=1, ge=1, le=16)
+    case_timeout_seconds: float | None = Field(default=120.0, gt=0, le=3600)
+    max_attempts: int = Field(default=2, ge=1, le=5)
+
+
+class EvaluationResumeRequest(BaseModel):
+    concurrency: int = Field(default=1, ge=1, le=16)
+    case_timeout_seconds: float | None = Field(default=120.0, gt=0, le=3600)
+    max_attempts: int = Field(default=2, ge=1, le=5)
 
 
 class EvaluationMatrixRunResponse(BaseModel):
@@ -98,7 +125,7 @@ class EvaluationMatrixRunResponse(BaseModel):
 
 class EvaluationMatrixResponse(BaseModel):
     matrix_name: str
-    top_k: int
+    top_k: int | None
     question_ids: list[str]
     runs: list[EvaluationMatrixRunResponse]
     measurement_notes: list[str]

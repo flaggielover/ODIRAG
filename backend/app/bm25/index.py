@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from dataclasses import dataclass
@@ -31,6 +32,18 @@ class BM25Index:
     @property
     def document_count(self) -> int:
         return len(self._documents)
+
+    def fingerprint(self) -> str:
+        """Content hash of the indexed corpus (chunk ids and texts, order-independent)."""
+
+        digest = hashlib.sha256()
+        for chunk_id, content in sorted(
+            (document.chunk_id, document.content) for document in self._documents
+        ):
+            digest.update(chunk_id.encode("utf-8"))
+            digest.update(b"\0")
+            digest.update(hashlib.sha256(content.encode("utf-8")).digest())
+        return digest.hexdigest()
 
     def rebuild(self, documents: list[BM25Document]) -> None:
         self._documents = list(documents)

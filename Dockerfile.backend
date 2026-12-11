@@ -41,6 +41,7 @@ LABEL org.opencontainers.image.source="${ODIRAG_SOURCE_URL}" \
 
 ENV PATH="/opt/venv/bin:$PATH" \
     HOME=/home/odirag \
+    ODIRAG_SOURCE_REVISION="${ODIRAG_SOURCE_REVISION}" \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1

@@ -14,7 +14,12 @@ from app.models.document import (
     DocumentVersion,
     StructuredKnowledge,
 )
-from app.models.evaluation import EvaluationQuestion, EvaluationRun, Experiment
+from app.models.evaluation import (
+    EvaluationQuestion,
+    EvaluationQuestionResult,
+    EvaluationRun,
+    Experiment,
+)
 from app.models.observability import Alert, DataLineage, QueryTrace, UserFeedback
 from app.models.source import CozeInvocation, CrawlTask, CrawlTaskFailure, Source, SourceColumn
 from app.models.source_discovery import (
@@ -38,6 +43,7 @@ __all__ = [
     "DocumentReview",
     "DocumentVersion",
     "EvaluationQuestion",
+    "EvaluationQuestionResult",
     "EvaluationRun",
     "Experiment",
     "PromptVersion",

@@ -5,10 +5,16 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import DataLineage, EvaluationQuestion, EvaluationRun, Experiment
+from app.models import (
+    DataLineage,
+    EvaluationQuestion,
+    EvaluationQuestionResult,
+    EvaluationRun,
+    Experiment,
+)
 
 
 class EvaluationRepository:
@@ -98,8 +104,76 @@ class EvaluationRepository:
     async def get_run(self, run_id: int) -> EvaluationRun | None:
         return await self.session.get(EvaluationRun, run_id)
 
+    async def list_question_results(self, run_id: int) -> list[EvaluationQuestionResult]:
+        result = await self.session.execute(
+            select(EvaluationQuestionResult)
+            .where(EvaluationQuestionResult.evaluation_run_id == run_id)
+            .order_by(EvaluationQuestionResult.id)
+        )
+        return list(result.scalars())
+
+    async def save_question_result(
+        self,
+        run: EvaluationRun,
+        *,
+        question_id: str,
+        status: str,
+        attempts: int,
+        error_type: str | None,
+        result_json: dict[str, Any],
+    ) -> EvaluationQuestionResult:
+        """Upsert one question checkpoint and advance the run's progress counters."""
+
+        existing = await self.session.execute(
+            select(EvaluationQuestionResult).where(
+                EvaluationQuestionResult.evaluation_run_id == run.id,
+                EvaluationQuestionResult.question_id == question_id,
+            )
+        )
+        row = existing.scalar_one_or_none()
+        if row is None:
+            row = EvaluationQuestionResult(
+                evaluation_run_id=run.id,
+                question_id=question_id,
+                status=status,
+                attempts=0,
+                result_json={},
+            )
+            self.session.add(row)
+        row.status = status
+        row.attempts = (row.attempts or 0) + attempts
+        row.error_type = error_type[:128] if error_type else None
+        row.result_json = result_json
+        await self.session.flush()
+        counts = await self.session.execute(
+            select(EvaluationQuestionResult.status, func.count())
+            .where(EvaluationQuestionResult.evaluation_run_id == run.id)
+            .group_by(EvaluationQuestionResult.status)
+        )
+        by_status = {str(name): int(count) for name, count in counts.all()}
+        run.completed_question_count = by_status.get("completed", 0)
+        run.failed_question_count = by_status.get("failed", 0)
+        run.heartbeat_at = datetime.now(UTC)
+        await self.session.flush()
+        return row
+
+    async def list_stale_running_runs(self, *, stale_before: datetime) -> list[EvaluationRun]:
+        result = await self.session.execute(
+            select(EvaluationRun).where(
+                EvaluationRun.status == "running",
+                or_(
+                    EvaluationRun.heartbeat_at.is_(None),
+                    EvaluationRun.heartbeat_at < stale_before,
+                ),
+            )
+        )
+        return list(result.scalars())
+
     async def commit(self) -> None:
         await self.session.commit()
+
+    async def rollback(self) -> None:
+        await self.session.rollback()
 
 
 class ExperimentRepository:

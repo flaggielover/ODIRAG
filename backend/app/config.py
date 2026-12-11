@@ -193,6 +193,10 @@ class Settings(BaseSettings):
     vector_store_provider: Literal["qdrant", "memory"] = "qdrant"
     bm25_snapshot_path: Path = Path("../data/indexes/bm25.json")
     evaluation_artifact_dir: Path = Path("../data/evaluation/runs")
+    # A running evaluation without a heartbeat for this long is marked
+    # interrupted (resumable). Not resumed automatically: that could spend
+    # LLM budget without an operator deciding to.
+    evaluation_stale_after_seconds: int = Field(default=15 * 60, ge=60, le=24 * 3600)
     experiment_artifact_dir: Path = Path("../data/experiments/runs")
     rerank_provider: Literal["remote", "none", "deterministic"] = "none"
     rerank_base_url: str = "https://api.cohere.com/v2"

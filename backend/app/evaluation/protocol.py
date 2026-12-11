@@ -1,0 +1,184 @@
+"""Evaluation protocols and reproducible run configuration.
+
+``production`` evaluates exactly what users get: the question text only, the
+deployment's retrieval depth, no Gold-derived filters. ``legacy_oracle_filters``
+reproduces the historical runs, which passed each question's Gold
+``expected_filters`` into retrieval (audit D-01); it is kept only so old
+numbers can be reproduced and is always labelled as an oracle protocol.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import subprocess
+from collections.abc import Iterable, Mapping
+from enum import StrEnum
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from app.models import EvaluationQuestion
+    from app.services.chat import ChatService
+
+
+class EvaluationProtocol(StrEnum):
+    PRODUCTION = "production"
+    LEGACY_ORACLE_FILTERS = "legacy_oracle_filters"
+
+
+PROTOCOL_DESCRIPTIONS: dict[EvaluationProtocol, str] = {
+    EvaluationProtocol.PRODUCTION: (
+        "Question text only; deployment retrieval depth and filters parsed from the "
+        "question. Comparable with production behaviour."
+    ),
+    EvaluationProtocol.LEGACY_ORACLE_FILTERS: (
+        "ORACLE: Gold expected_filters are injected into retrieval. Results overstate "
+        "production quality and must not be reported as production metrics."
+    ),
+}
+# Depth used by historical runs when the request did not specify one.
+LEGACY_DEFAULT_TOP_K = 10
+
+
+def request_filters(
+    protocol: EvaluationProtocol,
+    *,
+    gold_filters: Mapping[str, Any],
+    experiment_filters: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Filters passed into retrieval for one question.
+
+    Experiment filters are configuration applied identically to every question
+    (not labels), so they are allowed in both protocols.
+    """
+
+    if protocol is EvaluationProtocol.LEGACY_ORACLE_FILTERS:
+        return {**gold_filters, **experiment_filters}
+    return dict(experiment_filters)
+
+
+def canonical_fingerprint(payload: Any) -> str:
+    encoded = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def pipeline_config(chat_service: ChatService) -> dict[str, Any]:
+    """Snapshot of the answer pipeline as actually constructed (not as configured).
+
+    Contains no secrets: only model names, versions, numeric parameters and a
+    hash of the prompt text.
+    """
+
+    engine = chat_service.retrieval_engine
+    config = engine.config
+    gate = chat_service.evidence_gate
+    grounding = chat_service.grounding
+    orchestrator = chat_service.orchestrator
+    return {
+        "retrieval": {
+            "bm25_top_k": config.bm25_top_k,
+            "vector_top_k": config.vector_top_k,
+            "rrf_k": config.rrf_k,
+            "rerank_top_k": config.rerank_top_k,
+            "final_top_k": config.final_top_k,
+            "score_threshold": config.score_threshold,
+            "rerank_failure_policy": config.rerank_failure_policy.value,
+            "embedding_model": getattr(engine.embedding_provider, "model_name", "unknown"),
+            "rerank_provider": getattr(engine.rerank_provider, "provider_name", "unknown"),
+            "rerank_model": getattr(engine.rerank_provider, "model_name", "unknown"),
+        },
+        "evidence_gate": {
+            "model": gate.model_name,
+            "minimum_confidence": gate.minimum_confidence,
+            "minimum_hit_contribution": gate.minimum_hit_contribution,
+            "minimum_answer_overlap": gate.minimum_answer_overlap,
+        },
+        "grounding": {
+            "minimum_hits": grounding.minimum_hits,
+            "minimum_score": grounding.minimum_score,
+            "quote_chars": grounding.quote_chars,
+            "require_official_source": grounding.require_official_source,
+            "refuse_on_conflict": grounding.refuse_on_conflict,
+        },
+        "generation": {
+            "mode": "llm" if orchestrator is not None else "extractive",
+            "model": orchestrator.model_name if orchestrator is not None else None,
+            "prompt_version": chat_service.prompt_version,
+            "prompt_sha256": hashlib.sha256(chat_service.prompt.encode("utf-8")).hexdigest(),
+        },
+        "verification": {
+            "primary": str(getattr(chat_service.answer_verifier, "name", "unknown")),
+            "shadow": sorted(
+                str(getattr(verifier, "name", "unknown"))
+                for verifier in chat_service.shadow_verifiers
+            ),
+        },
+        "output_safety": {"policy": "output-safety-v1"},
+    }
+
+
+def dataset_version(questions: Iterable[EvaluationQuestion]) -> str:
+    """Hash of the exact question snapshot, labels included, order-independent."""
+
+    payload = sorted(
+        (
+            {
+                "question_id": question.question_id,
+                "question": question.question,
+                "query_type": question.query_type,
+                "expected_document_ids": sorted(question.expected_document_ids),
+                "expected_chunk_ids": sorted(question.expected_chunk_ids),
+                "expected_answer_points": sorted(question.expected_answer_points),
+                "expected_filters": question.expected_filters,
+                "should_refuse": question.should_refuse,
+            }
+            for question in questions
+        ),
+        key=lambda item: str(item["question_id"]),
+    )
+    return canonical_fingerprint(payload)
+
+
+def corpus_version(chat_service: ChatService) -> str:
+    """BM25 snapshot fingerprint of the serving process.
+
+    The vector store is not hashed (too expensive to read back); a mismatch
+    between BM25 and vector contents is not detected by this value.
+    """
+
+    index = getattr(chat_service.retrieval_engine, "bm25_index", None)
+    if index is None or not hasattr(index, "fingerprint"):
+        return "unknown"
+    return f"bm25:{index.document_count}:{index.fingerprint()[:16]}"
+
+
+def code_version() -> str:
+    for name in ("ODIRAG_SOURCE_REVISION", "ODIRAG_SOURCE_COMMIT"):
+        value = os.environ.get(name, "").strip()
+        if value and value != "unknown":
+            return value[:64]
+    try:
+        completed = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=Path(__file__).resolve().parent,
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+    revision = completed.stdout.strip()
+    if completed.returncode != 0 or not revision:
+        return "unknown"
+    dirty = subprocess.run(
+        ["git", "status", "--porcelain", "--untracked-files=no"],
+        cwd=Path(__file__).resolve().parent,
+        capture_output=True,
+        text=True,
+        timeout=2,
+        check=False,
+    ).stdout.strip()
+    return f"{revision}{'+dirty' if dirty else ''}"[:64]

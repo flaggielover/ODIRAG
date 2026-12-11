@@ -3,7 +3,9 @@ from __future__ import annotations
 import json
 import re
 import uuid
-from dataclasses import asdict
+from collections.abc import AsyncIterator, Callable
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from statistics import mean
@@ -18,6 +20,24 @@ from app.evaluation import (
     RetrievedItem,
     write_evaluation_reports,
 )
+from app.evaluation.comparison import compare_reports
+from app.evaluation.protocol import (
+    LEGACY_DEFAULT_TOP_K,
+    PROTOCOL_DESCRIPTIONS,
+    EvaluationProtocol,
+    canonical_fingerprint,
+    code_version,
+    corpus_version,
+    dataset_version,
+    pipeline_config,
+    request_filters,
+)
+from app.evaluation.runner import (
+    EvaluationQuestionResult,
+    question_result_from_json,
+    question_result_to_json,
+)
+from app.metrics import classify_error
 from app.models import DataLineage, EvaluationQuestion, EvaluationRun
 from app.repositories.evaluation import EvaluationRepository
 from app.repositories.observability import ObservabilityRepository
@@ -28,6 +48,29 @@ from app.schemas.evaluation import (
     EvaluationRunRequest,
 )
 from app.services.chat import ChatAnswer, ChatService
+
+HALLUCINATION_METHOD = "lexical_claim_overlap_proxy_v2"
+RUN_STATUS_QUEUED = "queued"
+RUN_STATUS_RUNNING = "running"
+RUN_STATUS_COMPLETED = "completed"
+RUN_STATUS_FAILED = "failed"
+RUN_STATUS_INTERRUPTED = "interrupted"
+RESUMABLE_STATUSES = frozenset({RUN_STATUS_QUEUED, RUN_STATUS_FAILED, RUN_STATUS_INTERRUPTED})
+
+
+ChatServiceFactory = Callable[[], AbstractAsyncContextManager[ChatService]]
+
+
+class EvaluationConfigMismatchError(ValueError):
+    """The pipeline differs from the one a run was started with."""
+
+
+@dataclass(frozen=True, slots=True)
+class EvaluationExecutionOptions:
+    concurrency: int = 1
+    case_timeout_seconds: float | None = None
+    max_attempts: int = 1
+    retry_backoff_seconds: float = 0.5
 
 
 class EvaluationApplicationService:
@@ -41,9 +84,14 @@ class EvaluationApplicationService:
         rerank_model: str | None,
         default_retrieval_version: str,
         default_prompt_version: str,
+        chat_service_factory: ChatServiceFactory | None = None,
     ) -> None:
         self.repository = repository
         self.chat_service = chat_service
+        # Optional per-case ChatService with its own database session. Required
+        # for concurrency > 1: ChatService writes traces through its session,
+        # and one AsyncSession must not be used by concurrent tasks.
+        self.chat_service_factory = chat_service_factory
         self.artifact_root = artifact_root.resolve()
         self.embedding_model = embedding_model
         self.rerank_model = rerank_model
@@ -57,19 +105,355 @@ class EvaluationApplicationService:
         experiment_id: int | None = None,
         run_metadata: dict[str, object] | None = None,
         additional_filters: dict[str, Any] | None = None,
+        options: EvaluationExecutionOptions | None = None,
     ) -> EvaluationRun:
+        self._check_options(options)
+        run = await self.create_run(
+            request,
+            experiment_id=experiment_id,
+            run_metadata=run_metadata,
+            additional_filters=additional_filters,
+        )
+        return await self.execute(run, options=options)
+
+    async def create_run(
+        self,
+        request: EvaluationRunRequest,
+        *,
+        experiment_id: int | None = None,
+        run_metadata: dict[str, object] | None = None,
+        additional_filters: dict[str, Any] | None = None,
+        status: str = RUN_STATUS_RUNNING,
+    ) -> EvaluationRun:
+        """Resolve questions and persist a run with its full configuration snapshot."""
+
         questions = await self._resolve_questions(
             question_ids=request.question_ids,
             inline_questions=request.questions,
             category=request.category,
         )
-        return await self._run_resolved(
+        return await self._create_resolved(
             request,
             questions,
             experiment_id=experiment_id,
             run_metadata=run_metadata,
             additional_filters=additional_filters,
+            status=status,
         )
+
+    def deployment_config(self) -> dict[str, Any]:
+        """What a production-protocol run of this process would be measured against."""
+
+        pipeline = pipeline_config(self.chat_service)
+        return {
+            "pipeline": pipeline,
+            "pipeline_fingerprint": canonical_fingerprint(pipeline),
+            "corpus_version": corpus_version(self.chat_service),
+            "code_version": code_version(),
+        }
+
+    def resolved_top_k(self, request: EvaluationRunRequest) -> int:
+        if request.top_k is not None:
+            return request.top_k
+        if request.protocol is EvaluationProtocol.LEGACY_ORACLE_FILTERS:
+            return LEGACY_DEFAULT_TOP_K
+        return int(self.chat_service.retrieval_engine.config.final_top_k)
+
+    async def _create_resolved(
+        self,
+        request: EvaluationRunRequest,
+        questions: list[EvaluationQuestion],
+        *,
+        experiment_id: int | None,
+        run_metadata: dict[str, object] | None,
+        additional_filters: dict[str, Any] | None,
+        status: str,
+    ) -> EvaluationRun:
+        top_k = self.resolved_top_k(request)
+        pipeline = pipeline_config(self.chat_service)
+        retrieval_version = self._canonical_retrieval_version(request)
+        prompt_version = request.prompt_version or self.default_prompt_version
+        measured = {
+            "protocol": request.protocol.value,
+            "retrieval_mode": request.retrieval_mode.value,
+            "top_k": top_k,
+            "experiment_filters": _json_object(additional_filters or {}),
+            "retrieval_version": retrieval_version,
+            "prompt_version": prompt_version,
+            "pipeline": pipeline,
+        }
+        config = {
+            **measured,
+            "protocol_description": PROTOCOL_DESCRIPTIONS[request.protocol],
+            "question_ids": [question.question_id for question in questions],
+            "run_metadata": _json_object(run_metadata or {}),
+            "request": request.model_dump(mode="json", exclude={"questions"}),
+        }
+        now = _utc_now()
+        run = await self.repository.create_run(
+            EvaluationRun(
+                run_name=request.run_name,
+                experiment_id=experiment_id,
+                retrieval_version=retrieval_version,
+                prompt_version=prompt_version,
+                embedding_model=self.embedding_model,
+                rerank_model=self.rerank_model,
+                top_k=top_k,
+                started_at=now if status == RUN_STATUS_RUNNING else None,
+                heartbeat_at=now if status == RUN_STATUS_RUNNING else None,
+                status=status,
+                protocol=request.protocol.value,
+                config_json=config,
+                config_fingerprint=canonical_fingerprint(measured),
+                dataset_version=dataset_version(questions),
+                corpus_version=corpus_version(self.chat_service)[:96],
+                code_version=code_version(),
+                question_count=len(questions),
+            )
+        )
+        await self.repository.commit()
+        return run
+
+    async def execute(
+        self,
+        run: EvaluationRun,
+        *,
+        options: EvaluationExecutionOptions | None = None,
+        allow_config_change: bool = False,
+    ) -> EvaluationRun:
+        """Run (or resume) the questions of a persisted run.
+
+        Questions already checkpointed as ``completed`` are reused, so a run
+        interrupted by a worker crash or timeout continues where it stopped.
+        A resumed run must measure the same pipeline it started with.
+        """
+
+        options = self._check_options(options)
+        config = dict(run.config_json or {})
+        if "question_ids" not in config:
+            raise ValueError("evaluation run has no configuration snapshot and cannot be executed")
+        current_fingerprint = self._measured_fingerprint(config)
+        if current_fingerprint != run.config_fingerprint and not allow_config_change:
+            raise EvaluationConfigMismatchError(
+                "the answer pipeline changed since this run started; "
+                "start a new run instead of resuming"
+            )
+        question_ids = [str(item) for item in config["question_ids"]]
+        questions = await self.repository.list_verified_questions(question_ids=question_ids)
+        by_id = {question.question_id: question for question in questions}
+        missing = [identifier for identifier in question_ids if identifier not in by_id]
+        if missing:
+            raise ValueError(f"verified evaluation questions not found: {missing}")
+        ordered = [by_id[identifier] for identifier in question_ids]
+        if dataset_version(ordered) != run.dataset_version:
+            raise EvaluationConfigMismatchError(
+                "evaluation questions changed since this run started"
+            )
+        protocol = EvaluationProtocol(config["protocol"])
+        experiment_filters = dict(config.get("experiment_filters") or {})
+        cases = [
+            _case(question, protocol=protocol, experiment_filters=experiment_filters)
+            for question in ordered
+        ]
+        cases_by_id = {case.question_id: case for case in cases}
+        completed = {
+            row.question_id: question_result_from_json(
+                cases_by_id[row.question_id], row.result_json
+            )
+            for row in await self.repository.list_question_results(run.id)
+            if row.status == "completed" and row.question_id in cases_by_id
+        }
+
+        run.status = RUN_STATUS_RUNNING
+        run.started_at = run.started_at or _utc_now()
+        run.heartbeat_at = _utc_now()
+        run.error_summary = None
+        await self.repository.commit()
+
+        async def checkpoint(result: EvaluationQuestionResult) -> None:
+            await self.repository.save_question_result(
+                run,
+                question_id=result.case.question_id,
+                status="failed" if result.error else "completed",
+                attempts=result.attempts,
+                error_type=result.error,
+                result_json=question_result_to_json(result),
+            )
+            await self.repository.commit()
+
+        adapter = _ChatEvaluationAdapter(
+            self.chat_service,
+            retrieval_mode=RetrievalMode(config["retrieval_mode"]),
+            top_k=int(config["top_k"]),
+            service_factory=self.chat_service_factory if options.concurrency > 1 else None,
+        )
+        runner = EvaluationRunner(
+            adapter.retrieve,
+            adapter.chat,
+            concurrency=options.concurrency,
+            case_timeout_seconds=options.case_timeout_seconds,
+            max_attempts=options.max_attempts,
+            retry_backoff_seconds=options.retry_backoff_seconds,
+            on_result=checkpoint,
+        )
+        try:
+            result = await runner.run(
+                cases,
+                run_name=run.run_name,
+                completed=completed,
+                metadata={
+                    "evaluation_run_id": run.id,
+                    "retrieval_version": run.retrieval_version or "",
+                    "prompt_version": run.prompt_version or "",
+                    "embedding_model": run.embedding_model or "",
+                    "rerank_model": run.rerank_model or "",
+                    **dict(config.get("run_metadata") or {}),
+                    "retrieval_mode": config["retrieval_mode"],
+                    "retrieval_top_k": run.top_k,
+                    "protocol": protocol.value,
+                    "protocol_description": PROTOCOL_DESCRIPTIONS[protocol],
+                    "config_fingerprint": run.config_fingerprint or "",
+                    "dataset_version": run.dataset_version or "",
+                    "corpus_version": run.corpus_version or "",
+                    "code_version": run.code_version or "",
+                    "resumed_question_count": len(completed),
+                    "execution": asdict(options),
+                },
+            )
+            output_dir = self.artifact_root / str(run.id)
+            artifacts = write_evaluation_reports(result, output_dir)
+            await self._record_lineage(run.id, result)
+            aggregate = asdict(result.aggregate)
+            average_latency = mean(question.sample.latency_ms for question in result.questions)
+            await self.repository.finish_run(
+                run,
+                aggregate=aggregate,
+                average_latency_ms=average_latency,
+                result_path=str(artifacts.json_path.resolve()),
+            )
+            run.status = RUN_STATUS_COMPLETED
+            run.completed_question_count = sum(
+                not question.sample.evaluation_failed for question in result.questions
+            )
+            run.failed_question_count = sum(
+                question.sample.evaluation_failed for question in result.questions
+            )
+            run.heartbeat_at = _utc_now()
+            await self.repository.commit()
+        except BaseException as exc:
+            await self._mark_failed(run, exc)
+            raise
+        return run
+
+    async def resume(
+        self,
+        run_id: int,
+        *,
+        options: EvaluationExecutionOptions | None = None,
+    ) -> EvaluationRun:
+        run = await self.repository.get_run(run_id)
+        if run is None:
+            raise LookupError(f"evaluation run {run_id} not found")
+        if run.status not in RESUMABLE_STATUSES:
+            raise ValueError(f"evaluation run in status {run.status!r} cannot be resumed")
+        return await self.execute(run, options=options)
+
+    async def mark_stale_runs_interrupted(self, *, stale_before: datetime) -> list[int]:
+        """Runs whose worker stopped sending heartbeats become resumable."""
+
+        runs = await self.repository.list_stale_running_runs(stale_before=stale_before)
+        for run in runs:
+            run.status = RUN_STATUS_INTERRUPTED
+            run.error_summary = "heartbeat lost; resumable"
+        await self.repository.commit()
+        return [run.id for run in runs]
+
+    async def config_diff(self, run: EvaluationRun) -> dict[str, Any]:
+        recorded = dict(run.config_json or {}).get("pipeline")
+        current = self.deployment_config()
+        if not isinstance(recorded, dict):
+            return {
+                "comparable": False,
+                "reason": "run predates configuration snapshots (legacy run)",
+                "differences": [],
+                "current": current,
+            }
+        differences = _diff(recorded, current["pipeline"])
+        return {
+            "comparable": not differences,
+            "protocol": run.protocol,
+            "differences": differences,
+            "recorded_corpus_version": run.corpus_version,
+            "current_corpus_version": current["corpus_version"],
+            "recorded_code_version": run.code_version,
+            "current_code_version": current["code_version"],
+        }
+
+    async def compare(self, baseline: EvaluationRun, candidate: EvaluationRun) -> dict[str, Any]:
+        warnings: list[str] = []
+        if baseline.protocol != candidate.protocol:
+            raise ValueError(
+                "runs use different evaluation protocols "
+                f"({baseline.protocol} vs {candidate.protocol}) and are not comparable"
+            )
+        if baseline.dataset_version != candidate.dataset_version:
+            warnings.append(
+                "dataset_version differs: only questions present in both runs are paired"
+            )
+        if baseline.corpus_version != candidate.corpus_version:
+            warnings.append("corpus_version differs: retrieval differences may be corpus-driven")
+        if baseline.protocol in (None, EvaluationProtocol.LEGACY_ORACLE_FILTERS.value):
+            warnings.append("ORACLE protocol: Gold filters were injected; not production quality")
+        baseline_report = await self.report(baseline)
+        candidate_report = await self.report(candidate)
+        comparison = compare_reports(baseline_report, candidate_report)
+        baseline_pipeline = dict(baseline.config_json or {}).get("pipeline")
+        candidate_pipeline = dict(candidate.config_json or {}).get("pipeline")
+        return {
+            "baseline_run_id": baseline.id,
+            "candidate_run_id": candidate.id,
+            "protocol": candidate.protocol,
+            "warnings": warnings,
+            "config_differences": (
+                _diff(baseline_pipeline, candidate_pipeline)
+                if isinstance(baseline_pipeline, dict) and isinstance(candidate_pipeline, dict)
+                else []
+            ),
+            **comparison,
+        }
+
+    def _check_options(
+        self, options: EvaluationExecutionOptions | None
+    ) -> EvaluationExecutionOptions:
+        options = options or EvaluationExecutionOptions()
+        if options.concurrency > 1 and self.chat_service_factory is None:
+            raise ValueError("concurrency > 1 requires a per-case chat service factory")
+        return options
+
+    def _measured_fingerprint(self, config: dict[str, Any]) -> str:
+        measured = {
+            "protocol": config.get("protocol"),
+            "retrieval_mode": config.get("retrieval_mode"),
+            "top_k": config.get("top_k"),
+            "experiment_filters": config.get("experiment_filters") or {},
+            "retrieval_version": config.get("retrieval_version"),
+            "prompt_version": config.get("prompt_version"),
+            "pipeline": pipeline_config(self.chat_service),
+        }
+        return canonical_fingerprint(measured)
+
+    async def _mark_failed(self, run: EvaluationRun, exc: BaseException) -> None:
+        try:
+            await self.repository.rollback()
+            refreshed = await self.repository.get_run(run.id)
+            if refreshed is None:
+                return
+            refreshed.status = RUN_STATUS_FAILED
+            refreshed.error_summary = f"{exc.__class__.__name__}:{classify_error(exc)}"[:512]
+            refreshed.heartbeat_at = _utc_now()
+            await self.repository.commit()
+        except Exception:
+            return
 
     async def run_matrix(self, request: EvaluationMatrixRequest) -> dict[str, Any]:
         questions = await self._resolve_questions(
@@ -88,15 +472,20 @@ class EvaluationApplicationService:
                 retrieval_version=request.retrieval_version,
                 prompt_version=request.prompt_version,
                 top_k=request.top_k,
+                protocol=request.protocol,
             )
-            run = await self._run_resolved(
+            run = await self._create_resolved(
                 run_request,
                 questions,
+                experiment_id=None,
                 run_metadata={
                     "evaluation_matrix": request.matrix_name,
                     "matrix_question_ids": question_ids,
                 },
+                additional_filters=None,
+                status=RUN_STATUS_RUNNING,
             )
+            run = await self.execute(run)
             report = await self.report(run)
             aggregate = report.get("aggregate")
             if not isinstance(aggregate, dict):
@@ -114,7 +503,7 @@ class EvaluationApplicationService:
             )
         return {
             "matrix_name": request.matrix_name,
-            "top_k": request.top_k,
+            "top_k": matrix_runs[0]["top_k"] if matrix_runs else request.top_k,
             "question_ids": question_ids,
             "runs": matrix_runs,
             "measurement_notes": [
@@ -126,62 +515,6 @@ class EvaluationApplicationService:
                 "explicit assessed-question denominators.",
             ],
         }
-
-    async def _run_resolved(
-        self,
-        request: EvaluationRunRequest,
-        questions: list[EvaluationQuestion],
-        *,
-        experiment_id: int | None = None,
-        run_metadata: dict[str, object] | None = None,
-        additional_filters: dict[str, Any] | None = None,
-    ) -> EvaluationRun:
-        run = await self.repository.create_run(
-            EvaluationRun(
-                run_name=request.run_name,
-                experiment_id=experiment_id,
-                retrieval_version=self._canonical_retrieval_version(request),
-                prompt_version=request.prompt_version or self.default_prompt_version,
-                embedding_model=self.embedding_model,
-                rerank_model=self.rerank_model,
-                top_k=request.top_k,
-                started_at=_utc_now(),
-            )
-        )
-        await self.repository.commit()
-
-        adapter = _ChatEvaluationAdapter(
-            self.chat_service,
-            retrieval_mode=request.retrieval_mode,
-            top_k=request.top_k,
-        )
-        result = await EvaluationRunner(adapter.retrieve, adapter.chat).run(
-            [_case(question, additional_filters) for question in questions],
-            run_name=request.run_name,
-            metadata={
-                "evaluation_run_id": run.id,
-                "retrieval_version": run.retrieval_version or "",
-                "prompt_version": run.prompt_version or "",
-                "embedding_model": run.embedding_model or "",
-                "rerank_model": run.rerank_model or "",
-                **(run_metadata or {}),
-                "retrieval_mode": request.retrieval_mode.value,
-                "retrieval_top_k": request.top_k,
-            },
-        )
-        output_dir = self.artifact_root / str(run.id)
-        artifacts = write_evaluation_reports(result, output_dir)
-        await self._record_lineage(run.id, result)
-        aggregate = asdict(result.aggregate)
-        average_latency = mean(question.sample.latency_ms for question in result.questions)
-        await self.repository.finish_run(
-            run,
-            aggregate=aggregate,
-            average_latency_ms=average_latency,
-            result_path=str(artifacts.json_path.resolve()),
-        )
-        await self.repository.commit()
-        return run
 
     async def _resolve_questions(
         self,
@@ -284,20 +617,31 @@ class _ChatEvaluationAdapter:
         *,
         retrieval_mode: RetrievalMode,
         top_k: int,
+        service_factory: ChatServiceFactory | None = None,
     ) -> None:
         self.service = service
         self.retrieval_mode = retrieval_mode
         self.top_k = top_k
+        self.service_factory = service_factory
         self._answers: dict[str, tuple[ChatAnswer, int, float]] = {}
 
+    @asynccontextmanager
+    async def _service(self) -> AsyncIterator[ChatService]:
+        if self.service_factory is None:
+            yield self.service
+            return
+        async with self.service_factory() as service:
+            yield service
+
     async def retrieve(self, case: EvaluationCase) -> RetrievalResult:
-        answer = await self.service.answer(
-            case.question,
-            explicit_filters=dict(case.expected_filters),
-            retrieval_mode=self.retrieval_mode,
-            retrieval_top_k=self.top_k,
-        )
-        stored_trace = await self.service.get_trace(answer.trace_id)
+        async with self._service() as service:
+            answer = await service.answer(
+                case.question,
+                explicit_filters=dict(case.expected_filters),
+                retrieval_mode=self.retrieval_mode,
+                retrieval_top_k=self.top_k,
+            )
+            stored_trace = await service.get_trace(answer.trace_id)
         token_count = _token_count(stored_trace.token_usage_json if stored_trace else {})
         cost = float(stored_trace.cost) if stored_trace is not None else 0.0
         self._answers[case.question_id] = (answer, token_count, cost)
@@ -360,10 +704,13 @@ class _ChatEvaluationAdapter:
             cost=cost,
             metadata={
                 "trace_id": answer.trace_id,
+                "outcome": answer.outcome,
+                "failure_stage": answer.failure_stage,
+                "failure_category": answer.failure_category,
                 "refusal_reasons": list(answer.refusal_reasons),
                 "conflicts": list(answer.conflicts),
                 "outdated": list(answer.outdated),
-                "hallucination_method": "citation_quote_binding_v1",
+                "hallucination_method": HALLUCINATION_METHOD,
                 "selected_context_chunk_ids": list(answer.selected_context_chunk_ids),
                 "generated_answer": answer.generated_answer,
                 "generated_cited_chunk_ids": list(answer.generated_cited_chunk_ids),
@@ -382,20 +729,26 @@ class _ChatEvaluationAdapter:
 
 def _case(
     question: EvaluationQuestion,
-    additional_filters: dict[str, Any] | None = None,
+    *,
+    protocol: EvaluationProtocol,
+    experiment_filters: dict[str, Any],
 ) -> EvaluationCase:
-    expected_filters = {**question.expected_filters, **(additional_filters or {})}
     return EvaluationCase(
         question_id=question.question_id,
         question=question.question,
         expected_document_ids=frozenset(question.expected_document_ids),
         expected_chunk_ids=frozenset(question.expected_chunk_ids),
         expected_answer_points=frozenset(question.expected_answer_points),
-        expected_filters=expected_filters,
+        # Only the legacy oracle protocol lets Gold filters reach retrieval.
+        expected_filters=request_filters(
+            protocol,
+            gold_filters=question.expected_filters,
+            experiment_filters=experiment_filters,
+        ),
         should_refuse=question.should_refuse,
         difficulty=question.difficulty,
         category=question.category,
-        metadata={"query_type": question.query_type},
+        metadata={"query_type": question.query_type, "protocol": protocol.value},
     )
 
 
@@ -417,6 +770,13 @@ def _question_model(question: EvaluationQuestionInput) -> EvaluationQuestion:
 
 
 def _citation_claims(answer: ChatAnswer, retrieval: RetrievalResult) -> tuple[int, int]:
+    """Lexical claim-overlap proxy against the cited chunks.
+
+    Phase 1 removed the former ``citation_unbound`` check: citation quotes are
+    built by GroundingService as a prefix of the cited chunk itself, so the
+    "quote appears in the chunk" test could never fail.
+    """
+
     if answer.refusal or not answer.citations:
         return 0, 0
     content_by_chunk = {
@@ -426,20 +786,14 @@ def _citation_claims(answer: ChatAnswer, retrieval: RetrievalResult) -> tuple[in
         content_by_chunk.update(
             {hit.chunk_id: hit.content for hit in answer.retrieval_trace.final_results}
         )
-    citation_unbound = any(
-        not _contains_normalized(content_by_chunk.get(citation.chunk_id, ""), citation.quote)
-        for citation in answer.citations
-    )
     cited_text = "\n".join(
         content_by_chunk.get(citation.chunk_id, "") for citation in answer.citations
     )
     claims = _evaluation_claims(answer.answer)
     if not claims:
-        return 1, int(citation_unbound)
+        return 0, 0
     hallucinated = sum(not _independent_claim_supported(claim, cited_text) for claim in claims)
-    if citation_unbound:
-        hallucinated = max(1, hallucinated)
-    return len(claims), min(len(claims), hallucinated)
+    return len(claims), hallucinated
 
 
 def _evaluation_claims(answer: str) -> tuple[str, ...]:
@@ -513,6 +867,22 @@ def _load_report(report_path: Path) -> Any:
     except (OSError, ValueError) as exc:
         raise ValueError(f"evaluation report is unavailable: {exc}") from exc
     return payload
+
+
+def _json_object(value: Any) -> Any:
+    return json.loads(json.dumps(value, ensure_ascii=False, sort_keys=True, default=str))
+
+
+def _diff(recorded: Any, current: Any, path: str = "") -> list[dict[str, Any]]:
+    if isinstance(recorded, dict) and isinstance(current, dict):
+        differences: list[dict[str, Any]] = []
+        for key in sorted(set(recorded) | set(current)):
+            child = f"{path}.{key}" if path else str(key)
+            differences.extend(_diff(recorded.get(key), current.get(key), child))
+        return differences
+    if recorded != current:
+        return [{"path": path, "recorded": recorded, "current": current}]
+    return []
 
 
 def _utc_now() -> datetime:

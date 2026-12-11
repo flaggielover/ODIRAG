@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.routes.chat import get_chat_service
 from app.config import Settings
@@ -17,12 +18,21 @@ from app.errors import AppError, NotFoundError
 from app.repositories.evaluation import EvaluationRepository
 from app.runtime import ApplicationRuntime, resolve_runtime_path
 from app.schemas.evaluation import (
+    EvaluationJobRequest,
     EvaluationMatrixRequest,
     EvaluationMatrixResponse,
+    EvaluationResumeRequest,
     EvaluationRunRequest,
     EvaluationRunResponse,
 )
-from app.services.evaluation import EvaluationApplicationService
+from app.services.evaluation import (
+    RESUMABLE_STATUSES,
+    RUN_STATUS_QUEUED,
+    ChatServiceFactory,
+    EvaluationApplicationService,
+    EvaluationConfigMismatchError,
+)
+from app.tasks.celery_app import celery_app
 
 router = APIRouter(prefix="/evaluations", tags=["evaluations"])
 
@@ -32,6 +42,16 @@ def get_evaluation_service(
     settings: Annotated[Settings, Depends(get_app_settings)],
     runtime: Annotated[ApplicationRuntime, Depends(get_application_runtime)],
 ) -> EvaluationApplicationService:
+    return build_evaluation_service(session, settings, runtime)
+
+
+def build_evaluation_service(
+    session: AsyncSession,
+    settings: Settings,
+    runtime: ApplicationRuntime,
+    *,
+    chat_service_factory: ChatServiceFactory | None = None,
+) -> EvaluationApplicationService:
     return EvaluationApplicationService(
         EvaluationRepository(session),
         get_chat_service(session, settings, runtime),
@@ -40,6 +60,7 @@ def get_evaluation_service(
         rerank_model=getattr(runtime.rerank_provider, "model_name", None),
         default_retrieval_version="hybrid-rrf-rerank-v1",
         default_prompt_version=runtime.grounded_answer_prompt_version,
+        chat_service_factory=chat_service_factory,
     )
 
 
@@ -56,9 +77,91 @@ async def run_evaluation(
 ) -> EvaluationRunResponse:
     try:
         run = await service.run(payload)
+    except EvaluationConfigMismatchError as exc:
+        raise AppError("EVALUATION_CONFIG_CHANGED", str(exc), status_code=409) from exc
     except ValueError as exc:
         raise AppError("INVALID_EVALUATION_REQUEST", str(exc), status_code=422) from exc
     return EvaluationRunResponse.model_validate(run)
+
+
+@router.post("/jobs", response_model=EvaluationRunResponse, status_code=202)
+async def submit_evaluation_job(
+    payload: EvaluationJobRequest,
+    _admin: AdminUser,
+    service: EvaluationServiceDependency,
+) -> EvaluationRunResponse:
+    """Queue an evaluation on the worker; poll GET /evaluations/{id} for progress."""
+
+    run_request = EvaluationRunRequest.model_validate(
+        payload.model_dump(exclude={"concurrency", "case_timeout_seconds", "max_attempts"})
+    )
+    try:
+        run = await service.create_run(run_request, status=RUN_STATUS_QUEUED)
+    except ValueError as exc:
+        raise AppError("INVALID_EVALUATION_REQUEST", str(exc), status_code=422) from exc
+    celery_app.send_task(
+        "odirag.evaluation.execute",
+        args=[run.id],
+        kwargs={
+            "concurrency": payload.concurrency,
+            "case_timeout_seconds": payload.case_timeout_seconds,
+            "max_attempts": payload.max_attempts,
+        },
+    )
+    return EvaluationRunResponse.model_validate(run)
+
+
+@router.post("/{run_id}/resume", response_model=EvaluationRunResponse, status_code=202)
+async def resume_evaluation_job(
+    run_id: int,
+    payload: EvaluationResumeRequest,
+    _admin: AdminUser,
+    service: EvaluationServiceDependency,
+) -> EvaluationRunResponse:
+    run = await service.get_run(run_id)
+    if run is None:
+        raise NotFoundError("Evaluation run", run_id)
+    if run.status not in RESUMABLE_STATUSES:
+        raise AppError(
+            "EVALUATION_NOT_RESUMABLE",
+            f"evaluation run in status {run.status!r} cannot be resumed",
+            status_code=409,
+        )
+    celery_app.send_task(
+        "odirag.evaluation.execute",
+        args=[run.id],
+        kwargs=payload.model_dump(),
+    )
+    return EvaluationRunResponse.model_validate(run)
+
+
+@router.get("/deployment-config", response_model=dict[str, Any])
+async def get_deployment_config(
+    _admin: AdminUser,
+    service: EvaluationServiceDependency,
+) -> dict[str, Any]:
+    """Pipeline snapshot a production-protocol run would be measured against."""
+
+    return service.deployment_config()
+
+
+@router.get("/compare", response_model=dict[str, Any])
+async def compare_evaluations(
+    _user: CurrentUser,
+    service: EvaluationServiceDependency,
+    baseline: Annotated[int, Query(ge=1)],
+    candidate: Annotated[int, Query(ge=1)],
+) -> dict[str, Any]:
+    baseline_run = await service.get_run(baseline)
+    if baseline_run is None:
+        raise NotFoundError("Evaluation run", baseline)
+    candidate_run = await service.get_run(candidate)
+    if candidate_run is None:
+        raise NotFoundError("Evaluation run", candidate)
+    try:
+        return await service.compare(baseline_run, candidate_run)
+    except ValueError as exc:
+        raise AppError("EVALUATIONS_NOT_COMPARABLE", str(exc), status_code=409) from exc
 
 
 @router.post("/matrix", response_model=EvaluationMatrixResponse)
@@ -109,3 +212,17 @@ async def get_evaluation_report(
         return await service.report(run)
     except ValueError as exc:
         raise AppError("EVALUATION_REPORT_UNAVAILABLE", str(exc), status_code=409) from exc
+
+
+@router.get("/{run_id}/config-diff", response_model=dict[str, Any])
+async def get_evaluation_config_diff(
+    run_id: int,
+    _admin: AdminUser,
+    service: EvaluationServiceDependency,
+) -> dict[str, Any]:
+    """Differences between the run's recorded pipeline and the current deployment."""
+
+    run = await service.get_run(run_id)
+    if run is None:
+        raise NotFoundError("Evaluation run", run_id)
+    return await service.config_diff(run)

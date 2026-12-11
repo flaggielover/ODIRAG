@@ -618,7 +618,19 @@ export interface EvaluationRun {
   average_cost: string | number | null
   result_path: string | null
   created_at: string
+  status?: string
+  protocol?: EvaluationProtocol | null
+  config_fingerprint?: string | null
+  dataset_version?: string | null
+  corpus_version?: string | null
+  code_version?: string | null
+  completed_question_count?: number
+  failed_question_count?: number
+  heartbeat_at?: string | null
+  error_summary?: string | null
 }
+
+export type EvaluationProtocol = 'production' | 'legacy_oracle_filters'
 
 export interface EvaluationQuestionInput {
   question_id: string
@@ -642,7 +654,8 @@ export interface EvaluationRunInput {
   category?: string | null
   retrieval_version?: string | null
   prompt_version?: string | null
-  top_k: number
+  top_k?: number | null
+  protocol?: EvaluationProtocol
 }
 
 export interface EvaluationReport {
@@ -653,6 +666,9 @@ export interface EvaluationReport {
   cases?: Array<Record<string, unknown>>
   artifacts: Record<string, string>
   measurement_notes?: string[]
+  metadata?: Record<string, unknown>
+  outcome_breakdown?: Record<string, unknown>
+  confidence_intervals?: Record<string, { successes: number; n: number; low: number; high: number }>
 }
 
 export interface Experiment {
