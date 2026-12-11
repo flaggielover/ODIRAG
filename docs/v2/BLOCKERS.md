@@ -70,3 +70,18 @@
 - worker 需要加载 `app.tasks.evaluation`，已加入 `celery_app.include`。beat 新增 `mark-stale-evaluations` 任务，周期 300 秒。
 - 镜像构建时传入 `--build-arg ODIRAG_SOURCE_REVISION=<sha>`，否则 `code_version` 会退回 git 或 `unknown`。
 - 新的 CSP 去掉了 `https:` 图片和 `ws:`/`wss:` 连接。前端代码中没有 WebSocket 或外部图片的使用（已 grep 确认），但 CDN 或第三方嵌入如果依赖这些来源，会被拦截。
+
+---
+
+# Phase 1.5 阻塞项（更新）
+
+| 编号 | 阻塞 | 影响 | 本阶段的替代做法 | 解除条件 |
+| --- | --- | --- | --- | --- |
+| B-08 | 模型站点（huggingface.co、hf-mirror.com、modelscope.cn）不可访问；没有 torch，没有 GPU（4 vCPU / 15 GB） | NLI、cross-encoder 和 LLM 判定器都**没有运行**；模型许可证与参数量未核对 | 适配器加 toy backend 测试管道；研究脚本把无法运行的方法报告为 not run | 提供可以离线加载的模型目录，或允许访问模型站点；需要 GPU 时提供 Colab 或工作站 |
+| B-09 | 没有 Docker | `deploy/local/compose.yml` 没有启动过；容器构建交给 CI | 用 apt 安装的 PostgreSQL 16.15 与 Redis 7.0.15 做真实验证 | 在有 Docker 的机器上执行 `make experiment-up` 和 `make experiment-health` |
+| B-10 | 没有 Qdrant 服务；本会话不能下载 Qdrant 发行包（仓库访问范围限制） | Qdrant scroll（`list_point_summaries`）、一致性全量核对的向量部分、Qdrant 客户端复用都未验证 | 内存向量库加接口测试，标注为模拟或未验证 | 在实验栈中启动 Qdrant v1.14.1，运行 `scripts/index/check_consistency.py`，并补一个集成测试 |
+| B-11 | 没有人工标注员（延续 B-04） | Benchmark V2 test 集为空；κ 无法计算；校验器只有单一作者的合成数据 | 标注、分歧与仲裁工具已就绪 | 至少两名标注员和一名仲裁者，按 LOCAL_EXPERIMENT_GUIDE §5 执行 |
+| B-12 | 没有真实模型与真实语料（延续 B-02、B-03） | enforce 模式的安全效果、检索与生成的实际效果都没有数字 | 确定性 provider，只用于验证管线 | 在预发环境配置模型服务和脱敏语料，运行 `make experiment-eval` |
+| B-13 | 没有生产规模的 PG | 迁移 0015 在大表上的耗时与锁表时间未知（列为可空，预计只改元数据，但未测） | 本地 PG 上做了迁移往返 | 在生产数据副本上执行 `alembic upgrade head` 并计时 |
+
+B-01 更新：PostgreSQL CI 已经存在（`postgres-integration.yml`，本阶段增加了 Redis 服务）。原文中“PostgreSQL 不在 CI 覆盖范围内”一句已经过时。

@@ -151,3 +151,63 @@
 
 `docs/v2/results/verifier_shadow_offline_v0.json` 中的 `code_version` 是实验运行时记录的旧哈希 `95a53c7…`。它对应新提交 `4b5d6af`，两者文件树相同。这是原始实验输出，因此保留原值不改。
 
+
+---
+
+# Phase 1.5 实施进度（Deep Hardening & Research Preparation）
+
+- 基线：PR #5 未合并，master 没有变化。因此 Phase 1.5 在同一分支上紧接 Phase 1 的提交继续开发，没有重做或重复任何已有提交。未修改 master，未部署。
+- 验证细节见 `PHASE_1_5_VALIDATION.md`，指标规范见 `METRIC_SPECIFICATION.md`，校验器研究见 `VERIFIER_RESEARCH.md`，本地实验环境见 `LOCAL_EXPERIMENT_GUIDE.md`。
+
+## 提交一览
+
+| 提交 | 任务 | 内容 |
+| --- | --- | --- |
+| `099e883` | A | 评测执行租约（CAS 认领与续租）、兄弟用例取消、软超时致命、失败状态如实记录；迁移 0015 |
+| `7509523` | A / G | shadow 校验器的超时真正生效（线程执行、记忆化、输入上限） |
+| `44b5ace` | A | output-safety-v2 按 marked 语法判定（误拒 5→1）；管线指纹 schema 2 |
+| `c66552b` | A | 可选的 PG 测试库、`pg_integration.sh`、PG CI；修复只在 PG 上出现的 resume 竞态 |
+| `d540bac` | A | CI runner 固定为 ubuntu-24.04 |
+| `6bf6c68` | B | metric spec 2：区分阶段与级别、明确样本规则、簇统计 |
+| `b923e45` | B | 记录融合列表的实际深度 |
+| `9d2173c` | C | 语料清单、索引一致性检查、BM25 快照 schema 2、`.prev` 保留 |
+| `8e161d5`, `20cf987` | D | 不可信检索内容策略（默认 off）及筛查结果 |
+| `8a3a383`, `4ddba6a` | E | NLI 适配器、现象开发集、研究脚本及结果（只有 lexical 与 rules） |
+| `0de85e9` | B / F | κ 在 p_e=1 时无定义 |
+| `b407344` | F | 盲标、分歧与仲裁工作流 |
+| `c5b42b3` | F | 脱敏的语料导出，以及带校验的导入 |
+| `1048cdb` | F | 一键本地评测与 HTML 报告、实验环境健康检查 |
+| `29b6a83` | F | 本地实验 compose（只监听 loopback）、env 模板、Makefile 目标 |
+| `425b8bb`, `4b9dac9` | G | BM25 倒排打分（结果逐位相同）及基准结果 |
+| `8e2e15e` | B | metric spec 2.1.0：文档级截断修正 |
+| `8ba1ba9`, `2f79a92` | G | Redis 嵌入缓存：每个事件循环复用一个客户端，批量往返；PG workflow 增加 Redis 服务 |
+| `7792cf6`, `50766ff` | G / C | BM25 重建放到线程、串行化，只读取需要的列；PG 实测结果 |
+| `b4d3774` | A | 测试与环境变量和 `.env` 隔离；迁移步骤放进子 shell |
+| `5587165` | A | 健康检查使用独立连接，超时不再破坏调用方的 session |
+| `0ab5c07` | A | 评测中单题失败回滚共享 session 后，run 不再因 MissingGreenlet 失败（Codex 审查意见） |
+| `30bbda9` | A / C | 语料变化后拒绝把旧 checkpoint 与新结果混合（Codex 审查意见） |
+| `80f7dab` | A | 按 cause 重试 provider 的瞬时故障（Codex 审查意见） |
+| `e2f6c7f` | B | McNemar 精确检验不再溢出（Codex 审查意见） |
+| 本提交 | 文档 | Phase 1.5 文档 |
+
+## 状态
+
+| 任务 | 状态 |
+| --- | --- |
+| A 逆向审查 | 完成。自查发现并修复 9 个缺陷，其中 3 个只在 PostgreSQL 上出现；另外复现并修复了 PR #5 上 Codex 审查指出的 4 个缺陷。没有在生产 PG 上验证 |
+| B 指标 | 完成：spec 2.1.0；统计方法的期望值全部手算 |
+| C 语料与索引一致性 | 完成；Qdrant 部分未验证 |
+| D 提示注入 | 实验功能，默认关闭；第二组只命中 4/12，属于弱信号 |
+| E 校验器研究 | 接口与研究脚本完成；NLI 未运行（没有模型） |
+| F 本地实验环境 | 脚本已实际运行；compose 未运行（没有 Docker） |
+| G 性能与架构 | 4 项改进有实测；Qdrant 客户端复用只给出建议 |
+
+## 未完成或延后（更新）
+
+| 项目 | 状态 |
+| --- | --- |
+| D-05 Recall@10 截断 | **已修**（spec 2 / 2.1.0）。Phase 1 的 DL-11 中关于这一项的“暂不修”由本阶段取代 |
+| D-05 子串匹配 | 已降为诊断指标；语义匹配仍依赖人工标注 |
+| S-01 不可信数据声明 | 以实验开关形式实现（默认 off）；启用前需要真实模型评测（DL-18） |
+| Qdrant 客户端复用（G-5） | 建议，未实施：没有服务可供验证 |
+| 多进程 BM25 一致性（R-06） | 可以检测，没有改架构 |
