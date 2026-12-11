@@ -59,6 +59,7 @@ data/performance/*
 !data/evaluation/evaluation_results.json
 !data/evaluation/phase_j_draft.json
 !data/evaluation/phase_ab_benchmark.json
+!data/evaluation/v2/
 !data/evaluation/runs/
 data/evaluation/runs/*
 !data/evaluation/runs/.gitkeep
