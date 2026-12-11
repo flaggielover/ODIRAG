@@ -20,7 +20,9 @@ def _question(qid: str, **overrides: Any) -> dict[str, Any]:
         "expected_document_ids": ["doc-1"],
         "expected_chunk_ids": ["c-1"],
         "expected_answer_points": ["research funding"],
+        "gold_expected_filters": {},
         "expected_filters": {},
+        "retrieval_filters": {},
         "should_refuse": False,
         "refused": False,
         "metrics": {"chunk_hit": 1.0, "document_hit": 1.0, "refusal_correct": 1.0},
@@ -80,7 +82,16 @@ def test_same_id_with_changed_gold_labels_is_not_paired() -> None:
     _assert_edited_is_excluded(
         _pair(expected_answer_points=["equipment grants"]), "changed_question_ids"
     )
-    _assert_edited_is_excluded(_pair(expected_filters={"region": "north"}), "changed_question_ids")
+    _assert_edited_is_excluded(
+        _pair(gold_expected_filters={"region": "north"}), "changed_question_ids"
+    )
+
+
+def test_runtime_retrieval_filters_are_not_part_of_the_item() -> None:
+    # P2-03-R: same Gold labels, different filters reaching retrieval (another
+    # experiment configuration or protocol): still the same item.
+    comparison = _pair(expected_filters={"region": "north"}, retrieval_filters={"region": "north"})
+    assert comparison["paired_question_count"] == 3
 
 
 def test_an_item_that_cannot_be_verified_is_not_reported_as_a_strict_pair() -> None:
@@ -96,6 +107,9 @@ def test_an_item_that_cannot_be_verified_is_not_reported_as_a_strict_pair() -> N
     )
     comparison = compare_reports(baseline, candidate, iterations=50)
     assert comparison["excluded_from_pairing"]["unverifiable_question_ids"] == ["edited"]
+    assert comparison["excluded_from_pairing"]["unverifiable_reasons"] == {
+        "edited": "baseline report lacks question"
+    }
     assert comparison["paired"]["chunk_hit"]["n"] == 2
 
 
@@ -105,6 +119,7 @@ def test_identical_items_pair_and_label_order_does_not_matter() -> None:
     assert comparison["excluded_from_pairing"] == {
         "changed_question_ids": [],
         "unverifiable_question_ids": [],
+        "unverifiable_reasons": {},
     }
     assert item_fingerprint(_question("x", expected_chunk_ids=["a", "b"])) == item_fingerprint(
         _question("x", expected_chunk_ids=["b", "a"])

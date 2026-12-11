@@ -10,6 +10,16 @@ the question text and every Gold label must be identical (``item_fingerprint``).
 Questions that share an id but differ, or whose report lacks those fields,
 are listed in ``excluded_from_pairing`` and left out of every paired
 statistic.
+
+Item identity v2 (P2-03-R): the Gold filter labels are read from
+``gold_expected_filters``. The report field ``expected_filters`` holds the
+filters retrieval actually received (experiment filters, plus Gold filters
+under the legacy oracle protocol); it describes the experiment, not the item,
+and is not part of the identity. Reports written before
+``gold_expected_filters`` existed cannot prove item identity: their questions
+are unverifiable. Identity says two results measure the same item; whether
+two runs are comparable experiments (protocol, corpus, configuration) is
+decided separately.
 """
 
 from __future__ import annotations
@@ -32,14 +42,18 @@ from app.evaluation.statistics import (
 
 BOOTSTRAP_ITERATIONS = 2000
 
+# Version of the item identity rule below; reported with every comparison.
+# 1: used ``expected_filters`` (the runtime retrieval filters) as a label.
+ITEM_IDENTITY_VERSION = 2
 # Report fields that define an evaluation item: what is asked and what counts
-# as correct. Present in every report question payload since 85d4bdb.
+# as correct. Runtime settings (retrieval_filters / expected_filters, top_k,
+# protocol) are deliberately absent.
 ITEM_FIELDS = (
     "question",
     "expected_document_ids",
     "expected_chunk_ids",
     "expected_answer_points",
-    "expected_filters",
+    "gold_expected_filters",
     "should_refuse",
 )
 _UNORDERED_FIELDS = frozenset(
@@ -47,10 +61,20 @@ _UNORDERED_FIELDS = frozenset(
 )
 
 
+def missing_item_fields(question: Mapping[str, Any]) -> list[str]:
+    """Identity fields a report question lacks (``gold_expected_filters`` null = unknown)."""
+
+    return [
+        field
+        for field in ITEM_FIELDS
+        if field not in question or (field == "gold_expected_filters" and question[field] is None)
+    ]
+
+
 def item_fingerprint(question: Mapping[str, Any]) -> str | None:
     """Hash of a report question's text and Gold labels; None if any is missing."""
 
-    if any(field not in question for field in ITEM_FIELDS):
+    if missing_item_fields(question):
         return None
     item = {
         field: (
@@ -66,12 +90,13 @@ def item_fingerprint(question: Mapping[str, Any]) -> str | None:
 
 def strict_pairs(
     baseline: Mapping[str, Mapping[str, Any]], candidate: Mapping[str, Mapping[str, Any]]
-) -> tuple[list[str], dict[str, list[str]]]:
+) -> tuple[list[str], dict[str, Any]]:
     """Question ids present in both runs with an identical, verifiable item."""
 
     paired: list[str] = []
     changed: list[str] = []
     unverifiable: list[str] = []
+    reasons: dict[str, str] = {}
     for qid in baseline:
         if qid not in candidate:
             continue
@@ -79,6 +104,14 @@ def strict_pairs(
         right = item_fingerprint(candidate[qid])
         if left is None or right is None:
             unverifiable.append(qid)
+            reasons[qid] = "; ".join(
+                f"{side} report lacks {', '.join(missing)}"
+                for side, missing in (
+                    ("baseline", missing_item_fields(baseline[qid])),
+                    ("candidate", missing_item_fields(candidate[qid])),
+                )
+                if missing
+            )
         elif left != right:
             changed.append(qid)
         else:
@@ -86,6 +119,7 @@ def strict_pairs(
     return paired, {
         "changed_question_ids": sorted(changed),
         "unverifiable_question_ids": sorted(unverifiable),
+        "unverifiable_reasons": dict(sorted(reasons.items())),
     }
 
 
@@ -201,6 +235,7 @@ def compare_reports_v2(
     return {
         "available": True,
         "metric_spec_version": METRIC_SPEC_VERSION,
+        "item_identity_version": ITEM_IDENTITY_VERSION,
         "shared_question_count": sum(1 for qid in left if qid in right),
         "paired_question_count": len(shared),
         "excluded_from_pairing": excluded,
@@ -261,6 +296,7 @@ def compare_reports(
         if _numeric(base_aggregate[key]) and _numeric(cand_aggregate[key])
     }
     return {
+        "item_identity_version": ITEM_IDENTITY_VERSION,
         "shared_question_count": len(shared),
         "paired_question_count": len(verified),
         "excluded_from_pairing": excluded,
@@ -272,7 +308,9 @@ def compare_reports(
         "notes": [
             "Paired statistics use only questions evaluated without runtime error in both runs.",
             "A pair is the same item in both runs: same id, same question text and Gold "
-            "labels. Questions listed in excluded_from_pairing are in no paired statistic.",
+            "labels (gold_expected_filters, not the runtime retrieval filters). Questions "
+            "listed in excluded_from_pairing are in no paired statistic; reports written "
+            "before gold_expected_filters existed are unverifiable.",
             "mcnemar_p is two-sided exact; bootstrap is a seeded 95% CI of candidate - baseline.",
             "Aggregate deltas are descriptive and are not significance tests.",
         ],

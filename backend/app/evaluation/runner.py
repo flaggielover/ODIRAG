@@ -28,11 +28,17 @@ class EvaluationCase:
     expected_chunk_ids: frozenset[str] = frozenset()
     expected_answer_points: frozenset[str] = frozenset()
     expected_citation_ids: frozenset[str] = frozenset()
+    # Filters passed into retrieval for this case (legacy name): under the
+    # production protocol the experiment filters, under legacy_oracle_filters
+    # Gold filters merged with them. A runtime setting, not a label.
     expected_filters: Mapping[str, object] = field(default_factory=dict)
     should_refuse: bool = False
     difficulty: str | None = None
     category: str | None = None
     metadata: Mapping[str, object] = field(default_factory=dict)
+    # The item's Gold filter labels, whatever reached retrieval; None when the
+    # caller does not know them (the report then cannot prove item identity).
+    gold_filters: Mapping[str, object] | None = None
 
 
 @dataclass(frozen=True, slots=True)

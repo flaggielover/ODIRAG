@@ -134,6 +134,7 @@ def _report(rows: list[tuple[str, bool, bool, bool]]) -> dict[str, object]:
                 "expected_document_ids": [],
                 "expected_answer_points": [],
                 "expected_filters": {},
+                "gold_expected_filters": {},
                 "metrics": {"refusal_correct": float(correct), "chunk_hit": 1.0},
                 "evaluation_failed": False,
             }

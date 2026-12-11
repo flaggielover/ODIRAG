@@ -215,7 +215,13 @@ def _question_payload(result: EvaluationQuestionResult) -> dict[str, object]:
         "expected_chunk_ids": sorted(case.expected_chunk_ids),
         "expected_answer_points": sorted(case.expected_answer_points),
         "expected_citation_ids": sorted(result.sample.expected_citation_ids),
+        # Legacy name, kept for compatibility: the filters retrieval received.
         "expected_filters": _json_safe(case.expected_filters),
+        "retrieval_filters": _json_safe(case.expected_filters),
+        # The Gold filter labels (item identity); null when unknown.
+        "gold_expected_filters": (
+            _json_safe(case.gold_filters) if case.gold_filters is not None else None
+        ),
         "should_refuse": case.should_refuse,
         "retrieved_document_ids": list(result.sample.retrieved_document_ids),
         "retrieved_chunk_ids": list(result.sample.retrieved_ids),

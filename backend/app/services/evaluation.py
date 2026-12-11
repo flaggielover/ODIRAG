@@ -990,6 +990,8 @@ def _case(
         difficulty=question.difficulty,
         category=question.category,
         metadata={"query_type": question.query_type, "protocol": protocol.value},
+        # Recorded in the report as a label only; never passed to retrieval here.
+        gold_filters=dict(question.expected_filters or {}),
     )
 
 
