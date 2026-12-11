@@ -17,6 +17,7 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
+from functools import lru_cache
 
 from app.rag.verification.base import Claim, ClaimVerdict, ClaimVerdictLabel
 
@@ -36,8 +37,17 @@ def split_claims(answer: str) -> tuple[Claim, ...]:
     return tuple(Claim(index, part) for index, part in enumerate(item for item in parts if item))
 
 
-def _clauses(text: str) -> list[str]:
-    return [part.strip() for part in _CLAUSE_SEPARATOR.split(text) if part.strip()]
+# The helpers below are pure functions of their text argument and are called
+# once per (claim, evidence) pair with the same evidence texts. Memoizing them
+# (immutable results only) removed the dominant cost of the checks; see
+# scripts/perf/shadow_verifier_latency.py. Bounded caches: inputs are request
+# data, so an unbounded cache would grow with traffic.
+_CACHE_SIZE = 4096
+
+
+@lru_cache(maxsize=_CACHE_SIZE)
+def _clauses(text: str) -> tuple[str, ...]:
+    return tuple(part.strip() for part in _CLAUSE_SEPARATOR.split(text) if part.strip())
 
 
 # --------------------------------------------------------------------------- #
@@ -152,6 +162,7 @@ def parse_chinese_number(text: str) -> float | None:
     return total + section + number if seen else None
 
 
+@lru_cache(maxsize=_CACHE_SIZE)
 def numeric_mentions(text: str) -> tuple[NumericMention, ...]:
     mentions: list[NumericMention] = []
     for match in _ARABIC_MENTION.finditer(text):
@@ -287,17 +298,18 @@ def _polarity(clause: str) -> int:
     return count % 2
 
 
-def _content_bigrams(clause: str) -> set[str]:
+@lru_cache(maxsize=_CACHE_SIZE * 4)
+def _content_bigrams(clause: str) -> frozenset[str]:
     text = _BOUND_EXPRESSIONS.sub(" ", clause)
     for cue in (*_NEGATION_CUES, *_POSITIVE_CUES):
         text = text.replace(cue, " ")
     chars = [char if _CJK.match(char) else " " for char in text]
     joined = "".join(chars)
-    return {
+    return frozenset(
         joined[index : index + 2]
         for index in range(len(joined) - 1)
         if " " not in joined[index : index + 2]
-    }
+    )
 
 
 class NegationPolarityCheck:
@@ -365,13 +377,14 @@ _BINDING = re.compile(
 )
 
 
-def _bindings(text: str) -> list[tuple[str, str]]:
+@lru_cache(maxsize=_CACHE_SIZE)
+def _bindings(text: str) -> tuple[tuple[str, str], ...]:
     found: list[tuple[str, str]] = []
     for match in _BINDING.finditer(text):
         org = re.sub(r"^(?:各地|各级)", "", match.group("org"))
         action = (match.group("verb") + match.group("object"))[:4]
         found.append((org, action))
-    return found
+    return tuple(found)
 
 
 def _same_actor(left: str, right: str) -> bool:

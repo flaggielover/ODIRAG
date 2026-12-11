@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Sequence
 from time import perf_counter
 from typing import Protocol
@@ -46,13 +47,10 @@ class CompositeAnswerVerifier:
     async def verify(self, request: VerificationInput) -> VerificationResult:
         started = perf_counter()
         base_result = await self.base.verify(request)
-        evidence = request.evidence_texts
-        verdicts: list[ClaimVerdict] = []
-        for claim in split_claims(request.answer):
-            for check in self.checks:
-                verdict = check.check(claim, evidence, request.query)
-                if verdict is not None:
-                    verdicts.append(verdict)
+        # The claim checks are synchronous CPU work. Running them in a worker
+        # thread keeps the event loop serving other requests and lets the
+        # caller's timeout (shadow mode) actually bound the added latency.
+        verdicts = await asyncio.to_thread(self._check_claims, request)
         contradicted = [v for v in verdicts if v.label is ClaimVerdictLabel.CONTRADICTED]
         unsupported = [v for v in verdicts if v.label is ClaimVerdictLabel.NOT_SUPPORTED]
         if not base_result.accepted:
@@ -71,3 +69,13 @@ class CompositeAnswerVerifier:
             latency_ms=(perf_counter() - started) * 1000,
             metadata={"base_verifier": base_result.verifier, "base_reason": base_result.reason},
         )
+
+    def _check_claims(self, request: VerificationInput) -> list[ClaimVerdict]:
+        evidence = request.evidence_texts
+        verdicts: list[ClaimVerdict] = []
+        for claim in split_claims(request.answer):
+            for check in self.checks:
+                verdict = check.check(claim, evidence, request.query)
+                if verdict is not None:
+                    verdicts.append(verdict)
+        return verdicts
