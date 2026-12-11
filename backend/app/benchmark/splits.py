@@ -26,6 +26,11 @@ from app.benchmark.schema import (
 from app.benchmark.text import jaccard, shingles
 
 DEFAULT_RATIOS: Mapping[Split, float] = {Split.TRAIN: 0.6, Split.DEV: 0.2, Split.TEST: 0.2}
+# Optional isolation keys (benchmark-v2.1). ``document_family`` links the
+# versions, revisions and interpretations of one policy; ``topic`` keeps a
+# whole policy area out of the other splits (a stricter, topic-level
+# generalisation test). Both are opt-in for the splitter.
+ISOLATION_KEYS = ("document_family", "topic")
 
 
 class _UnionFind:
@@ -45,8 +50,14 @@ class _UnionFind:
 
 
 def leakage_groups(
-    items: Sequence[BenchmarkItem], near_duplicate_threshold: float = 0.85
+    items: Sequence[BenchmarkItem],
+    near_duplicate_threshold: float = 0.85,
+    *,
+    isolate_by: Sequence[str] = (),
 ) -> dict[str, list[BenchmarkItem]]:
+    unknown = set(isolate_by) - set(ISOLATION_KEYS)
+    if unknown:
+        raise ValueError(f"unknown isolation keys: {sorted(unknown)}")
     ids = [item.item_id for item in items]
     union = _UnionFind(ids)
     by_key: dict[str, str] = {}
@@ -65,6 +76,10 @@ def leakage_groups(
             link(f"template:{item.template_family}", item.item_id)
         if item.variant_of is not None and item.variant_of in known:
             union.union(item.variant_of, item.item_id)
+        for key in isolate_by:
+            value = getattr(item, key)
+            if value:
+                link(f"{key}:{value}", item.item_id)
     shingled = [(item.item_id, shingles(item.question)) for item in items]
     for (left, left_set), (right, right_set) in combinations(shingled, 2):
         if jaccard(left_set, right_set) >= near_duplicate_threshold:
@@ -80,6 +95,7 @@ def assign_splits(
     *,
     seed: str,
     ratios: Mapping[Split, float] = DEFAULT_RATIOS,
+    isolate_by: Sequence[str] = (),
 ) -> list[BenchmarkItem]:
     """Return copies of ``items`` with leakage-free, seeded split assignments.
 
@@ -93,7 +109,7 @@ def assign_splits(
     total = sum(ratios.values())
     if total <= 0:
         raise ValueError("ratios must sum to a positive value")
-    groups = leakage_groups(items)
+    groups = leakage_groups(items, isolate_by=isolate_by)
     ordered = sorted(
         groups.items(),
         key=lambda entry: hashlib.sha256(f"{seed}:{entry[0]}".encode()).hexdigest(),
@@ -106,7 +122,10 @@ def assign_splits(
         candidates = [split for split in Split if split is not Split.TEST or test_eligible]
         chosen = max(
             candidates,
-            key=lambda split: (targets[split] - filled[split], -list(Split).index(split)),
+            key=lambda split: (
+                targets[split] - filled[split],
+                -list(Split).index(split),
+            ),
         )
         filled[chosen] += len(members)
         for member in members:
@@ -126,3 +145,68 @@ def _test_eligible(item: BenchmarkItem) -> bool:
     if len({annotation.annotator_id for annotation in item.annotations}) < 2:
         return False
     return not annotations_disagree(item.annotations) or item.adjudication is not None
+
+
+def assign_temporal_splits(
+    items: Sequence[BenchmarkItem],
+    *,
+    seed: str,
+    cutoff: str,
+    isolate_by: Sequence[str] = (),
+) -> tuple[list[BenchmarkItem], dict[str, list[str]]]:
+    """Temporal hold-out: documents published on/after ``cutoff`` are test-only.
+
+    A system tuned on train/dev then never sees a policy published after the
+    cutoff, which is the realistic deployment condition for new policies.
+
+    * Components whose every item is dated before ``cutoff`` are split between
+      train and dev (seeded, leakage-free).
+    * Components whose every item is dated on/after ``cutoff`` go to ``test``
+      when every member is test-eligible; otherwise they are *excluded*, not
+      moved to train/dev, because that would leak the future into tuning.
+    * Components with an undated item, or mixing dates across the cutoff, are
+      excluded too: their side of the cutoff cannot be established.
+
+    Returns the assigned items and the excluded item ids by reason. The caller
+    must report the exclusions.
+    """
+
+    if len(cutoff) != 10 or cutoff[4] != "-" or cutoff[7] != "-":
+        raise ValueError("cutoff must be YYYY-MM-DD")
+    groups = leakage_groups(items, isolate_by=isolate_by)
+    before: list[BenchmarkItem] = []
+    test: list[BenchmarkItem] = []
+    excluded: dict[str, list[str]] = {
+        "undated": [],
+        "straddles_cutoff": [],
+        "not_test_eligible": [],
+    }
+    for members in groups.values():
+        dates = [member.published_on for member in members]
+        ids = sorted(member.item_id for member in members)
+        if any(date is None for date in dates):
+            excluded["undated"].extend(ids)
+            continue
+        late = [str(date) >= cutoff for date in dates]
+        if all(late):
+            if all(_test_eligible(member) for member in members):
+                test.extend(members)
+            else:
+                excluded["not_test_eligible"].extend(ids)
+        elif any(late):
+            excluded["straddles_cutoff"].extend(ids)
+        else:
+            before.extend(members)
+    assigned_before = assign_splits(
+        before,
+        seed=seed,
+        ratios={Split.TRAIN: 0.75, Split.DEV: 0.25},
+        isolate_by=isolate_by,
+    )
+    assigned_test = [
+        BenchmarkItem.model_validate({**item.model_dump(mode="json"), "split": Split.TEST.value})
+        for item in test
+    ]
+    order = {item.item_id: index for index, item in enumerate(items)}
+    assigned = sorted([*assigned_before, *assigned_test], key=lambda item: order[item.item_id])
+    return assigned, {key: sorted(value) for key, value in excluded.items()}

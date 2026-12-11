@@ -8,11 +8,12 @@ report; ``errors`` are blocking (a release must not ship with them),
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from itertools import combinations
 from typing import Any
 
+from app.benchmark.corpus import SourceDocument, span_overlap_f1, verify_spans
 from app.benchmark.schema import (
     FREEFORM_TEMPLATE,
     NON_INDEPENDENT_PROVENANCE,
@@ -57,11 +58,27 @@ def run_checks(
     items: Sequence[BenchmarkItem],
     *,
     near_duplicate_threshold: float = NEAR_DUPLICATE_JACCARD,
+    isolate_by: Sequence[str] = (),
+    temporal_cutoff: str | None = None,
+    documents: Mapping[str, SourceDocument] | None = None,
 ) -> CheckReport:
+    """Run every check.
+
+    ``isolate_by`` declares extra isolation keys (``topic``); document families
+    are always checked when items carry them. ``temporal_cutoff`` declares a
+    temporal hold-out (``assign_temporal_splits``). ``documents`` enables the
+    evidence-span check against the registered corpus.
+    """
+
     report = CheckReport()
     _integrity(items, report)
     _duplicates(items, report, near_duplicate_threshold)
-    _leakage(items, report, near_duplicate_threshold)
+    _leakage(items, report, near_duplicate_threshold, isolate_by)
+    if temporal_cutoff is not None:
+        _temporal(items, report, temporal_cutoff)
+    if documents is not None:
+        _spans(items, report, documents)
+    _coverage(items, report)
     _template_coupling(items, report)
     _agreement(items, report)
     report.stats["item_count"] = len(items)
@@ -90,11 +107,11 @@ def _integrity(items: Sequence[BenchmarkItem], report: CheckReport) -> None:
                 item_id=item.item_id,
                 variant_of=item.variant_of,
             )
-        if not item.should_refuse and not item.evidence_chunk_ids:
+        if not item.should_refuse and not item.evidence_chunk_ids and not item.evidence_spans:
             report.warn("integrity", "answerable item without evidence", item_id=item.item_id)
         if not item.should_refuse and not item.expected_answer_points:
             report.warn("integrity", "answerable item without answer points", item_id=item.item_id)
-        if item.should_refuse and item.evidence_chunk_ids:
+        if item.should_refuse and (item.evidence_chunk_ids or item.evidence_spans):
             report.warn(
                 "integrity",
                 "should_refuse item lists evidence; check the label",
@@ -142,8 +159,13 @@ def _near_duplicate_pairs(
     return pairs
 
 
-def _leakage(items: Sequence[BenchmarkItem], report: CheckReport, threshold: float) -> None:
-    families = _variant_families(items)
+def _leakage(
+    items: Sequence[BenchmarkItem],
+    report: CheckReport,
+    threshold: float,
+    isolate_by: Sequence[str] = (),
+) -> None:
+    variant_roots = _variant_families(items)
     findings: Counter[str] = Counter()
 
     def check_groups(kind: str, groups: dict[str, set[tuple[str, str]]]) -> None:
@@ -162,16 +184,26 @@ def _leakage(items: Sequence[BenchmarkItem], report: CheckReport, threshold: flo
     documents: dict[str, set[tuple[str, str]]] = defaultdict(set)
     templates: dict[str, set[tuple[str, str]]] = defaultdict(set)
     variants: dict[str, set[tuple[str, str]]] = defaultdict(set)
+    families: dict[str, set[tuple[str, str]]] = defaultdict(set)
+    topics: dict[str, set[tuple[str, str]]] = defaultdict(set)
     for item in items:
         member = (item.split.value, item.item_id)
+        if item.document_family:
+            families[item.document_family].add(member)
+        if item.topic:
+            topics[item.topic].add(member)
         for document_id in item.source_document_ids:
             documents[document_id].add(member)
         if item.template_family != FREEFORM_TEMPLATE:
             templates[item.template_family].add(member)
-        variants[families[item.item_id]].add(member)
+        variants[variant_roots[item.item_id]].add(member)
     check_groups("source document", documents)
     check_groups("template family", templates)
     check_groups("variant family", variants)
+    # Versions and interpretations of one policy share wording and facts.
+    check_groups("document family", families)
+    if "topic" in isolate_by:
+        check_groups("topic", topics)
     for left, right, score in _near_duplicate_pairs(items, threshold):
         if left.split is not right.split:
             findings["near-duplicate"] += 1
@@ -183,8 +215,15 @@ def _leakage(items: Sequence[BenchmarkItem], report: CheckReport, threshold: flo
                 jaccard=round(score, 3),
             )
     report.stats["leakage"] = dict(sorted(findings.items()))
+    group_keys = (("document_family",) if families else ()) + (
+        ("topic",) if "topic" in isolate_by else ()
+    )
     sizes = sorted(
-        (len(members) for members in leakage_groups(items, threshold).values()), reverse=True
+        (
+            len(members)
+            for members in leakage_groups(items, threshold, isolate_by=group_keys).values()
+        ),
+        reverse=True,
     )
     # Items in one group share a document, template or variant family and are
     # not independent observations: this is the effective sample size bound.
@@ -192,6 +231,87 @@ def _leakage(items: Sequence[BenchmarkItem], report: CheckReport, threshold: flo
         "groups": len(sizes),
         "largest_group": sizes[0] if sizes else 0,
         "singleton_groups": sum(size == 1 for size in sizes),
+    }
+
+
+def _temporal(items: Sequence[BenchmarkItem], report: CheckReport, cutoff: str) -> None:
+    violations = 0
+    for item in items:
+        late = item.published_on is not None and item.published_on >= cutoff
+        if item.split is Split.TEST and not late:
+            violations += 1
+            report.error(
+                "temporal",
+                "test item is not dated on/after the temporal cutoff",
+                item_id=item.item_id,
+                published_on=item.published_on,
+            )
+        elif item.split is not Split.TEST and (item.published_on is None or late):
+            violations += 1
+            report.error(
+                "temporal",
+                "train/dev item is undated or dated on/after the temporal cutoff",
+                item_id=item.item_id,
+                published_on=item.published_on,
+            )
+    report.stats["temporal"] = {"cutoff": cutoff, "violations": violations}
+
+
+def _spans(
+    items: Sequence[BenchmarkItem],
+    report: CheckReport,
+    documents: Mapping[str, SourceDocument],
+) -> None:
+    problems = verify_spans(items, documents)
+    for problem in problems:
+        report.error("evidence_span", "evidence span does not match the corpus", **problem)
+    unregistered = sorted(
+        {
+            document_id
+            for item in items
+            for document_id in item.source_document_ids
+            if document_id not in documents
+        }
+    )
+    if unregistered:
+        report.warn(
+            "evidence_span",
+            "items cite documents that are not registered in the corpus",
+            document_ids=unregistered[:20],
+            count=len(unregistered),
+        )
+    report.stats["evidence_spans"] = {
+        "items_with_spans": sum(bool(item.evidence_spans) for item in items),
+        "spans": sum(len(item.evidence_spans or ()) for item in items),
+        "problems": len(problems),
+    }
+
+
+def _coverage(items: Sequence[BenchmarkItem], report: CheckReport) -> None:
+    """Distribution over question types and expected behaviours (v2.1 fields)."""
+
+    typed = [item for item in items if item.question_type is not None]
+    if not typed:
+        return
+    report.stats["coverage"] = {
+        "question_type": dict(sorted(Counter(str(item.question_type) for item in typed).items())),
+        "expected_behavior": dict(
+            sorted(
+                Counter(
+                    item.expected_behavior.value if item.expected_behavior else "unset"
+                    for item in items
+                ).items()
+            )
+        ),
+        "answerability_scope": dict(
+            sorted(
+                Counter(
+                    (item.answerability_scope.value if item.answerability_scope else "unset")
+                    for item in items
+                ).items()
+            )
+        ),
+        "untyped_items": len(items) - len(typed),
     }
 
 
@@ -279,6 +399,8 @@ def _template_coupling(items: Sequence[BenchmarkItem], report: CheckReport) -> N
 def _agreement(items: Sequence[BenchmarkItem], report: CheckReport) -> None:
     pairs_refuse: list[tuple[bool, bool]] = []
     pairs_verdict: list[tuple[str, str]] = []
+    pairs_type: list[tuple[str, str]] = []
+    span_f1: list[float] = []
     disagreements: list[str] = []
     unadjudicated: list[str] = []
     for item in items:
@@ -287,6 +409,15 @@ def _agreement(items: Sequence[BenchmarkItem], report: CheckReport) -> None:
         first, second = item.annotations[0], item.annotations[1]
         pairs_refuse.append((first.should_refuse, second.should_refuse))
         pairs_verdict.append((first.verdict, second.verdict))
+        if first.question_type is not None and second.question_type is not None:
+            pairs_type.append((first.question_type.value, second.question_type.value))
+        if first.evidence_spans is not None and second.evidence_spans is not None:
+            score = span_overlap_f1(
+                [(span.document_id, span.start, span.end) for span in first.evidence_spans],
+                [(span.document_id, span.start, span.end) for span in second.evidence_spans],
+            )
+            if score is not None:
+                span_f1.append(score)
         if annotations_disagree(item.annotations):
             disagreements.append(item.item_id)
             if item.adjudication is None:
@@ -297,6 +428,10 @@ def _agreement(items: Sequence[BenchmarkItem], report: CheckReport) -> None:
         "unadjudicated_disagreements": len(unadjudicated),
         "kappa_should_refuse": _kappa(pairs_refuse),
         "kappa_verdict": _kappa(pairs_verdict),
+        # benchmark-v2.1: agreement on question type and on evidence location.
+        "kappa_question_type": _kappa(pairs_type),
+        "evidence_span_f1_mean": (sum(span_f1) / len(span_f1)) if span_f1 else None,
+        "evidence_span_pairs": len(span_f1),
     }
     report.stats["agreement"] = stats
     if unadjudicated:
