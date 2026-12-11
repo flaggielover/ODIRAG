@@ -92,3 +92,7 @@ Thumbs.db
 .idea/
 .vscode/
 *.swp
+
+# Local experiment environment (deploy/local)
+deploy/local/experiment.env
+data/experiment/
