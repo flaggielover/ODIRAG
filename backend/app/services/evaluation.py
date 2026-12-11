@@ -1,15 +1,18 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import uuid
 from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import asdict, dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from statistics import mean
 from typing import Any
+
+import structlog
 
 from app.evaluation import (
     ChatResult,
@@ -33,6 +36,7 @@ from app.evaluation.protocol import (
     request_filters,
 )
 from app.evaluation.runner import (
+    FATAL_ERRORS,
     EvaluationQuestionResult,
     question_result_from_json,
     question_result_to_json,
@@ -50,6 +54,8 @@ from app.schemas.evaluation import (
 from app.services.chat import ChatAnswer, ChatService
 
 HALLUCINATION_METHOD = "lexical_claim_overlap_proxy_v2"
+_logger = structlog.get_logger(__name__)
+
 RUN_STATUS_QUEUED = "queued"
 RUN_STATUS_RUNNING = "running"
 RUN_STATUS_COMPLETED = "completed"
@@ -63,6 +69,24 @@ ChatServiceFactory = Callable[[], AbstractAsyncContextManager[ChatService]]
 
 class EvaluationConfigMismatchError(ValueError):
     """The pipeline differs from the one a run was started with."""
+
+
+class EvaluationNotClaimableError(ValueError):
+    """The run is owned by a live execution or has already finished."""
+
+
+class EvaluationLeaseLostError(RuntimeError):
+    """Another execution took over this run (or it was marked interrupted)."""
+
+
+# Exceptions after which a run is resumable rather than failed: the process or
+# task was stopped, the questions themselves did not fail.
+_INTERRUPTING_ERRORS: tuple[type[BaseException], ...] = (
+    asyncio.CancelledError,
+    KeyboardInterrupt,
+    SystemExit,
+    *FATAL_ERRORS,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,6 +109,7 @@ class EvaluationApplicationService:
         default_retrieval_version: str,
         default_prompt_version: str,
         chat_service_factory: ChatServiceFactory | None = None,
+        stale_after_seconds: float = 900.0,
     ) -> None:
         self.repository = repository
         self.chat_service = chat_service
@@ -97,6 +122,9 @@ class EvaluationApplicationService:
         self.rerank_model = rerank_model
         self.default_retrieval_version = default_retrieval_version
         self.default_prompt_version = default_prompt_version
+        # A running run whose heartbeat is older than this may be claimed by
+        # another execution (its worker is presumed dead).
+        self.stale_after_seconds = stale_after_seconds
 
     async def run(
         self,
@@ -113,6 +141,7 @@ class EvaluationApplicationService:
             experiment_id=experiment_id,
             run_metadata=run_metadata,
             additional_filters=additional_filters,
+            status=RUN_STATUS_QUEUED,
         )
         return await self.execute(run, options=options)
 
@@ -123,7 +152,7 @@ class EvaluationApplicationService:
         experiment_id: int | None = None,
         run_metadata: dict[str, object] | None = None,
         additional_filters: dict[str, Any] | None = None,
-        status: str = RUN_STATUS_RUNNING,
+        status: str = RUN_STATUS_QUEUED,
     ) -> EvaluationRun:
         """Resolve questions and persist a run with its full configuration snapshot."""
 
@@ -256,21 +285,32 @@ class EvaluationApplicationService:
             for question in ordered
         ]
         cases_by_id = {case.question_id: case for case in cases}
-        completed = {
-            row.question_id: question_result_from_json(
-                cases_by_id[row.question_id], row.result_json
-            )
-            for row in await self.repository.list_question_results(run.id)
-            if row.status == "completed" and row.question_id in cases_by_id
-        }
 
-        run.status = RUN_STATUS_RUNNING
-        run.started_at = run.started_at or _utc_now()
-        run.heartbeat_at = _utc_now()
-        run.error_summary = None
-        await self.repository.commit()
+        # Take ownership atomically. A duplicate Celery delivery, a second
+        # resume or a request racing a worker loses here and changes nothing.
+        token = uuid.uuid4().hex
+        claimed = await self.repository.claim_run(
+            run.id,
+            token=token,
+            claimable_statuses=tuple(RESUMABLE_STATUSES),
+            stale_before=_utc_now() - timedelta(seconds=self.stale_after_seconds),
+        )
+        if not claimed:
+            await self.repository.refresh(run)
+            raise EvaluationNotClaimableError(
+                f"evaluation run {run.id} in status {run.status!r} is owned by a live "
+                "execution or finished and cannot be executed"
+            )
+        await self.repository.refresh(run)
+
+        async def require_lease() -> None:
+            if not await self.repository.renew_lease(run.id, token=token):
+                raise EvaluationLeaseLostError(
+                    f"evaluation run {run.id} is no longer owned by this execution"
+                )
 
         async def checkpoint(result: EvaluationQuestionResult) -> None:
+            await require_lease()
             await self.repository.save_question_result(
                 run,
                 question_id=result.case.question_id,
@@ -297,6 +337,15 @@ class EvaluationApplicationService:
             on_result=checkpoint,
         )
         try:
+            # Loaded after the claim: checkpoints written by a previous owner
+            # up to the moment it lost the run are all visible here.
+            completed = {
+                row.question_id: question_result_from_json(
+                    cases_by_id[row.question_id], row.result_json
+                )
+                for row in await self.repository.list_question_results(run.id)
+                if row.status == "completed" and row.question_id in cases_by_id
+            }
             result = await runner.run(
                 cases,
                 run_name=run.run_name,
@@ -325,6 +374,7 @@ class EvaluationApplicationService:
             await self._record_lineage(run.id, result)
             aggregate = asdict(result.aggregate)
             average_latency = mean(question.sample.latency_ms for question in result.questions)
+            await require_lease()
             await self.repository.finish_run(
                 run,
                 aggregate=aggregate,
@@ -341,7 +391,7 @@ class EvaluationApplicationService:
             run.heartbeat_at = _utc_now()
             await self.repository.commit()
         except BaseException as exc:
-            await self._mark_failed(run, exc)
+            await self._end_execution(run, token, exc)
             raise
         return run
 
@@ -428,6 +478,20 @@ class EvaluationApplicationService:
         options = options or EvaluationExecutionOptions()
         if options.concurrency > 1 and self.chat_service_factory is None:
             raise ValueError("concurrency > 1 requires a per-case chat service factory")
+        if options.case_timeout_seconds is not None:
+            # Heartbeats are written per finished question. If one question may
+            # legitimately take longer than the stale window, a healthy worker
+            # would be presumed dead and its run taken over.
+            backoff = sum(
+                options.retry_backoff_seconds * (2**attempt)
+                for attempt in range(options.max_attempts - 1)
+            )
+            worst_case = options.case_timeout_seconds * options.max_attempts + backoff
+            if worst_case >= self.stale_after_seconds:
+                raise ValueError(
+                    f"case timeout x attempts ({worst_case:.0f}s) must stay below the "
+                    f"stale-run window ({self.stale_after_seconds:.0f}s)"
+                )
         return options
 
     def _measured_fingerprint(self, config: dict[str, Any]) -> str:
@@ -442,18 +506,43 @@ class EvaluationApplicationService:
         }
         return canonical_fingerprint(measured)
 
-    async def _mark_failed(self, run: EvaluationRun, exc: BaseException) -> None:
+    async def _end_execution(self, run: EvaluationRun, token: str, exc: BaseException) -> None:
+        """Record why an execution stopped, only if it still owns the run.
+
+        Interruptions (cancellation, worker shutdown, Celery soft time limit)
+        leave the run resumable; other errors mark it failed (also resumable,
+        but visibly so). A lost lease writes nothing: the new owner's state
+        must not be overwritten.
+        """
+
+        # Read before the rollback: rolling back expires ``run``, and loading an
+        # expired attribute here would need implicit IO (MissingGreenlet). The
+        # Phase 1 version read ``run.id`` after the rollback, so a failure in
+        # the middle of a transaction left the run "running" without a trace.
+        run_id = run.id
         try:
             await self.repository.rollback()
-            refreshed = await self.repository.get_run(run.id)
-            if refreshed is None:
+            if isinstance(exc, EvaluationLeaseLostError):
                 return
-            refreshed.status = RUN_STATUS_FAILED
-            refreshed.error_summary = f"{exc.__class__.__name__}:{classify_error(exc)}"[:512]
-            refreshed.heartbeat_at = _utc_now()
-            await self.repository.commit()
-        except Exception:
-            return
+            status = (
+                RUN_STATUS_INTERRUPTED
+                if isinstance(exc, _INTERRUPTING_ERRORS)
+                else RUN_STATUS_FAILED
+            )
+            await self.repository.release_run(
+                run_id,
+                token=token,
+                status=status,
+                error_summary=f"{exc.__class__.__name__}:{classify_error(exc)}"[:512],
+            )
+        except Exception as record_exc:
+            # The stale-run sweep will still mark the run interrupted.
+            _logger.warning(
+                "evaluation_run_end_not_recorded",
+                evaluation_run_id=run_id,
+                error_type=record_exc.__class__.__name__,
+                error_category=classify_error(record_exc),
+            )
 
     async def run_matrix(self, request: EvaluationMatrixRequest) -> dict[str, Any]:
         questions = await self._resolve_questions(
@@ -483,7 +572,7 @@ class EvaluationApplicationService:
                     "matrix_question_ids": question_ids,
                 },
                 additional_filters=None,
-                status=RUN_STATUS_RUNNING,
+                status=RUN_STATUS_QUEUED,
             )
             run = await self.execute(run)
             report = await self.report(run)

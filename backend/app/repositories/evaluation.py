@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import (
@@ -156,6 +156,95 @@ class EvaluationRepository:
         run.heartbeat_at = datetime.now(UTC)
         await self.session.flush()
         return row
+
+    async def claim_run(
+        self,
+        run_id: int,
+        *,
+        token: str,
+        claimable_statuses: Sequence[str],
+        stale_before: datetime,
+    ) -> bool:
+        """Atomically take ownership of a run (compare-and-set).
+
+        A run is claimable when it is in one of ``claimable_statuses`` or is
+        ``running`` with a heartbeat older than ``stale_before`` (its worker
+        died before the stale-run sweep marked it). Exactly one of several
+        concurrent claimers succeeds; the winner's token guards every later
+        write of that execution.
+        """
+
+        now = datetime.now(UTC)
+        result = await self.session.execute(
+            update(EvaluationRun)
+            .where(
+                EvaluationRun.id == run_id,
+                or_(
+                    EvaluationRun.status.in_(tuple(claimable_statuses)),
+                    and_(
+                        EvaluationRun.status == "running",
+                        or_(
+                            EvaluationRun.heartbeat_at.is_(None),
+                            EvaluationRun.heartbeat_at < stale_before,
+                        ),
+                    ),
+                ),
+            )
+            .values(
+                status="running",
+                execution_token=token,
+                heartbeat_at=now,
+                started_at=func.coalesce(EvaluationRun.started_at, now),
+                error_summary=None,
+            )
+            .execution_options(synchronize_session=False)
+        )
+        await self.session.commit()
+        return getattr(result, "rowcount", 0) == 1
+
+    async def renew_lease(self, run_id: int, *, token: str) -> bool:
+        """Heartbeat that succeeds only while ``token`` still owns the running run.
+
+        In PostgreSQL the row lock taken here is held until the caller commits,
+        so a concurrent claim waits and then re-evaluates its condition.
+        """
+
+        result = await self.session.execute(
+            update(EvaluationRun)
+            .where(
+                EvaluationRun.id == run_id,
+                EvaluationRun.execution_token == token,
+                EvaluationRun.status == "running",
+            )
+            .values(heartbeat_at=datetime.now(UTC))
+            .execution_options(synchronize_session=False)
+        )
+        return getattr(result, "rowcount", 0) == 1
+
+    async def release_run(
+        self, run_id: int, *, token: str, status: str, error_summary: str | None
+    ) -> bool:
+        """End an execution with ``status`` if ``token`` still owns it."""
+
+        result = await self.session.execute(
+            update(EvaluationRun)
+            .where(
+                EvaluationRun.id == run_id,
+                EvaluationRun.execution_token == token,
+                EvaluationRun.status == "running",
+            )
+            .values(
+                status=status,
+                error_summary=error_summary,
+                heartbeat_at=datetime.now(UTC),
+            )
+            .execution_options(synchronize_session=False)
+        )
+        await self.session.commit()
+        return getattr(result, "rowcount", 0) == 1
+
+    async def refresh(self, run: EvaluationRun) -> None:
+        await self.session.refresh(run)
 
     async def list_stale_running_runs(self, *, stale_before: datetime) -> list[EvaluationRun]:
         result = await self.session.execute(

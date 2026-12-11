@@ -6,7 +6,7 @@ Create Date: 2026-12-11
 
 Additive. Historical runs are backfilled with protocol=legacy_oracle_filters
 because every run before this revision injected Gold expected_filters into
-retrieval (docs/v2/TECHNICAL_AUDIT.md D-01).
+retrieval (docs/v2/TECHNICAL_AUDIT.md D-02).
 """
 
 from collections.abc import Sequence

@@ -47,7 +47,10 @@ async def _execute(
     from app.api.routes.chat import get_chat_service
     from app.api.routes.evaluations import build_evaluation_service
     from app.services.chat import ChatService
-    from app.services.evaluation import EvaluationExecutionOptions
+    from app.services.evaluation import (
+        EvaluationExecutionOptions,
+        EvaluationNotClaimableError,
+    )
 
     settings = get_settings()
     database = DatabaseManager(settings)
@@ -69,7 +72,12 @@ async def _execute(
                 case_timeout_seconds=case_timeout_seconds,
                 max_attempts=max_attempts,
             )
-            run = await service.resume(run_id, options=options)
+            try:
+                run = await service.resume(run_id, options=options)
+            except EvaluationNotClaimableError:
+                # Redelivered message (acks_late) or a second resume while a
+                # live worker owns the run: nothing to do, nothing changed.
+                return {"run_id": run_id, "status": "skipped_not_claimable"}
             return {
                 "run_id": run.id,
                 "status": run.status,

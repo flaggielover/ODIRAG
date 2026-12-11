@@ -177,6 +177,8 @@ class EvaluationRun(IdMixin, CreatedAtMixin, Base):
     )
     heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     error_summary: Mapped[str | None] = mapped_column(String(512))
+    # Owner of a running execution (see EvaluationRepository.claim_run).
+    execution_token: Mapped[str | None] = mapped_column(String(64))
 
     experiment: Mapped[Experiment | None] = relationship(back_populates="runs")
     lineage_records: Mapped[list[DataLineage]] = relationship(back_populates="evaluation_run")

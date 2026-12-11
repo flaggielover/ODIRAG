@@ -336,7 +336,10 @@ async def test_stale_running_runs_are_marked_interrupted(
         from app.schemas.evaluation import EvaluationRunRequest
 
         run = await service.create_run(
-            EvaluationRunRequest.model_validate({"run_name": "repro-stale", "questions": questions})
+            EvaluationRunRequest.model_validate(
+                {"run_name": "repro-stale", "questions": questions}
+            ),
+            status="running",  # a run whose worker died without a final write
         )
         run.heartbeat_at = datetime.now(UTC) - timedelta(hours=2)
         await session.commit()
@@ -390,3 +393,45 @@ async def test_concurrent_execution_uses_one_session_per_case(
         assert run.status == "completed"
         assert run.completed_question_count == 2
     assert opened == 2
+
+
+async def test_failure_inside_an_open_transaction_marks_the_run_failed(
+    app: FastAPI,
+    client: httpx.AsyncClient,
+    auth_headers: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Phase 1.5 regression: the failure handler read ``run.id`` after a rollback.
+
+    Rolling back expires the ORM object; reading it again needs implicit IO,
+    which raised MissingGreenlet inside the handler, was swallowed, and left
+    the run "running" with no error summary.
+    """
+
+    from app.repositories.evaluation import EvaluationRepository
+    from app.schemas.evaluation import EvaluationRunRequest
+
+    questions = _questions(await _index_documents(app, client, auth_headers))
+
+    async def broken_checkpoint(self, run, **_: Any) -> None:  # type: ignore[no-untyped-def]
+        await self.session.execute(select(EvaluationRun.id).limit(1))  # opens a transaction
+        raise RuntimeError("checkpoint write failed")
+
+    monkeypatch.setattr(EvaluationRepository, "save_question_result", broken_checkpoint)
+    async with app.state.database.session_factory() as session:
+        service = build_evaluation_service(session, app.state.settings, app.state.runtime)
+        run = await service.create_run(
+            EvaluationRunRequest.model_validate(
+                {"run_name": "repro-midtx-failure", "questions": questions}
+            ),
+            status="queued",
+        )
+        run_id = run.id
+        with pytest.raises(RuntimeError, match="checkpoint write failed"):
+            await service.resume(run_id)
+        session.expire_all()
+        stored = await session.get(EvaluationRun, run_id)
+        assert stored is not None
+        assert stored.status == "failed"
+        assert stored.error_summary is not None
+        assert stored.error_summary.startswith("RuntimeError:")

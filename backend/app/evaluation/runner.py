@@ -91,6 +91,25 @@ ResultCallback = Callable[[EvaluationQuestionResult], Awaitable[None]]
 RETRYABLE_ERRORS: tuple[type[BaseException], ...] = (TimeoutError, ConnectionError, OSError)
 
 
+def _default_fatal_errors() -> tuple[type[BaseException], ...]:
+    """Exceptions that must stop the whole run instead of failing one question.
+
+    Celery raises ``SoftTimeLimitExceeded`` (an ``Exception`` subclass) inside
+    whatever code is running when the task's soft limit expires. Recording it
+    as one failed question would let the run continue until the hard limit
+    kills the worker in the middle of a database write.
+    """
+
+    try:
+        from celery.exceptions import SoftTimeLimitExceeded
+    except ImportError:  # pragma: no cover - celery is a runtime dependency
+        return ()
+    return (SoftTimeLimitExceeded,)
+
+
+FATAL_ERRORS: tuple[type[BaseException], ...] = _default_fatal_errors()
+
+
 @dataclass(frozen=True, slots=True)
 class EvaluationRunResult:
     run_name: str
@@ -125,6 +144,7 @@ class EvaluationRunner:
         retry_backoff_seconds: float = 0.5,
         retryable: tuple[type[BaseException], ...] = RETRYABLE_ERRORS,
         on_result: ResultCallback | None = None,
+        fatal_errors: tuple[type[BaseException], ...] = FATAL_ERRORS,
     ) -> None:
         if concurrency < 1:
             raise ValueError("concurrency must be >= 1")
@@ -140,6 +160,7 @@ class EvaluationRunner:
         self.retry_backoff_seconds = retry_backoff_seconds
         self.retryable = retryable
         self.on_result = on_result
+        self.fatal_errors = fatal_errors
 
     async def run(
         self,
@@ -153,6 +174,7 @@ class EvaluationRunner:
         previous = dict(completed or {})
         semaphore = asyncio.Semaphore(self.concurrency)
         callback_lock = asyncio.Lock()
+        stopping = asyncio.Event()
 
         async def execute(case: EvaluationCase) -> EvaluationQuestionResult:
             if case.question_id in previous:
@@ -161,14 +183,34 @@ class EvaluationRunner:
             # written makes concurrency=1 strictly sequential, so callers may
             # share one database session between the pipeline and checkpoints.
             async with semaphore:
-                result = await self._run_case(case)
-                if self.on_result is not None:
-                    async with callback_lock:
-                        await self.on_result(result)
+                # A case waiting for a slot must not start once another case
+                # has failed the run (the release that wakes it can run before
+                # the failure reaches the caller).
+                if stopping.is_set():
+                    raise asyncio.CancelledError()
+                try:
+                    result = await self._run_case(case)
+                    if self.on_result is not None:
+                        async with callback_lock:
+                            await self.on_result(result)
+                except BaseException:
+                    stopping.set()
+                    raise
             return result
 
-        # gather preserves input order, so reports stay deterministic.
-        results = list(await asyncio.gather(*(execute(case) for case in cases)))
+        # Results are collected in input order, so reports stay deterministic.
+        # Unlike a bare gather, a failure in one case (a checkpoint that cannot
+        # be written, a fatal error, cancellation of the run) cancels and awaits
+        # the other in-flight cases before propagating: nothing keeps calling
+        # the pipeline or writing checkpoints after the caller saw the error.
+        tasks = [asyncio.ensure_future(execute(case)) for case in cases]
+        try:
+            results = list(await asyncio.gather(*tasks))
+        except BaseException:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
         finished_at = datetime.now(UTC)
         samples = [result.sample for result in results]
         return EvaluationRunResult(
@@ -220,6 +262,8 @@ class EvaluationRunner:
             else:
                 await asyncio.wait_for(both(), timeout=self.case_timeout_seconds)
         except Exception as exc:
+            if self.fatal_errors and isinstance(exc, self.fatal_errors):
+                raise
             failure = exc
             if retrieval is None:
                 retrieval_latency = self._latency(None, started)
