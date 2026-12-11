@@ -202,6 +202,23 @@ def test_error_budget_validation() -> None:
             "高新技术企业认定条件是什么？能管多少年？",
             ["高新技术企业认定条件是什么", "高新技术企业认定条件能管多少年"],
         ),
+        # A later ellipsis refers to the question just before it.
+        (
+            "工程研究中心办法何时施行？另外，智能工厂梯度培育分成哪几个层级？依据的是什么文件？",
+            [
+                "工程研究中心办法何时施行",
+                "智能工厂梯度培育分成哪几个层级",
+                "智能工厂梯度培育依据的是什么文件",
+            ],
+        ),
+        # A bare pronoun is replaced by the previous topic.
+        (
+            "消防设计审查验收实施细则什么时候起施行？它依据的是哪个部门规章？",
+            [
+                "消防设计审查验收实施细则什么时候起施行",
+                "消防设计审查验收实施细则依据的是哪个部门规章",
+            ],
+        ),
         # Own time constraint: kept as written.
         (
             "某市政策从哪天起施行？另外，2025年还适用吗？",

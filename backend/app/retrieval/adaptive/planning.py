@@ -4,10 +4,11 @@ All rewrites are deterministic and conservative. Every sub-query keeps words
 of the original query only (no invented entities), so a rewrite can narrow or
 split the question but cannot change what is asked.
 
-Topic inheritance (R8-02). A follow-up question is completed with the first
-question's topic only when it is a clear ellipsis: it opens with a predicate or
-interrogative (no subject of its own) and carries none of its own region, time,
-negation, comparison, identifier or subject constraints. ``X呢`` follow-ups
+Topic inheritance (R8-02). A follow-up question is completed with the topic of
+the question before it (as completed) only when it is a clear ellipsis: it opens
+with a predicate, an interrogative or a bare pronoun (它/其, which is replaced)
+and carries none of its own region, time, negation, comparison, identifier or
+subject constraints. ``X呢`` follow-ups
 whose ``X`` is a region or a time replace that slot of the first question. In
 every other case the follow-up is kept as written (or dropped when it has no
 content of its own), because the original query is always sub-query zero.
@@ -36,7 +37,8 @@ _COMPARISON_TAIL = re.compile(
 # The topic of a question: its text up to the first predicate or interrogative.
 _TOPIC = re.compile(
     r"^(?P<topic>[^，,？?]{4,40}?)"
-    r"(?:从|自|于|何时|哪|什么|多少|是否|能否|可否|怎么|如何|吗|现在|目前|开始|起施行)"
+    r"(?:从|自|于|何时|哪|什么|多少|是否|能否|可否|怎么|如何|吗|现在|目前|开始|起施行|"
+    r"分成|分为|包括|包含|由|是|需要|应当)"
 )
 _INTERROGATIVE = re.compile(
     r"请问|是什么|是多少|有哪些|有什么|分别是|分别|什么时候|什么|多少|怎么样|怎么|如何|"
@@ -65,8 +67,9 @@ _SUBJECT = re.compile(
 _ELLIPSIS_OPENING = re.compile(
     r"^(?:能|可|可以|是否|有效期|期限|多久|多长|什么时候|何时|从|自|哪|几|需要|需|要|"
     r"怎么|如何|怎样|有没有|有哪些|有什么|多少|是|申请|申报|办理|适用|还|标准|条件|"
-    r"材料|流程|截止|到期|最高|最多|最低)"
+    r"材料|流程|截止|到期|最高|最多|最低|依据|根据|按照|由|谁)"
 )
+_PRONOUN = re.compile(r"^(?:它们|它|其)(?=[一-鿿])")
 _SLOT_FOLLOW_UP = re.compile(r"^(?P<slot>[^，,]{1,12}?)(?:的情况|的话|又)?呢$")
 
 
@@ -116,15 +119,16 @@ def complete_follow_up(first: str, follow_up: str) -> tuple[str | None, str]:
         return None, "dropped"
     if not _bigrams(keyword_form(follow_up)) - {" "}:
         return None, "dropped"
+    bare = _PRONOUN.sub("", follow_up)
     topic_match = _TOPIC.search(first)
     topic = topic_match.group("topic").rstrip("是的为在") if topic_match else ""
     if (
         topic
-        and not _bigrams(follow_up) & _bigrams(topic)
-        and not constraints(follow_up)
-        and _ELLIPSIS_OPENING.match(follow_up)
+        and not _bigrams(bare) & _bigrams(topic)
+        and not constraints(bare)
+        and (bare != follow_up or _ELLIPSIS_OPENING.match(bare))
     ):
-        return f"{topic}{follow_up}", "inherited"
+        return f"{topic}{bare}", "inherited"
     return follow_up, "kept"
 
 
@@ -158,10 +162,12 @@ def decompose(query: str, profile: QueryProfile, *, max_subqueries: int = 4) -> 
         questions = []
     if len(questions) > 1:
         parts.append(questions[0])
+        previous = questions[0]
         for question in questions[1:]:
-            completed, _mode = complete_follow_up(questions[0], question)
+            completed, _mode = complete_follow_up(previous, question)
             if completed:
                 parts.append(completed)
+                previous = completed
     if QueryIntent.COMPARISON in profile.intents:
         for question in questions or [query]:
             match = _COMPARISON.search(question)
