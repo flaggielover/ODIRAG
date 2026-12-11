@@ -246,17 +246,35 @@ class EvaluationRepository:
     async def refresh(self, run: EvaluationRun) -> None:
         await self.session.refresh(run)
 
-    async def list_stale_running_runs(self, *, stale_before: datetime) -> list[EvaluationRun]:
+    async def interrupt_stale_running_runs(
+        self, *, stale_before: datetime, error_summary: str
+    ) -> list[int]:
+        """Mark runs whose worker stopped heartbeating ``interrupted``, atomically.
+
+        One conditional UPDATE: a run is changed only if it is still
+        ``running`` with a stale heartbeat when the row is written. On
+        PostgreSQL an UPDATE that waited for a concurrent writer re-checks the
+        condition against the committed row, so a run that was re-claimed,
+        renewed or finished in the meantime is left alone. The token is
+        cleared: no execution owns an interrupted run.
+        """
+
         result = await self.session.execute(
-            select(EvaluationRun).where(
+            update(EvaluationRun)
+            .where(
                 EvaluationRun.status == "running",
                 or_(
                     EvaluationRun.heartbeat_at.is_(None),
                     EvaluationRun.heartbeat_at < stale_before,
                 ),
             )
+            .values(status="interrupted", error_summary=error_summary, execution_token=None)
+            .returning(EvaluationRun.id)
+            .execution_options(synchronize_session="fetch")
         )
-        return list(result.scalars())
+        interrupted = [int(run_id) for run_id in result.scalars()]
+        await self.session.commit()
+        return interrupted
 
     async def commit(self) -> None:
         await self.session.commit()

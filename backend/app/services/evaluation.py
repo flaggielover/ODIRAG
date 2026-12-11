@@ -446,12 +446,9 @@ class EvaluationApplicationService:
     async def mark_stale_runs_interrupted(self, *, stale_before: datetime) -> list[int]:
         """Runs whose worker stopped sending heartbeats become resumable."""
 
-        runs = await self.repository.list_stale_running_runs(stale_before=stale_before)
-        for run in runs:
-            run.status = RUN_STATUS_INTERRUPTED
-            run.error_summary = "heartbeat lost; resumable"
-        await self.repository.commit()
-        return [run.id for run in runs]
+        return await self.repository.interrupt_stale_running_runs(
+            stale_before=stale_before, error_summary="heartbeat lost; resumable"
+        )
 
     async def config_diff(self, run: EvaluationRun) -> dict[str, Any]:
         recorded = dict(run.config_json or {}).get("pipeline")
