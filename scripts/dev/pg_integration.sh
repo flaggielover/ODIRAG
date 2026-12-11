@@ -33,7 +33,7 @@ with psycopg.connect(admin, autocommit=True) as connection:
 PY
 }
 
-migrations() {
+migrations() (  # subshell: its exports and EXIT trap stay inside
   local name="odirag_migration_$(date +%s)_$$"
   database create "$name"
   trap "database drop '$name' || true" EXIT
@@ -48,7 +48,7 @@ migrations() {
   "$python" -m alembic current | grep -q "(head)"
   # Never print the URL: it may carry a password.
   echo "migration round trip OK in temporary database ${name}"
-}
+)
 
 tests() {
   ODIRAG_TEST_POSTGRES_URL="$admin" "$python" -m pytest -q -p no:cacheprovider tests/

@@ -55,9 +55,22 @@ def _drop_postgres_test_databases() -> Iterator[None]:
             )
 
 
+@pytest.fixture(autouse=True)
+def _isolate_from_ambient_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Settings read ODIRAG_* variables (and backend/.env): tests must not
+    depend on the shell they run in. A migration step that exported
+    ODIRAG_BOOTSTRAP_ADMIN=false once made every login in the suite fail.
+    ODIRAG_TEST_* variables configure the harness itself and are kept."""
+
+    for name in list(os.environ):
+        if name.startswith("ODIRAG_") and not name.startswith("ODIRAG_TEST_"):
+            monkeypatch.delenv(name)
+
+
 @pytest.fixture
 def test_settings() -> Settings:
     return Settings(
+        _env_file=None,
         environment="test",
         database_url=_test_database_url(),
         redis_url="redis://127.0.0.1:1/0",
