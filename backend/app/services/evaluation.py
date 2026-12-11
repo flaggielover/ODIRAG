@@ -357,6 +357,19 @@ class EvaluationApplicationService:
                 for row in await self.repository.list_question_results(run_id)
                 if row.status == "completed" and row.question_id in cases_by_id
             }
+            # The config fingerprint covers the pipeline, not the indexed
+            # corpus. Checkpoints measured on another corpus must not be mixed
+            # with new results; a run with nothing measured yet records the
+            # corpus it actually evaluates.
+            evaluated_corpus = corpus_version(self.chat_service)[:96]
+            if evaluated_corpus != run.corpus_version and not allow_config_change:
+                if completed:
+                    raise EvaluationConfigMismatchError(
+                        "the indexed corpus changed since this run's checkpoints were "
+                        "written; start a new run instead of resuming"
+                    )
+                run.corpus_version = evaluated_corpus
+                await self.repository.commit()
             result = await runner.run(
                 cases,
                 run_name=run.run_name,
@@ -381,6 +394,13 @@ class EvaluationApplicationService:
                 },
             )
             await reload_if_expired()
+            if (
+                corpus_version(self.chat_service)[:96] != evaluated_corpus
+                and not allow_config_change
+            ):
+                raise EvaluationConfigMismatchError(
+                    "the indexed corpus changed while this run was executing"
+                )
             output_dir = self.artifact_root / str(run_id)
             artifacts = write_evaluation_reports(result, output_dir)
             await self._record_lineage(run_id, result)
