@@ -1,13 +1,15 @@
 """Research-integrity regressions for Benchmark V2 (review round 2, PR #6).
 
-B6-02: one promotion rule for the schema, the annotation workflow and direct
-JSON loading. Final labels must come from a valid double annotation or an
-independent adjudication, and every label must equal what they decided.
+B6-01: public accessibility, source verification and a redistribution basis
+are separate statuses, each backed by a verification record; the release gate
+names what is missing, and unreleased text is an external, hash-pinned input.
 """
 
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -20,12 +22,27 @@ from app.benchmark.annotation import (
     apply_adjudications,
     apply_consensus,
 )
+from app.benchmark.corpus import (
+    ContentScope,
+    CorpusInputError,
+    CorpusManifest,
+    RedistributionStatus,
+    SourceDocument,
+    corpus_version,
+    load_external_corpus,
+    metadata_to_jsonl,
+    register_document,
+    release_blockers,
+    sensitive_pattern_hits,
+    texts_to_jsonl,
+)
 from app.benchmark.schema import (
     BenchmarkItem,
     Split,
     items_to_jsonl,
     load_items,
     promotion_errors,
+    sha256_text,
 )
 
 
@@ -231,3 +248,174 @@ def test_consensus_copies_every_agreed_label() -> None:
     assert changed == ["x"]
     assert updated.question_type == "fact_lookup"
     assert updated.expected_answer_points == ["二十万元"]
+
+
+# --------------------------------------------------------------------------- #
+# B6-01: accessible, verified and redistributable are separate, recorded facts
+# --------------------------------------------------------------------------- #
+def _doc(document_id: str = "d-1", **overrides: Any) -> SourceDocument:
+    payload: dict[str, Any] = {
+        "document_id": document_id,
+        "text": "第一条 补贴最高二十万元。",
+        "content_scope": "excerpt",
+        "retrieved_from": "fixture",
+    }
+    payload.update(overrides)
+    text = payload["text"]
+    payload |= {"content_sha256": sha256_text(text), "char_count": len(text)}
+    return SourceDocument.model_validate(payload)
+
+
+def _record(check: str, checker: str = "reviewer-1", result: str = "ok") -> dict[str, Any]:
+    return {
+        "check": check,
+        "result": result,
+        "checked_at": "2026-12-01T00:00:00Z",
+        "checker": checker,
+        "method": "fixture",
+    }
+
+
+def test_defaults_block_release_and_name_every_missing_fact() -> None:
+    blockers = release_blockers(_doc())
+    assert blockers == [
+        "source access not_checked",
+        "source text unverified",
+        "redistribution not_assessed",
+        "sensitivity not_reviewed",
+        "publisher missing",
+        "retrieved_at missing",
+    ]
+
+
+def test_article_5_assessment_is_a_candidate_basis_not_an_approval() -> None:
+    notice = register_document(
+        document_id="n-1",
+        text="川财规〔2025〕3号 关于印发补贴办法的通知",
+        title="关于印发补贴办法的通知",
+        content_scope=ContentScope.EXCERPT,
+        retrieved_from="fixture",
+    )
+    assert notice.redistribution_status is RedistributionStatus.CANDIDATE_BASIS
+    assert any(b.startswith("redistribution candidate_basis") for b in release_blockers(notice))
+
+
+def test_a_reachable_page_is_not_permission_to_redistribute() -> None:
+    reachable = _doc(
+        access_status="reachable",
+        source_verification="matched",
+        verification_records=[_record("access"), _record("source_match")],
+        publisher="四川省财政厅",
+        retrieved_at="2026-12-01T00:00:00Z",
+    )
+    assert release_blockers(reachable) == [
+        "redistribution not_assessed",
+        "sensitivity not_reviewed",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"access_status": "reachable"}, "needs an access record"),
+        ({"source_verification": "matched"}, "needs a source_match record"),
+        ({"published_on": "2025-01-01", "published_on_status": "verified"}, "date verification"),
+        ({"redistribution_status": "approved"}, "redistribution_basis"),
+        (
+            {
+                "redistribution_status": "approved",
+                "redistribution_basis": "书面授权",
+                "redistribution_approved_by": "counsel",
+                "verification_records": [_record("redistribution", checker="someone-else")],
+            },
+            "signed by the approver",
+        ),
+        (
+            {
+                "sensitivity_review": "reviewed_clear",
+                "verification_records": [_record("sensitivity", checker="automated-scan")],
+            },
+            "human reviewer",
+        ),
+    ],
+)
+def test_a_status_without_its_verification_record_is_rejected(
+    overrides: dict[str, Any], message: str
+) -> None:
+    with pytest.raises(ValidationError, match=message):
+        _doc(**overrides)
+
+
+def test_fully_cleared_document_is_releasable() -> None:
+    cleared = _doc(
+        access_status="reachable",
+        source_verification="matched",
+        redistribution_status="approved",
+        redistribution_basis="书面授权 2026-11",
+        redistribution_approved_by="counsel",
+        sensitivity_review="reviewed_clear",
+        publisher="四川省财政厅",
+        retrieved_at="2026-12-01T00:00:00Z",
+        verification_records=[
+            _record("access"),
+            _record("source_match"),
+            _record("redistribution", checker="counsel"),
+            _record("sensitivity"),
+        ],
+    )
+    assert release_blockers(cleared) == []
+
+
+def test_document_dates_are_calendar_dates() -> None:
+    with pytest.raises(ValidationError, match="not a calendar date"):
+        _doc(published_on="2024-02-30")
+
+
+def test_sensitive_pattern_screen_reports_hits_without_clearing() -> None:
+    hits = sensitive_pattern_hits("联系人：张三先生，电话13812345678，身份证110101199003071234")
+    assert hits == {
+        "mobile_number": 1,
+        "id_card_number": 1,
+        "long_digit_run": 1,  # the ID number is also a long digit run
+        "contact_label": 1,
+        "honorific_name": 1,
+    }
+    assert sensitive_pattern_hits("第一条 补贴最高二十万元。") == {}
+
+
+def test_metadata_view_carries_no_text_and_external_texts_are_hash_checked(
+    tmp_path: Path,
+) -> None:
+    documents = [_doc("d-1"), _doc("d-2", text="第二条 申报截止日期另行通知。")]
+    metadata = metadata_to_jsonl(documents)
+    assert "补贴最高" not in metadata and "申报截止" not in metadata
+    corpus_dir = tmp_path / "data/evaluation/corpus"
+    external = tmp_path / "data/external/corpus"
+    corpus_dir.mkdir(parents=True)
+    external.mkdir(parents=True)
+    texts = texts_to_jsonl(documents)
+    (external / "texts.jsonl").write_text(texts, encoding="utf-8")
+    (corpus_dir / "documents.metadata.jsonl").write_text(metadata, encoding="utf-8")
+    manifest = CorpusManifest(
+        corpus_id="fixture",
+        version="1.1.0",
+        corpus_version=corpus_version(documents),
+        documents_file="../../external/corpus/texts.jsonl",
+        documents_sha256=sha256_text(texts),
+        document_count=2,
+        created_at=datetime(2026, 12, 1, tzinfo=UTC),
+        text_distribution="external_input",
+        metadata_file="documents.metadata.jsonl",
+        metadata_sha256=sha256_text(metadata),
+    )
+    manifest_path = corpus_dir / "manifest.json"
+    manifest_path.write_text(manifest.model_dump_json(), encoding="utf-8")
+    loaded = load_external_corpus(manifest_path)
+    assert [doc.text for doc in loaded] == [doc.text for doc in documents]
+
+    (external / "texts.jsonl").write_text(texts.replace("二十万元", "三十万元"), encoding="utf-8")
+    with pytest.raises(CorpusInputError, match="not the pinned"):
+        load_external_corpus(manifest_path)
+    (external / "texts.jsonl").unlink()
+    with pytest.raises(CorpusInputError, match="not found"):
+        load_external_corpus(manifest_path)

@@ -17,6 +17,16 @@ normative document or administrative notice is therefore a *candidate* for
 that exclusion. Policy interpretations, interviews, news reports and standards
 are not obviously covered and are marked ``needs_review``.
 
+Three questions are kept apart (B6-01). *Publicly accessible* (a page answered),
+*source verified* (the registered text was compared with that page) and *has a
+redistribution basis* (someone with authority approved republishing it) are
+separate fields with separate verification records. A government page being
+reachable is not permission to redistribute its text, and an automatic Article 5
+assessment is a candidate basis, not an approval. ``release_blockers`` is the
+gate: a document may be published with the repository only when every one of
+them is cleared by a recorded check. Until then the text is an external input
+(see ``load_external_corpus``) and only non-sensitive metadata is committed.
+
 Evidence spans (``EvidenceSpan``) index the registered text. ``verify_spans``
 re-checks every span against the corpus, so an item whose evidence no longer
 matches its document is reported instead of being silently misattributed.
@@ -31,11 +41,12 @@ from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
 from enum import StrEnum
-from typing import Any
+from pathlib import Path
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app.benchmark.schema import BenchmarkItem
+from app.benchmark.schema import BenchmarkItem, parse_iso_date
 
 CORPUS_SCHEMA_VERSION = "benchmark-corpus-v1"
 
@@ -70,7 +81,73 @@ NEEDS_REVIEW_BASIS = (
 )
 
 
-class SourceDocument(BaseModel):
+class DateStatus(StrEnum):
+    """How far ``published_on`` can be trusted."""
+
+    VERIFIED = "verified"  # compared with the source page; needs a ``date`` record
+    UNVERIFIED = "unverified"  # copied from an upstream file, never checked
+    UNCERTAIN = "uncertain"  # the sources disagree or only a month/year is known
+
+
+class AccessStatus(StrEnum):
+    """Was the source URL reachable? Says nothing about the text or reuse."""
+
+    NOT_CHECKED = "not_checked"
+    REACHABLE = "reachable"
+    UNREACHABLE = "unreachable"
+
+
+class SourceVerification(StrEnum):
+    """Was the registered text compared with the source page?"""
+
+    UNVERIFIED = "unverified"
+    MATCHED = "matched"
+    MISMATCHED = "mismatched"
+
+
+class RedistributionStatus(StrEnum):
+    """May the text be republished? Only ``approved`` clears the release gate."""
+
+    NOT_ASSESSED = "not_assessed"
+    CANDIDATE_BASIS = "candidate_basis"  # an automatic assessment, e.g. Article 5
+    APPROVED = "approved"  # a named person with authority signed off
+    DENIED = "denied"
+
+
+class SensitivityReview(StrEnum):
+    NOT_REVIEWED = "not_reviewed"
+    AUTOMATED_SCAN_ONLY = "automated_scan_only"  # patterns only; not a review
+    REVIEWED_CLEAR = "reviewed_clear"
+    REVIEWED_FLAGGED = "reviewed_flagged"
+
+
+VerificationCheck = Literal["access", "source_match", "date", "redistribution", "sensitivity"]
+
+
+class VerificationRecord(BaseModel):
+    """One check actually performed on one document, by whom, how and when."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    check: VerificationCheck
+    result: str = Field(min_length=1, max_length=64)
+    checked_at: datetime
+    checker: str = Field(min_length=1, max_length=128)
+    method: str = Field(min_length=1, max_length=500)
+    evidence: str | None = Field(default=None, max_length=2000)
+
+
+AUTOMATED_CHECKERS = frozenset({"automated", "automated-scan", "script"})
+
+
+class DocumentMetadata(BaseModel):
+    """Everything registered about a document except its text.
+
+    This is what the repository may carry for a document whose text has not
+    cleared ``release_blockers``: identity, provenance, governance state and
+    the hash that pins the external text.
+    """
+
     model_config = ConfigDict(extra="forbid")
 
     document_id: str = Field(min_length=1, max_length=128)
@@ -84,7 +161,6 @@ class SourceDocument(BaseModel):
     license_status: LicenseStatus = LicenseStatus.NEEDS_REVIEW
     license_basis: str = Field(default=NEEDS_REVIEW_BASIS, min_length=1, max_length=2000)
     content_scope: ContentScope
-    text: str = Field(min_length=1)
     content_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     char_count: int = Field(ge=1)
     retrieved_from: str = Field(min_length=1, max_length=500)
@@ -92,6 +168,28 @@ class SourceDocument(BaseModel):
     document_family: str | None = Field(default=None, max_length=128)
     topic: str | None = Field(default=None, max_length=64)
     notes: str | None = Field(default=None, max_length=2000)
+    # Governance (B6-01). Defaults are the honest "nothing has been checked".
+    published_on_status: DateStatus = DateStatus.UNVERIFIED
+    access_status: AccessStatus = AccessStatus.NOT_CHECKED
+    source_verification: SourceVerification = SourceVerification.UNVERIFIED
+    redistribution_status: RedistributionStatus = RedistributionStatus.NOT_ASSESSED
+    redistribution_basis: str | None = Field(default=None, max_length=2000)
+    redistribution_approved_by: str | None = Field(default=None, max_length=128)
+    sensitivity_review: SensitivityReview = SensitivityReview.NOT_REVIEWED
+    verification_records: list[VerificationRecord] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _governance_is_backed_by_records(self) -> DocumentMetadata:
+        if self.published_on is not None:
+            parse_iso_date(self.published_on, what=f"{self.document_id}: published_on")
+        problems = governance_errors(self)
+        if problems:
+            raise ValueError(f"{self.document_id}: " + "; ".join(problems))
+        return self
+
+
+class SourceDocument(DocumentMetadata):
+    text: str = Field(min_length=1)
 
     @model_validator(mode="after")
     def _content_matches_hash(self) -> SourceDocument:
@@ -100,6 +198,82 @@ class SourceDocument(BaseModel):
         if len(self.text) != self.char_count:
             raise ValueError(f"{self.document_id}: char_count does not match the text")
         return self
+
+    def metadata(self) -> DocumentMetadata:
+        return DocumentMetadata.model_validate(self.model_dump(exclude={"text"}))
+
+
+def _records(document: DocumentMetadata, check: str) -> list[VerificationRecord]:
+    return [record for record in document.verification_records if record.check == check]
+
+
+def governance_errors(document: DocumentMetadata) -> list[str]:
+    """A status other than "not checked" must be backed by a recorded check."""
+
+    errors: list[str] = []
+    if document.published_on_status is DateStatus.VERIFIED:
+        if document.published_on is None:
+            errors.append("a verified date needs published_on")
+        if not _records(document, "date"):
+            errors.append("published_on_status=verified needs a date verification record")
+    if document.access_status is not AccessStatus.NOT_CHECKED and not _records(document, "access"):
+        errors.append(f"access_status={document.access_status.value} needs an access record")
+    if document.source_verification is not SourceVerification.UNVERIFIED and not _records(
+        document, "source_match"
+    ):
+        errors.append(
+            f"source_verification={document.source_verification.value} needs a "
+            "source_match record"
+        )
+    if document.redistribution_status is RedistributionStatus.APPROVED:
+        if not document.redistribution_basis:
+            errors.append("redistribution approval needs a redistribution_basis")
+        if not document.redistribution_approved_by:
+            errors.append("redistribution approval needs redistribution_approved_by")
+        approvals = [
+            record
+            for record in _records(document, "redistribution")
+            if record.checker == document.redistribution_approved_by
+        ]
+        if not approvals:
+            errors.append("redistribution approval needs a record signed by the approver")
+    if document.sensitivity_review in {
+        SensitivityReview.REVIEWED_CLEAR,
+        SensitivityReview.REVIEWED_FLAGGED,
+    }:
+        human = [
+            record
+            for record in _records(document, "sensitivity")
+            if record.checker not in AUTOMATED_CHECKERS
+        ]
+        if not human:
+            errors.append("a sensitivity review needs a record by a human reviewer")
+    return errors
+
+
+def release_blockers(document: DocumentMetadata) -> list[str]:
+    """Why this document's text may not be published with the repository.
+
+    Empty means releasable. Each condition is independent: a reachable page
+    whose text matched is still blocked without a redistribution approval, and
+    an approval is still blocked while the text has not been compared with
+    its source or reviewed for personal information.
+    """
+
+    blockers: list[str] = []
+    if document.access_status is not AccessStatus.REACHABLE:
+        blockers.append(f"source access {document.access_status.value}")
+    if document.source_verification is not SourceVerification.MATCHED:
+        blockers.append(f"source text {document.source_verification.value}")
+    if document.redistribution_status is not RedistributionStatus.APPROVED:
+        blockers.append(f"redistribution {document.redistribution_status.value}")
+    if document.sensitivity_review is not SensitivityReview.REVIEWED_CLEAR:
+        blockers.append(f"sensitivity {document.sensitivity_review.value}")
+    if not document.publisher:
+        blockers.append("publisher missing")
+    if document.retrieved_at is None:
+        blockers.append("retrieved_at missing")
+    return blockers
 
 
 class CorpusManifest(BaseModel):
@@ -116,6 +290,14 @@ class CorpusManifest(BaseModel):
     created_at: datetime
     description: str = ""
     limitations: list[str] = Field(default_factory=list)
+    # B6-01: where the text lives. ``external_input`` means ``documents_file``
+    # is a path relative to the manifest, under the gitignored data/external/, pinned by
+    # ``documents_sha256``, and only ``metadata_file`` is committed.
+    text_distribution: Literal["in_repository", "external_input"] = "in_repository"
+    metadata_file: str | None = None
+    metadata_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    release_gate: dict[str, int] = Field(default_factory=dict)
+    history: list[dict[str, Any]] = Field(default_factory=list)
 
 
 def sha256_text(text: str) -> str:
@@ -201,6 +383,12 @@ def register_document(
 ) -> SourceDocument:
     kind = classify_document_kind(title, text)
     status, basis = assess_license(kind)
+    # An Article 5 assessment is at most a candidate basis; it never approves.
+    redistribution = (
+        RedistributionStatus.CANDIDATE_BASIS
+        if status is LicenseStatus.STATUTORY_EXCLUSION_CANDIDATE
+        else RedistributionStatus.NOT_ASSESSED
+    )
     return SourceDocument(
         document_id=document_id,
         title=title,
@@ -221,6 +409,10 @@ def register_document(
         document_family=document_family,
         topic=topic,
         notes=notes,
+        redistribution_status=redistribution,
+        redistribution_basis=(
+            basis if status is LicenseStatus.STATUTORY_EXCLUSION_CANDIDATE else None
+        ),
     )
 
 
@@ -246,6 +438,130 @@ def documents_to_jsonl(documents: Sequence[SourceDocument]) -> str:
     )
 
 
+def metadata_to_jsonl(documents: Sequence[DocumentMetadata]) -> str:
+    """The committed, text-free view of a corpus."""
+
+    ordered = sorted(documents, key=lambda doc: doc.document_id)
+    return "".join(
+        json.dumps(
+            DocumentMetadata.model_validate(doc.model_dump(exclude={"text"})).model_dump(
+                mode="json", exclude_none=True
+            ),
+            ensure_ascii=False,
+            sort_keys=True,
+        )
+        + "\n"
+        for doc in ordered
+    )
+
+
+def texts_to_jsonl(documents: Sequence[SourceDocument]) -> str:
+    """The external text file: one ``{"document_id", "text"}`` line per document."""
+
+    ordered = sorted(documents, key=lambda doc: doc.document_id)
+    return "".join(
+        json.dumps(
+            {"document_id": doc.document_id, "text": doc.text}, ensure_ascii=False, sort_keys=True
+        )
+        + "\n"
+        for doc in ordered
+    )
+
+
+def load_metadata(text: str) -> list[DocumentMetadata]:
+    documents = []
+    for line_number, line in enumerate(text.splitlines(), start=1):
+        if not line.strip():
+            continue
+        try:
+            documents.append(DocumentMetadata.model_validate_json(line))
+        except ValueError as exc:
+            raise ValueError(f"line {line_number}: {exc}") from exc
+    ids = [doc.document_id for doc in documents]
+    duplicates = sorted(key for key, count in Counter(ids).items() if count > 1)
+    if duplicates:
+        raise ValueError(f"duplicate document ids: {duplicates[:10]}")
+    return documents
+
+
+class CorpusInputError(RuntimeError):
+    """The external corpus text is missing or is not the pinned input."""
+
+
+def load_external_corpus(
+    manifest_path: Path, texts_path: Path | None = None
+) -> list[SourceDocument]:
+    """Join committed metadata with the external text file, checking both hashes.
+
+    Fails (never falls back) when the text file is missing, when its sha256 is
+    not the one pinned in the manifest, or when any document's text does not
+    hash to the metadata's ``content_sha256``.
+    """
+
+    manifest = CorpusManifest.model_validate_json(manifest_path.read_text(encoding="utf-8"))
+    if manifest.text_distribution != "external_input" or manifest.metadata_file is None:
+        raise CorpusInputError(f"{manifest_path} does not describe an external-input corpus")
+    metadata_path = manifest_path.parent / manifest.metadata_file
+    metadata_text = metadata_path.read_text(encoding="utf-8")
+    if manifest.metadata_sha256 and sha256_text(metadata_text) != manifest.metadata_sha256:
+        raise CorpusInputError(f"{metadata_path} does not match manifest.metadata_sha256")
+    texts_path = texts_path or (manifest_path.parent / manifest.documents_file).resolve()
+    if not texts_path.exists():
+        raise CorpusInputError(
+            f"external corpus text not found at {texts_path}; regenerate it with "
+            "scripts/eval/build_candidate_corpus.py (see the corpus README)"
+        )
+    raw = texts_path.read_text(encoding="utf-8")
+    if sha256_text(raw) != manifest.documents_sha256:
+        raise CorpusInputError(
+            f"{texts_path} sha256 {sha256_text(raw)[:12]}... is not the pinned "
+            f"{manifest.documents_sha256[:12]}...; refusing to use an unpinned input"
+        )
+    texts: dict[str, str] = {}
+    for line in raw.splitlines():
+        if line.strip():
+            entry = json.loads(line)
+            texts[entry["document_id"]] = entry["text"]
+    documents = []
+    for meta in load_metadata(metadata_text):
+        if meta.document_id not in texts:
+            raise CorpusInputError(f"{texts_path} has no text for {meta.document_id}")
+        documents.append(
+            SourceDocument.model_validate(meta.model_dump() | {"text": texts.pop(meta.document_id)})
+        )
+    if texts:
+        raise CorpusInputError(f"{texts_path} has unregistered documents: {sorted(texts)[:5]}")
+    if corpus_version(documents) != manifest.corpus_version:
+        raise CorpusInputError("joined corpus does not reproduce manifest.corpus_version")
+    return documents
+
+
+# --------------------------------------------------------------------------- #
+# Automated personal-information scan (a screen, never a review)
+# --------------------------------------------------------------------------- #
+SENSITIVE_PATTERNS: dict[str, re.Pattern[str]] = {
+    "mobile_number": re.compile(r"(?<!\d)1[3-9]\d{9}(?!\d)"),
+    "landline_number": re.compile(r"(?<!\d)0\d{2,3}[-\u2014\uff0d]?\d{7,8}(?!\d)"),
+    "id_card_number": re.compile(r"(?<!\d)\d{17}[\dXx](?!\d)"),
+    "email": re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+"),
+    "long_digit_run": re.compile(r"(?<!\d)\d{16,19}(?!\d)"),
+    "contact_label": re.compile(r"联系人|联系电话|咨询电话"),
+    "honorific_name": re.compile(r"[\u4e00-\u9fff]{2,3}(?:先生|女士)"),
+}
+
+
+def sensitive_pattern_hits(text: str) -> dict[str, int]:
+    """Counts of personal-information patterns; empty when nothing matched.
+
+    A pattern screen finds phone numbers, ID numbers and named individuals in
+    the obvious forms only. It cannot clear a document: ``reviewed_clear``
+    needs a human record (``governance_errors`` enforces that).
+    """
+
+    hits = {name: len(pattern.findall(text)) for name, pattern in SENSITIVE_PATTERNS.items()}
+    return {name: count for name, count in hits.items() if count}
+
+
 def load_documents(text: str) -> list[SourceDocument]:
     documents = []
     for line_number, line in enumerate(text.splitlines(), start=1):
@@ -262,13 +578,28 @@ def load_documents(text: str) -> list[SourceDocument]:
     return documents
 
 
-def corpus_counts(documents: Sequence[SourceDocument]) -> dict[str, dict[str, int]]:
+def release_gate_counts(documents: Sequence[DocumentMetadata]) -> dict[str, int]:
+    counts: Counter[str] = Counter()
+    for doc in documents:
+        blockers = release_blockers(doc)
+        counts["releasable" if not blockers else "blocked"] += 1
+        for blocker in blockers:
+            counts[f"blocker:{blocker}"] += 1
+    return dict(sorted(counts.items()))
+
+
+def corpus_counts(documents: Sequence[DocumentMetadata]) -> dict[str, dict[str, int]]:
     counts: dict[str, Counter[str]] = {
         "document_kind": Counter(),
         "license_status": Counter(),
         "content_scope": Counter(),
         "region": Counter(),
         "published_year": Counter(),
+        "published_on_status": Counter(),
+        "access_status": Counter(),
+        "source_verification": Counter(),
+        "redistribution_status": Counter(),
+        "sensitivity_review": Counter(),
     }
     for doc in documents:
         counts["document_kind"][doc.document_kind.value] += 1
@@ -276,6 +607,13 @@ def corpus_counts(documents: Sequence[SourceDocument]) -> dict[str, dict[str, in
         counts["content_scope"][doc.content_scope.value] += 1
         counts["region"][doc.region or "unknown"] += 1
         counts["published_year"][doc.published_on[:4] if doc.published_on else "unknown"] += 1
+        counts["published_on_status"][
+            doc.published_on_status.value if doc.published_on else "missing"
+        ] += 1
+        counts["access_status"][doc.access_status.value] += 1
+        counts["source_verification"][doc.source_verification.value] += 1
+        counts["redistribution_status"][doc.redistribution_status.value] += 1
+        counts["sensitivity_review"][doc.sensitivity_review.value] += 1
     return {key: dict(sorted(value.items())) for key, value in counts.items()}
 
 
