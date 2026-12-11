@@ -164,6 +164,14 @@ class Settings(BaseSettings):
     answer_provider: Literal["extractive", "llm"] = "extractive"
     grounded_answer_prompt_path: Path = Path("../config/prompts/grounded_answer_v1.txt")
     grounded_answer_prompt_version: str = "v1"
+    # Untrusted retrieved content (audit S-01). "off" keeps production prompts
+    # and answers unchanged; "observe" only records screening signals in the
+    # trace; "enforce" is experimental (spotlighted v2 prompt, quarantine of
+    # suspicious evidence, output check) pending a real-model safety evaluation.
+    untrusted_content_mode: Literal["off", "observe", "enforce"] = "off"
+    untrusted_content_quarantine: bool = True
+    untrusted_content_prompt_path: Path = Path("../config/prompts/grounded_answer_v2_untrusted.txt")
+    untrusted_content_prompt_version: str = "v2-untrusted"
     grounding_minimum_hits: int = Field(default=1, ge=1, le=20)
     grounding_minimum_score: float = Field(default=0.0, ge=0)
     grounding_require_official_source: bool = True

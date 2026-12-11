@@ -96,7 +96,7 @@ def pipeline_config(chat_service: ChatService) -> dict[str, Any]:
     gate = chat_service.evidence_gate
     grounding = chat_service.grounding
     orchestrator = chat_service.orchestrator
-    return {
+    snapshot: dict[str, Any] = {
         # Bumped whenever fields are added, so fingerprints of different
         # snapshot shapes can never collide.
         "fingerprint_schema": PIPELINE_FINGERPRINT_SCHEMA,
@@ -145,6 +145,12 @@ def pipeline_config(chat_service: ChatService) -> dict[str, Any]:
         },
         "output_safety": {"policy": OUTPUT_SAFETY_POLICY_VERSION},
     }
+    policy = chat_service.untrusted_content
+    if policy is not None and policy.active:
+        # Present only when not "off", so fingerprints of existing (off)
+        # configurations are unchanged.
+        snapshot["untrusted_content"] = policy.fingerprint()
+    return snapshot
 
 
 def dataset_version(questions: Iterable[EvaluationQuestion]) -> str:

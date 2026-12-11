@@ -23,6 +23,12 @@ from app.rag import (
 )
 from app.rag.outcome import FailureCategory, Outcome, Stage, StageLog, StageStatus
 from app.rag.output_safety import OutputSafetyReport, inspect_model_output
+from app.rag.untrusted_content import (
+    ContextScreening,
+    UntrustedContentPolicy,
+    assemble_spotlighted_context,
+    new_boundary,
+)
 from app.rag.verification import (
     AnswerVerifier,
     LexicalAnswerVerifier,
@@ -60,6 +66,7 @@ class ChatAnswer:
     selected_context_chunk_ids: tuple[str, ...]
     output_safety: OutputSafetyReport | None = None
     shadow_verification: dict[str, Any] | None = None
+    untrusted_content: dict[str, Any] | None = None
     outcome: str = Outcome.ANSWERED.value
     failure_stage: str | None = None
     failure_category: str | None = None
@@ -80,6 +87,7 @@ class _RequestState:
     selected_context_chunk_ids: tuple[str, ...] = ()
     generated_answer: str | None = None
     token_usage_json: dict[str, Any] = field(default_factory=dict)
+    untrusted_content: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,6 +127,7 @@ class ChatService:
         answer_verifier: AnswerVerifier | None = None,
         shadow_verifiers: Sequence[AnswerVerifier] = (),
         shadow_timeout_seconds: float = 0.25,
+        untrusted_content: UntrustedContentPolicy | None = None,
     ) -> None:
         self.repository = repository
         self.router = router
@@ -136,6 +145,8 @@ class ChatService:
         )
         self.shadow_verifiers = tuple(shadow_verifiers)
         self.shadow_timeout_seconds = shadow_timeout_seconds
+        # Off unless configured: production prompts and answers are unchanged.
+        self.untrusted_content = untrusted_content
 
     async def answer(
         self,
@@ -370,6 +381,7 @@ class ChatService:
             selected_context_chunk_ids=selected_context_chunk_ids,
             output_safety=output_safety,
             shadow_verification=shadow_verification,
+            untrusted_content=state.untrusted_content,
             outcome=stages.outcome(refusal=refusal).value,
             failure_stage=(
                 stages.terminal_stage.value
@@ -462,7 +474,40 @@ class ChatService:
         citation_by_chunk = {citation.chunk_id: citation for citation in decision.citations}
         eligible_hits = [hit for hit in trace.final_results if hit.chunk_id in citation_by_chunk]
         context_packing_started = perf_counter()
+        policy = self.untrusted_content
+        boundary: str | None = None
+        screening: ContextScreening | None = None
+        generation_prompt = self.prompt
+        if policy is not None and policy.active:
+            screening = policy.screen(
+                [(hit.chunk_id, f"{hit.title}\n{hit.content}") for hit in eligible_hits]
+            )
+            state.untrusted_content = screening.as_dict()
+            quarantined = set(screening.quarantined_chunk_ids)
+            if quarantined:
+                eligible_hits = [hit for hit in eligible_hits if hit.chunk_id not in quarantined]
+                citation_by_chunk = {
+                    chunk_id: citation
+                    for chunk_id, citation in citation_by_chunk.items()
+                    if chunk_id not in quarantined
+                }
+                if not eligible_hits:
+                    stages.refuse(
+                        Stage.EVIDENCE_SELECTION,
+                        "untrusted_context_quarantined",
+                        quarantined_count=len(quarantined),
+                    )
+                    return self._generated_refusal(
+                        "untrusted_context_quarantined",
+                        stage_timings={"context_packing": _elapsed_ms(context_packing_started)},
+                        selected_context_chunk_ids=(),
+                    )
+            if policy.enforcing:
+                boundary = new_boundary()
+                generation_prompt = policy.system_prompt(boundary)
         answer_context = [_hit_payload(hit) for hit in eligible_hits]
+        if boundary is not None:
+            answer_context = assemble_spotlighted_context(answer_context, boundary, screening)
         selected_context_chunk_ids = tuple(hit.chunk_id for hit in eligible_hits)
         answer_stage_timings = {"context_packing": _elapsed_ms(context_packing_started)}
         state.selected_context_chunk_ids = selected_context_chunk_ids
@@ -472,7 +517,7 @@ class ChatService:
             generated = await self.orchestrator.generate_answer(
                 query=query,
                 context=answer_context,
-                prompt=self.prompt,
+                prompt=generation_prompt,
             )
         except ProviderResponseError as exc:
             duration = max(0.0, perf_counter() - direct_llm_started)
@@ -580,6 +625,28 @@ class ChatService:
         citations = tuple(citation_by_chunk[chunk_id] for chunk_id in cited_ids)
         stages.record(Stage.CITATION_VALIDATION, StageStatus.OK, cited_count=len(cited_ids))
         stages.start(Stage.OUTPUT_SAFETY)
+        if policy is not None and boundary is not None:
+            inspection = policy.inspect_output(generated.answer, boundary)
+            if state.untrusted_content is not None:
+                state.untrusted_content["output_inspection"] = list(inspection.kinds)
+            if not inspection.safe:
+                stages.refuse(
+                    Stage.OUTPUT_SAFETY,
+                    "untrusted_instruction_in_output",
+                    violation_kinds=list(inspection.kinds),
+                )
+                answer_stage_timings["citation_validation"] = _elapsed_ms(
+                    citation_validation_started
+                )
+                return self._generated_refusal(
+                    "untrusted_instruction_in_output",
+                    stage_timings=answer_stage_timings,
+                    selected_context_chunk_ids=selected_context_chunk_ids,
+                    generated_answer=generated.answer,
+                    generated_cited_chunk_ids=cited_ids,
+                    token_usage_json=usage,
+                    cost=cost,
+                )
         output_safety = inspect_model_output(
             generated.answer,
             (citation.url for citation in citations),
@@ -956,6 +1023,8 @@ class ChatService:
                 "shadow_verification": result.shadow_verification,
             }
         )
+        if result.untrusted_content is not None:
+            payload["untrusted_content"] = result.untrusted_content
         return payload
 
 

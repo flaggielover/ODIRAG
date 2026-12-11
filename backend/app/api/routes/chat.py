@@ -56,6 +56,7 @@ def get_chat_service(
         recorder=runtime.observability_recorder,
         shadow_verifiers=runtime.answer_shadow_verifiers,
         shadow_timeout_seconds=runtime.answer_shadow_timeout_seconds,
+        untrusted_content=runtime.untrusted_content_policy,
     )
 
 

@@ -27,6 +27,7 @@ from app.embedding import (
 from app.llm import CozeAdapter, DirectLLMAdapter, LLMOrchestrator
 from app.metrics import MetricsRecorder
 from app.rag import EvidenceSufficiencyGate
+from app.rag.untrusted_content import UntrustedContentMode, UntrustedContentPolicy
 from app.rag.verification import AnswerVerifier, CompositeAnswerVerifier, LexicalAnswerVerifier
 from app.rerank import (
     DeterministicRerankProvider,
@@ -65,6 +66,7 @@ class ApplicationRuntime:
     # Embedding space and chunking configuration the indexes are built with;
     # recorded in BM25 snapshots and checked against vector hit payloads.
     embedding_spec: EmbeddingSpec | None = None
+    untrusted_content_policy: UntrustedContentPolicy | None = None
     chunking_signature: str | None = None
 
     def retrieval_engine(self) -> RetrievalEngine:
@@ -137,6 +139,7 @@ def build_application_runtime(
     return ApplicationRuntime(
         embedding_spec=embedding_spec,
         chunking_signature=chunking_signature,
+        untrusted_content_policy=_untrusted_content_policy(settings),
         chunker=HeadingAwareChunker(chunking_config),
         embedding_provider=embedding_provider,
         query_embedding_provider=query_embedding_provider,
@@ -266,6 +269,26 @@ def _load_bm25(path: Path) -> BM25Index:
     except (OSError, ValueError) as exc:
         logger.warning("bm25_snapshot_unavailable", path=str(path), error=str(exc))
         return BM25Index()
+
+
+def _untrusted_content_policy(settings: Settings) -> UntrustedContentPolicy | None:
+    mode = UntrustedContentMode(settings.untrusted_content_mode)
+    if mode is UntrustedContentMode.OFF:
+        return None
+    template = ""
+    version = ""
+    if mode is UntrustedContentMode.ENFORCE:
+        # Read only when enforcing, so deployments without the file still start.
+        template = resolve_runtime_path(settings.untrusted_content_prompt_path).read_text(
+            encoding="utf-8"
+        )
+        version = settings.untrusted_content_prompt_version
+    return UntrustedContentPolicy(
+        mode=mode,
+        prompt_template=template,
+        prompt_version=version,
+        quarantine=settings.untrusted_content_quarantine,
+    )
 
 
 def _warn_on_snapshot_drift(
