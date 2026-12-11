@@ -493,7 +493,11 @@ def main() -> int:
     if arguments.corpus.exists():
         items, digest = real_perturbations(arguments.corpus)
         report["sets"]["real_perturb"] = {
-            "path": str(arguments.corpus),
+            "path": (
+                str(arguments.corpus.resolve().relative_to(REPO))
+                if arguments.corpus.resolve().is_relative_to(REPO)
+                else arguments.corpus.name
+            ),
             "sha256": digest,
             "role": "development stress (rule-generated labels)",
             **evaluate(items, gate_layer=False),
