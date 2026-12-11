@@ -11,7 +11,16 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from app.evaluation.statistics import mcnemar_exact, paired_bootstrap_ci
+from app.evaluation.metric_spec import METRIC_SPEC_VERSION
+from app.evaluation.statistics import (
+    cluster_bootstrap_ci,
+    cohen_h,
+    cohens_dz,
+    design_effect,
+    discordant_odds_ratio,
+    mcnemar_exact,
+    paired_bootstrap_ci,
+)
 
 BOOTSTRAP_ITERATIONS = 2000
 
@@ -39,6 +48,107 @@ PAIRED_METRICS: dict[str, tuple[_QuestionPredicate, _QuestionPredicate]] = {
         lambda q: bool(q.get("refused")),
     ),
 }
+
+
+# Headline metric spec 2 values compared between runs. Answer-point substring
+# coverage is diagnostic and deliberately absent.
+PAIRED_METRICS_V2 = (
+    "fusion.chunk.recall@10",
+    "fusion.chunk.recall@20",
+    "final.chunk.recall@5",
+    "final.chunk.hit@5",
+    "final.document.hit@5",
+    "final.chunk.ndcg@5",
+    "final.chunk.reciprocal_rank",
+    "citation.chunk.recall",
+    "citation.chunk.precision",
+)
+
+
+def compare_reports_v2(
+    baseline: Mapping[str, Any],
+    candidate: Mapping[str, Any],
+    *,
+    metrics: tuple[str, ...] = PAIRED_METRICS_V2,
+    iterations: int = BOOTSTRAP_ITERATIONS,
+) -> dict[str, Any]:
+    """Paired comparison on metric spec 2 values with cluster-aware statistics.
+
+    Pairs are questions where the metric is defined in both runs. Clusters
+    come from the baseline report (same Gold documents / template family);
+    the cluster bootstrap is the primary interval, the item bootstrap is
+    shown for contrast, and the design effect quantifies how much the
+    clustering shrinks the effective sample size.
+    """
+
+    left = _v2_questions(baseline)
+    right = _v2_questions(candidate)
+    if not left or not right:
+        return {"available": False, "reason": "a report has no metrics_v2 (spec 1 run)"}
+    shared = [qid for qid in left if qid in right]
+    results: dict[str, Any] = {}
+    for name in metrics:
+        a: list[float] = []
+        b: list[float] = []
+        clusters: list[str] = []
+        for qid in shared:
+            x = left[qid]["values"].get(name)
+            y = right[qid]["values"].get(name)
+            if x is None or y is None:
+                continue
+            a.append(float(x))
+            b.append(float(y))
+            clusters.append(str(left[qid].get("cluster") or qid))
+        if not a:
+            results[name] = {"n": 0}
+            continue
+        binary = all(value in (0.0, 1.0) for value in (*a, *b))
+        differences = [y - x for x, y in zip(a, b, strict=True)]
+        entry: dict[str, Any] = {
+            "n": len(a),
+            "clusters": len(set(clusters)),
+            "baseline_mean": sum(a) / len(a),
+            "candidate_mean": sum(b) / len(b),
+            "cluster_bootstrap": cluster_bootstrap_ci(a, b, clusters, iterations=iterations),
+            "item_bootstrap": paired_bootstrap_ci(a, b, iterations=iterations),
+            "difference_design_effect": design_effect(differences, clusters),
+        }
+        if binary:
+            only_baseline = sum(1 for x, y in zip(a, b, strict=True) if x > y)
+            only_candidate = sum(1 for x, y in zip(a, b, strict=True) if y > x)
+            entry.update(
+                {
+                    "kind": "binary",
+                    "only_baseline": only_baseline,
+                    "only_candidate": only_candidate,
+                    "mcnemar_p_unclustered": mcnemar_exact(only_baseline, only_candidate),
+                    "cohen_h": cohen_h(entry["baseline_mean"], entry["candidate_mean"]),
+                    "discordant_odds_ratio": discordant_odds_ratio(only_baseline, only_candidate),
+                }
+            )
+        else:
+            entry.update({"kind": "continuous", "cohens_dz": cohens_dz(a, b)})
+        results[name] = entry
+    return {
+        "available": True,
+        "metric_spec_version": METRIC_SPEC_VERSION,
+        "shared_question_count": len(shared),
+        "metrics": results,
+        "notes": [
+            "cluster_bootstrap resamples whole clusters and is the interval to report; "
+            "item_bootstrap and mcnemar_p_unclustered assume independent questions and "
+            "overstate certainty when questions share documents or templates.",
+            "With fewer than ~30 clusters every interval here is approximate.",
+        ],
+    }
+
+
+def _v2_questions(report: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
+    block = report.get("metrics_v2")
+    if not isinstance(block, Mapping):
+        return {}
+    questions = block.get("questions")
+    return dict(questions) if isinstance(questions, Mapping) else {}
 
 
 def compare_reports(
@@ -83,6 +193,7 @@ def compare_reports(
         "baseline_only_question_ids": sorted(set(base_questions) - set(cand_questions)),
         "candidate_only_question_ids": sorted(set(cand_questions) - set(base_questions)),
         "paired": paired,
+        "paired_v2": compare_reports_v2(baseline, candidate, iterations=iterations),
         "aggregate_deltas": deltas,
         "notes": [
             "Paired statistics use only questions evaluated without runtime error in both runs.",

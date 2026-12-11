@@ -11,6 +11,8 @@ from io import StringIO
 from pathlib import Path
 from uuid import uuid4
 
+from app.evaluation import metric_spec
+from app.evaluation.metric_spec import Level, QuestionRecord, RankedList
 from app.evaluation.runner import EvaluationQuestionResult, EvaluationRunResult
 from app.evaluation.statistics import wilson_interval
 from app.evaluation.taxonomy import classify_question, outcome_breakdown
@@ -28,6 +30,10 @@ MEASUREMENT_NOTES = (
     "refusal_miss_rate = should-refuse questions answered / should-refuse questions "
     "(identical to the historical unsupported_answer_rate).",
     "confidence_intervals are 95% Wilson intervals over the stated denominator.",
+    "aggregate is metric spec 1 (kept for compatibility): its recall_at_k is computed on "
+    "the final context list, so recall_at_10 equals recall_at_5 when the final depth is 5, "
+    "and it mixes chunk- and document-level questions. Use metrics_v2 (metric spec 2), "
+    "which names the stage and level of every value.",
 )
 
 
@@ -76,7 +82,68 @@ def _run_payload(result: EvaluationRunResult) -> dict[str, object]:
         "measurement_notes": list(MEASUREMENT_NOTES),
         "confidence_intervals": confidence_intervals(result),
         "outcome_breakdown": outcome_breakdown(result.questions),
+        "metrics_v2": metrics_v2(result),
         "questions": [_question_payload(question) for question in result.questions],
+    }
+
+
+def question_record(result: EvaluationQuestionResult) -> QuestionRecord:
+    """Metric spec 2 view of one evaluated question."""
+
+    case = result.case
+    sample = result.sample
+    stages: dict[str, dict[Level, RankedList]] = {}
+    recorded = result.retrieval.trace.get("stages") if result.retrieval is not None else None
+    if isinstance(recorded, Mapping) and recorded:
+        for name, payload in recorded.items():
+            if not isinstance(payload, Mapping):
+                continue
+            depth = payload.get("depth_limit")
+            depth_limit = int(depth) if isinstance(depth, int | float) else None
+            stages[str(name)] = {
+                Level.CHUNK: RankedList(
+                    str(name), tuple(str(i) for i in payload.get("chunk_ids") or ()), depth_limit
+                ),
+                Level.DOCUMENT: RankedList(
+                    str(name),
+                    tuple(str(i) for i in payload.get("document_ids") or ()),
+                    depth_limit,
+                ),
+            }
+    else:
+        # Callbacks that do not record stages: the list they returned, depth unknown.
+        stages["returned"] = {
+            Level.CHUNK: RankedList("returned", sample.retrieved_ids),
+            Level.DOCUMENT: RankedList("returned", sample.retrieved_document_ids),
+        }
+    cluster = case.metadata.get("cluster") if case.metadata else None
+    if not cluster:
+        cluster = (
+            "doc:" + "|".join(sorted(case.expected_document_ids))
+            if case.expected_document_ids
+            else f"q:{case.question_id}"
+        )
+    return QuestionRecord(
+        question_id=case.question_id,
+        should_refuse=case.should_refuse,
+        refused=sample.refused,
+        evaluation_failed=sample.evaluation_failed,
+        relevant={Level.CHUNK: case.expected_chunk_ids, Level.DOCUMENT: case.expected_document_ids},
+        stages=stages,
+        cited={Level.CHUNK: sample.cited_ids, Level.DOCUMENT: sample.cited_document_ids},
+        expected_answer_points=sample.expected_answer_points,
+        covered_answer_points=sample.covered_answer_points,
+        cluster=str(cluster),
+    )
+
+
+def metrics_v2(result: EvaluationRunResult) -> dict[str, object]:
+    records = [question_record(question) for question in result.questions]
+    per_question = [metric_spec.evaluate_question(record) for record in records]
+    return {
+        **metric_spec.aggregate(per_question),
+        "refusal_confusion": metric_spec.refusal_confusion(records),
+        "questions": {item["question_id"]: item for item in per_question},
     }
 
 

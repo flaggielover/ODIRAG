@@ -772,6 +772,10 @@ class _ChatEvaluationAdapter:
                 "filters": answer.filters,
                 "warnings": (list(retrieval_trace.warnings) if retrieval_trace is not None else []),
                 "timings_ms": (retrieval_trace.timings_ms if retrieval_trace is not None else {}),
+                # Ranked list of every executed stage with its configured depth,
+                # so metric spec 2 measures Recall@K on a list that was not cut
+                # below K (docs/v2/METRIC_SPECIFICATION.md).
+                "stages": _stage_lists(retrieval_trace) if retrieval_trace is not None else {},
             },
         )
 
@@ -817,6 +821,29 @@ class _ChatEvaluationAdapter:
             # gate result; it independently checks citation-bound claims below.
             grounding_validated=None,
         )
+
+
+def _stage_lists(trace: Any) -> dict[str, dict[str, Any]]:
+    config = trace.config
+    stages: dict[str, tuple[Any, int | None]] = {
+        "bm25": (trace.bm25_results, config.bm25_top_k),
+        "vector": (trace.vector_results, config.vector_top_k),
+        # The fused list is the union of the retriever lists, not cut by
+        # configuration: a short list means fewer candidates were found.
+        "fusion": (trace.fusion_results, None),
+        "rerank": (trace.rerank_results, config.rerank_top_k),
+        "final": (trace.final_results, config.final_top_k),
+    }
+    result: dict[str, dict[str, Any]] = {}
+    for name, (hits, depth_limit) in stages.items():
+        if not hits and name != "final":
+            continue  # stage not executed in this retrieval mode
+        result[name] = {
+            "chunk_ids": [hit.chunk_id for hit in hits],
+            "document_ids": list(dict.fromkeys(hit.document_id for hit in hits)),
+            "depth_limit": depth_limit,
+        }
+    return result
 
 
 def _case(
