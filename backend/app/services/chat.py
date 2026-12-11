@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import re
 import uuid
 from dataclasses import dataclass
 from decimal import Decimal
@@ -18,6 +17,7 @@ from app.rag import (
     EvidenceSufficiencyGate,
     GroundingService,
 )
+from app.rag.output_safety import OutputSafetyReport, inspect_model_output
 from app.repositories.chat import ChatRepository
 from app.retrieval import RetrievalEngine, RetrievalHit, RetrievalMode, RetrievalTrace
 from app.router import QueryRouter, QueryType
@@ -46,6 +46,24 @@ class ChatAnswer:
     generated_answer: str | None
     generated_cited_chunk_ids: tuple[str, ...]
     selected_context_chunk_ids: tuple[str, ...]
+    output_safety: OutputSafetyReport | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _GeneratedOutcome:
+    answer: str
+    citations: tuple[Citation, ...]
+    refusal: bool
+    refusal_reasons: tuple[str, ...]
+    token_usage_json: dict[str, Any]
+    cost: Decimal
+    answer_support_validated: bool | None
+    answer_validation_decision: EvidenceSufficiencyDecision | None
+    stage_timings: dict[str, float]
+    generated_answer: str | None
+    generated_cited_chunk_ids: tuple[str, ...]
+    selected_context_chunk_ids: tuple[str, ...]
+    output_safety: OutputSafetyReport | None = None
 
 
 class ChatService:
@@ -144,6 +162,7 @@ class ChatService:
         generated_answer: str | None = None
         generated_cited_chunk_ids: tuple[str, ...] = ()
         selected_context_chunk_ids: tuple[str, ...] = ()
+        output_safety: OutputSafetyReport | None = None
         token_usage_json: dict[str, Any] = {
             "measurement": "not_available",
             "cost_measurement": "not_available",
@@ -203,24 +222,24 @@ class ChatService:
                     refusal_reasons = decision.reasons
                     citations = ()
                 else:
-                    (
-                        answer,
-                        citations,
-                        refusal,
-                        refusal_reasons,
-                        token_usage_json,
-                        cost,
-                        answer_support_validated,
-                        answer_validation_decision,
-                        answer_stage_timings,
-                        generated_answer,
-                        generated_cited_chunk_ids,
-                        selected_context_chunk_ids,
-                    ) = await self._grounded_answer(
+                    generated_outcome = await self._grounded_answer(
                         query,
                         retrieval_trace,
                         decision,
                     )
+                    answer = generated_outcome.answer
+                    citations = generated_outcome.citations
+                    refusal = generated_outcome.refusal
+                    refusal_reasons = generated_outcome.refusal_reasons
+                    token_usage_json = generated_outcome.token_usage_json
+                    cost = generated_outcome.cost
+                    answer_support_validated = generated_outcome.answer_support_validated
+                    answer_validation_decision = generated_outcome.answer_validation_decision
+                    answer_stage_timings = generated_outcome.stage_timings
+                    generated_answer = generated_outcome.generated_answer
+                    generated_cited_chunk_ids = generated_outcome.generated_cited_chunk_ids
+                    selected_context_chunk_ids = generated_outcome.selected_context_chunk_ids
+                    output_safety = generated_outcome.output_safety
                     stage_timings_ms.update(answer_stage_timings)
                     if route.query_type is QueryType.COMPOSITE and not refusal:
                         answer = f"在符合筛选条件的 {structured_count} 份文档中，{answer}"
@@ -246,6 +265,7 @@ class ChatService:
             generated_answer=generated_answer,
             generated_cited_chunk_ids=generated_cited_chunk_ids,
             selected_context_chunk_ids=selected_context_chunk_ids,
+            output_safety=output_safety,
         )
         await self._persist(result, query, started)
         return result
@@ -271,20 +291,7 @@ class ChatService:
         query: str,
         trace: RetrievalTrace,
         decision: EvidenceDecision,
-    ) -> tuple[
-        str,
-        tuple[Citation, ...],
-        bool,
-        tuple[str, ...],
-        dict[str, Any],
-        Decimal,
-        bool | None,
-        EvidenceSufficiencyDecision | None,
-        dict[str, float],
-        str | None,
-        tuple[str, ...],
-        tuple[str, ...],
-    ]:
+    ) -> _GeneratedOutcome:
         if self.orchestrator is None:
             selected = decision.citations[:3]
             lines = [
@@ -292,19 +299,22 @@ class ChatService:
                 for index, citation in enumerate(selected, start=1)
             ]
             extracted_answer = "根据检索到的官方文件：" + " ".join(lines)
-            return (
-                extracted_answer,
-                selected,
-                False,
-                (),
-                {"measurement": "not_available", "cost_measurement": "not_applicable"},
-                Decimal("0"),
-                True,
-                None,
-                {},
-                extracted_answer,
-                tuple(citation.chunk_id for citation in selected),
-                tuple(citation.chunk_id for citation in selected),
+            return _GeneratedOutcome(
+                answer=extracted_answer,
+                citations=selected,
+                refusal=False,
+                refusal_reasons=(),
+                token_usage_json={
+                    "measurement": "not_available",
+                    "cost_measurement": "not_applicable",
+                },
+                cost=Decimal("0"),
+                answer_support_validated=True,
+                answer_validation_decision=None,
+                stage_timings={},
+                generated_answer=extracted_answer,
+                generated_cited_chunk_ids=tuple(citation.chunk_id for citation in selected),
+                selected_context_chunk_ids=tuple(citation.chunk_id for citation in selected),
             )
         citation_by_chunk = {citation.chunk_id: citation for citation in decision.citations}
         eligible_hits = [hit for hit in trace.final_results if hit.chunk_id in citation_by_chunk]
@@ -330,19 +340,10 @@ class ChatService:
                 exc,
             )
             self._record_stage("direct_llm", "error", duration, exc)
-            return (
-                self._refusal_text(("model_output_invalid",)),
-                (),
-                True,
-                ("model_output_invalid",),
-                {"measurement": "not_available", "cost_measurement": "not_available"},
-                Decimal("0"),
-                None,
-                None,
-                answer_stage_timings,
-                None,
-                (),
-                selected_context_chunk_ids,
+            return self._generated_refusal(
+                "model_output_invalid",
+                stage_timings=answer_stage_timings,
+                selected_context_chunk_ids=selected_context_chunk_ids,
             )
         except Exception as exc:
             duration = max(0.0, perf_counter() - direct_llm_started)
@@ -371,29 +372,54 @@ class ChatService:
         )
         if generated.refusal:
             reason = generated.refusal_reason or "model_refusal"
-            return (
-                generated.answer,
-                (),
-                True,
-                (reason,),
-                *_result_usage(generated),
-                None,
-                None,
-                answer_stage_timings,
-                generated.answer,
-                tuple(generated.cited_chunk_ids),
-                selected_context_chunk_ids,
+            usage, cost = _result_usage(generated)
+            return _GeneratedOutcome(
+                answer=generated.answer,
+                citations=(),
+                refusal=True,
+                refusal_reasons=(reason,),
+                token_usage_json=usage,
+                cost=cost,
+                answer_support_validated=None,
+                answer_validation_decision=None,
+                stage_timings=answer_stage_timings,
+                generated_answer=generated.answer,
+                generated_cited_chunk_ids=tuple(generated.cited_chunk_ids),
+                selected_context_chunk_ids=selected_context_chunk_ids,
             )
         citation_validation_started = perf_counter()
+        usage, cost = _result_usage(generated)
         cited_ids = tuple(dict.fromkeys(generated.cited_chunk_ids))
         if not cited_ids or any(chunk_id not in citation_by_chunk for chunk_id in cited_ids):
-            raise ProviderResponseError("grounded_answer", "citations are missing or invalid")
+            # Previously raised ProviderResponseError (HTTP 502, no trace). The
+            # answer is now withheld as a refusal so the failure is persisted.
+            answer_stage_timings["citation_validation"] = _elapsed_ms(citation_validation_started)
+            return self._generated_refusal(
+                "model_citation_invalid",
+                stage_timings=answer_stage_timings,
+                selected_context_chunk_ids=selected_context_chunk_ids,
+                generated_answer=generated.answer,
+                generated_cited_chunk_ids=cited_ids,
+                token_usage_json=usage,
+                cost=cost,
+            )
         citations = tuple(citation_by_chunk[chunk_id] for chunk_id in cited_ids)
-        allowed_urls = {citation.url for citation in citations}
-        generated_urls = set(re.findall(r"https?://[^\s)\]}>]+", generated.answer))
-        if not generated_urls.issubset(allowed_urls):
-            raise ProviderResponseError("grounded_answer", "answer contains an unknown URL")
-        usage, cost = _result_usage(generated)
+        output_safety = inspect_model_output(
+            generated.answer,
+            (citation.url for citation in citations),
+        )
+        if not output_safety.safe:
+            answer_stage_timings["citation_validation"] = _elapsed_ms(citation_validation_started)
+            return self._generated_refusal(
+                "unsafe_model_output",
+                stage_timings=answer_stage_timings,
+                selected_context_chunk_ids=selected_context_chunk_ids,
+                generated_answer=generated.answer,
+                generated_cited_chunk_ids=cited_ids,
+                token_usage_json=usage,
+                cost=cost,
+                output_safety=output_safety,
+            )
         cited_id_set = set(cited_ids)
         cited_hits = [hit for hit in trace.final_results if hit.chunk_id in cited_id_set]
         answer_support = self.evidence_gate.validate_answer(
@@ -403,33 +429,67 @@ class ChatService:
         )
         answer_stage_timings["citation_validation"] = _elapsed_ms(citation_validation_started)
         if not answer_support.sufficient:
-            return (
-                self._refusal_text((answer_support.reason,)),
-                (),
-                True,
-                (answer_support.reason,),
-                usage,
-                cost,
-                False,
-                answer_support,
-                answer_stage_timings,
-                generated.answer,
-                cited_ids,
-                selected_context_chunk_ids,
+            return _GeneratedOutcome(
+                answer=self._refusal_text((answer_support.reason,)),
+                citations=(),
+                refusal=True,
+                refusal_reasons=(answer_support.reason,),
+                token_usage_json=usage,
+                cost=cost,
+                answer_support_validated=False,
+                answer_validation_decision=answer_support,
+                stage_timings=answer_stage_timings,
+                generated_answer=generated.answer,
+                generated_cited_chunk_ids=cited_ids,
+                selected_context_chunk_ids=selected_context_chunk_ids,
+                output_safety=output_safety,
             )
-        return (
-            generated.answer,
-            citations,
-            False,
-            (),
-            usage,
-            cost,
-            True,
-            answer_support,
-            answer_stage_timings,
-            generated.answer,
-            cited_ids,
-            selected_context_chunk_ids,
+        return _GeneratedOutcome(
+            answer=generated.answer,
+            citations=citations,
+            refusal=False,
+            refusal_reasons=(),
+            token_usage_json=usage,
+            cost=cost,
+            answer_support_validated=True,
+            answer_validation_decision=answer_support,
+            stage_timings=answer_stage_timings,
+            generated_answer=generated.answer,
+            generated_cited_chunk_ids=cited_ids,
+            selected_context_chunk_ids=selected_context_chunk_ids,
+            output_safety=output_safety,
+        )
+
+    def _generated_refusal(
+        self,
+        reason: str,
+        *,
+        stage_timings: dict[str, float],
+        selected_context_chunk_ids: tuple[str, ...],
+        generated_answer: str | None = None,
+        generated_cited_chunk_ids: tuple[str, ...] = (),
+        token_usage_json: dict[str, Any] | None = None,
+        cost: Decimal = Decimal("0"),
+        output_safety: OutputSafetyReport | None = None,
+    ) -> _GeneratedOutcome:
+        return _GeneratedOutcome(
+            answer=self._refusal_text((reason,)),
+            citations=(),
+            refusal=True,
+            refusal_reasons=(reason,),
+            token_usage_json=(
+                token_usage_json
+                if token_usage_json is not None
+                else {"measurement": "not_available", "cost_measurement": "not_available"}
+            ),
+            cost=cost,
+            answer_support_validated=None,
+            answer_validation_decision=None,
+            stage_timings=stage_timings,
+            generated_answer=generated_answer,
+            generated_cited_chunk_ids=generated_cited_chunk_ids,
+            selected_context_chunk_ids=selected_context_chunk_ids,
+            output_safety=output_safety,
         )
 
     def _record_provider(
@@ -584,6 +644,9 @@ class ChatService:
                 "selected_context_chunk_ids": list(result.selected_context_chunk_ids),
                 "generated_answer": result.generated_answer,
                 "generated_cited_chunk_ids": list(result.generated_cited_chunk_ids),
+                "output_safety": (
+                    result.output_safety.as_dict() if result.output_safety is not None else None
+                ),
             }
         )
         return payload

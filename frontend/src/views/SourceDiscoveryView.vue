@@ -28,6 +28,7 @@ import ModalDialog from '@/components/ModalDialog.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import { formatDateTime, formatNumber, formatPercent } from '@/utils/format'
+import { safeHref } from '@/utils/safeUrl'
 
 const runs = ref<SourceDiscoveryRun[]>([])
 const metrics = ref<SourceDiscoveryMetrics | null>(null)
@@ -307,7 +308,7 @@ async function retryRun(run: SourceDiscoveryRun): Promise<void> {
         <div v-if="candidateLoading" class="state-panel">正在加载候选证据</div>
         <div v-else-if="selectedCandidate" class="panel-body stack-list">
           <dl class="definition-grid definition-single">
-            <div class="definition-item"><dt>主页</dt><dd><a :href="selectedCandidate.canonical_homepage_url" target="_blank" rel="noopener noreferrer">{{ selectedCandidate.domain }}</a></dd></div>
+            <div class="definition-item"><dt>主页</dt><dd><a :href="safeHref(selectedCandidate.canonical_homepage_url)" target="_blank" rel="noopener noreferrer">{{ selectedCandidate.domain }}</a></dd></div>
             <div class="definition-item"><dt>官方性 / 质量</dt><dd>{{ selectedCandidate.official_score === null ? '-' : formatPercent(selectedCandidate.official_score) }} / {{ candidateQuality }}</dd></div>
             <div class="definition-item"><dt>验证 HTTP</dt><dd>{{ selectedCandidate.validation_status_code ?? '-' }}</dd></div>
             <div class="definition-item"><dt>试抓成功 / 失败</dt><dd>{{ selectedCandidate.trial_success_count }} / {{ selectedCandidate.trial_failed_count }}</dd></div>
@@ -319,7 +320,7 @@ async function retryRun(run: SourceDiscoveryRun): Promise<void> {
           <JsonPanel label="质量拆分" :value="selectedCandidate.quality_breakdown_json" />
           <section class="discovery-inspector-section">
             <div class="section-heading"><div><h2>试抓栏目</h2><span>{{ selectedCandidate.columns.length }} 个</span></div></div>
-            <div class="table-scroll"><table class="data-table"><thead><tr><th>栏目</th><th>成功 / 失败</th><th>质量</th></tr></thead><tbody><tr v-for="column in selectedCandidate.columns" :key="column.id"><td><a :href="column.column_url" target="_blank" rel="noopener noreferrer">{{ column.column_name }}</a><span class="cell-secondary">{{ column.parser_type }}</span></td><td>{{ column.trial_success_count }} / {{ column.trial_failed_count }}</td><td>{{ column.quality_score === null ? '-' : formatPercent(column.quality_score) }}</td></tr></tbody></table></div>
+            <div class="table-scroll"><table class="data-table"><thead><tr><th>栏目</th><th>成功 / 失败</th><th>质量</th></tr></thead><tbody><tr v-for="column in selectedCandidate.columns" :key="column.id"><td><a :href="safeHref(column.column_url)" target="_blank" rel="noopener noreferrer">{{ column.column_name }}</a><span class="cell-secondary">{{ column.parser_type }}</span></td><td>{{ column.trial_success_count }} / {{ column.trial_failed_count }}</td><td>{{ column.quality_score === null ? '-' : formatPercent(column.quality_score) }}</td></tr></tbody></table></div>
           </section>
         </div>
         <div v-else class="state-panel">选择候选来源查看证据</div>

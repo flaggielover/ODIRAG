@@ -24,6 +24,7 @@ import MarkdownContent from '@/components/MarkdownContent.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import { formatCost, formatDate, formatDuration } from '@/utils/format'
+import { safeHref } from '@/utils/safeUrl'
 
 interface ConversationItem {
   id: string
@@ -147,13 +148,13 @@ async function sendFeedback(traceId: string, feedbackType: FeedbackType): Promis
               <div class="answer-meta"><StatusBadge :status="item.response.refusal ? 'rejected' : 'completed'" /><span>{{ item.response.query_type }}</span><button class="text-button" type="button" @click="openInspector(item.response!.trace_id)">查看 Trace</button></div>
               <div v-if="item.response.refusal_reasons.length" class="notice"><AlertTriangle :size="16" aria-hidden="true" /><span>{{ item.response.refusal_reasons.join('；') }}</span></div>
               <div v-if="item.response.conflicts.length" class="notice notice-error"><GitBranch :size="16" aria-hidden="true" /><span>{{ item.response.conflicts.join('；') }}</span></div>
-              <MarkdownContent :content="item.response.answer" />
+              <MarkdownContent :content="item.response.answer" :allowed-links="item.response.citations.map((citation) => citation.url)" />
 
               <section v-if="item.response.citations.length" class="evidence-section">
                 <h3><SearchCheck :size="16" aria-hidden="true" />引用证据</h3>
                 <div class="evidence-grid">
                   <article v-for="(citation, index) in item.response.citations" :key="citation.chunk_id" class="evidence-card">
-                    <header><span class="evidence-index">{{ index + 1 }}</span><div><strong>{{ citation.title }}</strong><span>{{ citation.source }} · {{ formatDate(citation.publication_date) }}</span></div><a class="icon-button" :href="citation.url" target="_blank" rel="noopener noreferrer" title="打开原文" aria-label="打开原文"><ExternalLink :size="15" aria-hidden="true" /></a></header>
+                    <header><span class="evidence-index">{{ index + 1 }}</span><div><strong>{{ citation.title }}</strong><span>{{ citation.source }} · {{ formatDate(citation.publication_date) }}</span></div><a class="icon-button" :href="safeHref(citation.url)" target="_blank" rel="noopener noreferrer" title="打开原文" aria-label="打开原文"><ExternalLink :size="15" aria-hidden="true" /></a></header>
                     <blockquote>{{ citation.quote }}</blockquote>
                     <footer><span class="mono">{{ citation.chunk_id }}</span><span v-if="citation.page">第 {{ citation.page }} 页</span></footer>
                   </article>
