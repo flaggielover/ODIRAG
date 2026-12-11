@@ -8,6 +8,10 @@ B6-03: temporal sides come from every source and evidence document's date in
 the registry; missing, uncertain and cross-cutoff evidence is excluded, never
 moved into train/dev; registry families and shared evidence link components.
 
+B6-04: shortcut p-values come from exchangeable group permutations (or are
+marked exploratory / not testable), intervals are cluster-aware, and policy
+names are counted separately from book-title marks.
+
 B6-02: one promotion rule for the schema, the annotation workflow and direct
 JSON loading. Final labels must come from a valid double annotation or an
 independent adjudication, and every label must equal what they decided.
@@ -56,6 +60,15 @@ from app.benchmark.schema import (
     load_items,
     promotion_errors,
     sha256_text,
+)
+from app.benchmark.shortcut import (
+    cluster_bootstrap_interval,
+    core_title,
+    cv_majority_accuracy,
+    exchangeable_group_permutation,
+    policy_name_mentions,
+    shortcut_test,
+    title_mentions,
 )
 from app.benchmark.splits import (
     TemporalSide,
@@ -595,3 +608,77 @@ def test_spans_pinned_by_hash_verify_and_hydrate_from_the_corpus() -> None:
         EvidenceSpan(document_id="d-1", start=0, end=2)
     with pytest.raises(ValidationError, match="does not match quote_sha256"):
         EvidenceSpan(document_id="d-1", start=0, end=2, quote="补贴", quote_sha256="0" * 64)
+
+
+# --------------------------------------------------------------------------- #
+# B6-04: shortcut statistics respect the dependency structure
+# --------------------------------------------------------------------------- #
+def test_group_permutation_moves_whole_label_vectors_between_equal_sized_groups() -> None:
+    import random
+
+    labels = [True, False, True, True, False, False, True]
+    groups = ["a", "a", "b", "b", "c", "c", "d"]
+    for seed in range(20):
+        permuted = exchangeable_group_permutation(labels, groups, random.Random(seed))
+        vectors = sorted(tuple(permuted[i] for i in (j, j + 1)) for j in (0, 2, 4))
+        assert vectors == sorted([(True, False), (True, True), (False, False)])
+        assert permuted[6] is True  # the only size-1 group cannot move
+
+
+def test_correlated_groups_give_no_item_level_significance() -> None:
+    # Ten groups of distinct sizes; the label is constant within a group and
+    # carried by a group-specific word. Item permutation calls this highly
+    # significant; group permutation has nothing exchangeable to permute.
+    texts, labels, groups = [], [], []
+    for group in range(10):
+        for member in range(group + 1):
+            texts.append(f"词{group}号 问题 {member}")
+            labels.append(group % 2 == 0)
+            groups.append(f"g{group}")
+    item = shortcut_test(texts, labels, groups, permutations=50, permutation="item")
+    group = shortcut_test(texts, labels, groups, permutations=50)
+    assert item["p_value_status"] == "exploratory"
+    assert group["p_value_status"] == "not_testable" and group["p_value"] is None
+    assert group["p_value_floor"] == pytest.approx(1 / 51)
+
+
+def test_cluster_bootstrap_is_wider_than_wilson_for_clustered_hits() -> None:
+    hits = [True] * 30 + [False] * 30
+    groups = [f"g{index // 10}" for index in range(60)]
+    low, high = cluster_bootstrap_interval(hits, groups, resamples=500)
+    assert high - low > 0.4  # six clusters, perfectly correlated within
+    independent = shortcut_test(
+        [f"q{index}" for index in range(60)],
+        hits,
+        [f"i{index}" for index in range(60)],
+        permutations=5,
+    )
+    wilson_low, wilson_high = independent["accuracy_wilson95"]
+    assert wilson_high - wilson_low < 0.4
+
+
+def test_cv_majority_uses_training_folds_only() -> None:
+    labels = ["a", "a", "b", "b"]
+    assert cv_majority_accuracy(labels, ["g1", "g1", "g2", "g2"], folds=2) == 0.0
+
+
+def test_policy_names_are_counted_with_or_without_title_marks() -> None:
+    titles = {
+        "d1": (
+            "国家发展改革委 国家能源局关于印发 "
+            "《新型储能规模化建设专项行动方案 （2025—2027年）》的通知"
+        ),
+        "d2": "关于印发《四川省政府采购评审专家管理办法》的通知",
+    }
+    items = [
+        _cand("plain", ["d1"], question="新型储能规模化建设专项行动方案是哪些部门印发的"),
+        _cand("marked", ["d2"], question="《四川省政府采购评审专家管理办法》何时实施"),
+        _cand("other", ["d2"], question="评审专家的劳务报酬怎么算"),
+        _cand("untitled", ["d9"], question="这项补贴何时发放"),
+    ]
+    assert title_mentions(items)["questions_with_book_title"] == 1
+    names = policy_name_mentions(items, titles)
+    assert names["questions_naming_source_policy"] == 2
+    assert names["named_without_book_title_marks"] == 1
+    assert names["items_with_registered_title"] == 3
+    assert core_title(titles["d2"]) == "四川省政府采购评审专家管理办法"

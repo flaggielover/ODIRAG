@@ -11,9 +11,30 @@ purpose. A weak model that still predicts the label is strong evidence of a
 shortcut; a weak model that fails proves nothing about stronger ones (stated in
 every report).
 
-Cross-validation is *grouped*: an item's fold is decided by its group (source
-document, or question skeleton), so near-identical questions never sit on both
-sides. Significance comes from a label-permutation test on the same CV.
+Cross-validation is *grouped*: an item's fold is decided by its group, so
+items in one group never sit on both sides.
+
+Inference (review finding B6-04). Items in one group are not independent, so:
+
+* ``accuracy_wilson95`` is a *per-item descriptive* interval. It assumes
+  independent items and is reported only as a description.
+* ``accuracy_cluster_bootstrap95`` resamples whole groups. It is the
+  correlation-aware interval, conditional on the cross-validated predictions.
+* The permutation test permutes labels *between exchangeable groups*: whole
+  label vectors move between groups of equal size, never single items. With
+  few groups this allows few distinct permutations, and the p-value is
+  marked ``exploratory``. With no two exchangeable groups that differ in
+  labels it is ``not_testable`` and no p-value is given. Its floor is
+  1 / (1 + permutations) in any case. The p-value is valid only for the
+  grouping it was computed under. The full leakage component is the unit
+  that respects every known dependency.
+  The original item-level permutation (``permutation="item"``) is kept only
+  to reproduce the 1.0.0 results. It breaks the within-group correlation, so
+  it understates p.
+
+The strongest grouping is the full leakage component (``leakage_groups``):
+items sharing any document, chunk, family, template or variant, or a
+near-duplicate question.
 """
 
 from __future__ import annotations
@@ -22,10 +43,11 @@ import math
 import random
 import re
 from collections import Counter, defaultdict
-from collections.abc import Callable, Hashable, Sequence
+from collections.abc import Callable, Hashable, Mapping, Sequence
 from typing import Any
 
-from app.benchmark.schema import BenchmarkItem
+from app.benchmark.schema import FREEFORM_TEMPLATE, BenchmarkItem
+from app.benchmark.splits import leakage_groups
 from app.benchmark.text import question_skeleton
 from app.evaluation.statistics import wilson_interval
 
@@ -90,6 +112,28 @@ def grouped_folds(groups: Sequence[Hashable], folds: int, seed: int) -> list[lis
     return [fold for fold in result if fold]
 
 
+def cross_validated_predictions(
+    features: Sequence[list[str]],
+    labels: Sequence[Hashable],
+    groups: Sequence[Hashable],
+    *,
+    folds: int = 5,
+    seed: int = 20261211,
+) -> list[Hashable | None]:
+    """Out-of-fold prediction for every item (None when a fold has no training data)."""
+
+    predictions: list[Hashable | None] = [None] * len(labels)
+    for test_indices in grouped_folds(groups, folds, seed):
+        held = set(test_indices)
+        train = [index for index in range(len(labels)) if index not in held]
+        if not train:
+            continue
+        model = NaiveBayes().fit([features[i] for i in train], [labels[i] for i in train])
+        for index in test_indices:
+            predictions[index] = model.predict(features[index])
+    return predictions
+
+
 def cross_validated_accuracy(
     features: Sequence[list[str]],
     labels: Sequence[Hashable],
@@ -98,15 +142,93 @@ def cross_validated_accuracy(
     folds: int = 5,
     seed: int = 20261211,
 ) -> float:
+    predictions = cross_validated_predictions(features, labels, groups, folds=folds, seed=seed)
+    correct = sum(p == label for p, label in zip(predictions, labels, strict=True))
+    return correct / len(labels) if labels else 0.0
+
+
+def cv_majority_accuracy(
+    labels: Sequence[Hashable], groups: Sequence[Hashable], *, folds: int = 5, seed: int = 20261211
+) -> float:
+    """Accuracy of predicting each fold with the *training folds'* majority label."""
+
     correct = 0
     for test_indices in grouped_folds(groups, folds, seed):
         held = set(test_indices)
-        train = [index for index in range(len(labels)) if index not in held]
+        train = [labels[index] for index in range(len(labels)) if index not in held]
         if not train:
             continue
-        model = NaiveBayes().fit([features[i] for i in train], [labels[i] for i in train])
-        correct += sum(model.predict(features[i]) == labels[i] for i in test_indices)
+        majority = sorted(Counter(train).most_common(), key=lambda kv: (-kv[1], str(kv[0])))[0][0]
+        correct += sum(labels[index] == majority for index in test_indices)
     return correct / len(labels) if labels else 0.0
+
+
+def exchangeable_group_permutation(
+    labels: Sequence[Hashable], groups: Sequence[Hashable], rng: random.Random
+) -> list[Hashable]:
+    """Move whole label vectors between groups of the same size.
+
+    Under the null "labels carry no information the question text predicts,
+    beyond group membership", groups of equal size are exchangeable. Items
+    inside a group keep their joint labelling, so within-group correlation
+    is preserved.
+    """
+
+    members: dict[str, list[int]] = defaultdict(list)
+    for index, group in enumerate(groups):
+        members[str(group)].append(index)
+    by_size: dict[int, list[str]] = defaultdict(list)
+    for group, indices in sorted(members.items()):
+        by_size[len(indices)].append(group)
+    permuted = list(labels)
+    for _size, names in sorted(by_size.items()):
+        targets = list(names)
+        rng.shuffle(targets)
+        for source, target in zip(names, targets, strict=True):
+            for source_index, target_index in zip(members[source], members[target], strict=True):
+                permuted[target_index] = labels[source_index]
+    return permuted
+
+
+def cluster_bootstrap_interval(
+    correct: Sequence[bool],
+    groups: Sequence[Hashable],
+    *,
+    resamples: int = 2000,
+    seed: int = 20261211,
+) -> list[float]:
+    """Percentile 95% interval of accuracy, resampling whole groups."""
+
+    members: dict[str, list[bool]] = defaultdict(list)
+    for hit, group in zip(correct, groups, strict=True):
+        members[str(group)].append(bool(hit))
+    names = sorted(members)
+    if not names:
+        return [0.0, 1.0]
+    rng = random.Random(seed)
+    estimates = []
+    for _ in range(resamples):
+        drawn = [members[rng.choice(names)] for _ in names]
+        total = sum(len(group) for group in drawn)
+        estimates.append(sum(sum(group) for group in drawn) / total)
+    estimates.sort()
+    low = estimates[int(0.025 * (resamples - 1))]
+    high = estimates[int(0.975 * (resamples - 1))]
+    return [round(low, 4), round(high, 4)]
+
+
+EXPLORATORY_MIN_PERMUTATIONS = 100
+
+
+def _unseen_test_labels(
+    labels: Sequence[Hashable], groups: Sequence[Hashable], *, folds: int, seed: int
+) -> int:
+    unseen = 0
+    for test_indices in grouped_folds(groups, folds, seed):
+        held = set(test_indices)
+        seen = {labels[index] for index in range(len(labels)) if index not in held}
+        unseen += sum(labels[index] not in seen for index in test_indices)
+    return unseen
 
 
 def shortcut_test(
@@ -117,40 +239,75 @@ def shortcut_test(
     folds: int = 5,
     permutations: int = 200,
     seed: int = 20261211,
+    permutation: str = "group",
 ) -> dict[str, Any]:
-    """Question-only accuracy vs the majority rate, with a permutation p-value.
+    """Question-only accuracy vs majority baselines, with a permutation p-value.
 
-    The majority rate is computed on the whole set (an upper bound for a
-    constant predictor). ``p_value`` is (1 + #permuted >= observed) /
-    (1 + permutations): the probability that a label-agnostic split of the
-    same texts does as well.
+    ``majority_rate`` is the whole-set majority share (an upper bound for a
+    constant predictor); ``cv_majority_accuracy`` predicts each fold with the
+    training folds' majority, the like-for-like baseline. ``p_value`` is
+    (1 + #permuted >= observed) / (1 + permutations); see the module docstring
+    for the permutation scheme and when the p-value is only exploratory.
     """
 
     if len(texts) != len(labels) or len(labels) != len(groups):
         raise ValueError("texts, labels and groups must align")
+    if permutation not in {"group", "item"}:
+        raise ValueError("permutation must be 'group' or 'item'")
     features = [char_ngrams(text) for text in texts]
-    observed = cross_validated_accuracy(features, labels, groups, folds=folds, seed=seed)
+    predictions = cross_validated_predictions(features, labels, groups, folds=folds, seed=seed)
+    hits = [p == label for p, label in zip(predictions, labels, strict=True)]
+    observed = sum(hits) / len(labels) if labels else 0.0
     majority_count = Counter(labels).most_common(1)[0][1] if labels else 0
     majority = majority_count / len(labels) if labels else 0.0
     rng = random.Random(seed + 1)
     at_least = 0
+    distinct: set[tuple[str, ...]] = set()
     shuffled = list(labels)
     for _ in range(permutations):
-        rng.shuffle(shuffled)
-        if cross_validated_accuracy(features, shuffled, groups, folds=folds, seed=seed) >= observed:
+        if permutation == "item":
+            rng.shuffle(shuffled)
+            candidate = shuffled
+        else:
+            candidate = exchangeable_group_permutation(labels, groups, rng)
+        distinct.add(tuple(str(label) for label in candidate))
+        if (
+            cross_validated_accuracy(features, candidate, groups, folds=folds, seed=seed)
+            >= observed
+        ):
             at_least += 1
-    correct = round(observed * len(labels))
+    correct = sum(hits)
     low, high = wilson_interval(correct, len(labels)) if labels else (0.0, 0.0)
+    group_count = len({str(group) for group in groups})
+    if len(distinct) < 2:
+        status = "not_testable"  # no two exchangeable groups carry different labels
+    elif permutation == "item" or len(distinct) < EXPLORATORY_MIN_PERMUTATIONS:
+        status = "exploratory"
+    else:
+        status = "group_permutation"
+    unseen = _unseen_test_labels(labels, groups, folds=folds, seed=seed)
     return {
         "n": len(labels),
-        "groups": len({str(group) for group in groups}),
+        "groups": group_count,
         "classes": len(set(labels)),
+        "correct": correct,
         "accuracy": observed,
         "accuracy_wilson95": [round(low, 4), round(high, 4)],
+        "accuracy_wilson95_note": "per-item, assumes independent items (descriptive only)",
+        "accuracy_cluster_bootstrap95": cluster_bootstrap_interval(hits, groups, seed=seed),
         "majority_rate": majority,
+        "cv_majority_accuracy": cv_majority_accuracy(labels, groups, folds=folds, seed=seed),
         "lift_over_majority": observed - majority,
+        "permutation": permutation,
         "permutations": permutations,
-        "p_value": (1 + at_least) / (1 + permutations),
+        "distinct_permutations": len(distinct),
+        "p_value": None if status == "not_testable" else (1 + at_least) / (1 + permutations),
+        "p_value_floor": 1 / (1 + permutations),
+        "p_value_status": status,
+        # Items whose label never occurs in their training folds cannot be
+        # predicted by any classifier; when this is large the grouping and
+        # the label are confounded (e.g. one category per template).
+        "test_items_with_label_unseen_in_training": unseen,
         "folds": folds,
         "model": "multinomial naive Bayes, character 1-2-grams, question text only",
     }
@@ -170,10 +327,11 @@ def mask_titles(question: str) -> str:
 
 
 def title_mentions(items: Sequence[BenchmarkItem]) -> dict[str, Any]:
-    """Share of questions that name the source document's title.
+    """Share of questions containing a book-title mark (《...》).
 
-    A question that quotes the exact title lets lexical retrieval match the
-    title instead of the content: retrieval scores then measure title lookup.
+    This counts the *marks* only. A question can name the policy without
+    marks, and marks can enclose something other than the source document's
+    title. ``policy_name_mentions`` measures real policy-name occurrences.
     """
 
     with_title = sum("《" in item.question for item in items)
@@ -181,6 +339,94 @@ def title_mentions(items: Sequence[BenchmarkItem]) -> dict[str, Any]:
         "items": len(items),
         "questions_with_book_title": with_title,
         "share": with_title / len(items) if items else 0.0,
+        "measures": "presence of a 《 mark, not of the source document's name",
+    }
+
+
+_TITLE_WRAPPER = re.compile(
+    r"^.*?关于(?:印发|转发|公布)?\s*《(?P<inner>.+)》\s*的(?:通知|公告|函)$"
+)
+_NOISE = re.compile(r"[\s《》〈〉“”\"'（）()·|｜]")
+
+
+def core_title(title: str) -> str:
+    """The policy name inside a title: "关于印发《X》的通知" -> "X", marks and spaces dropped."""
+
+    match = _TITLE_WRAPPER.match(title.strip())
+    core = match.group("inner") if match else title
+    for prefix in ("文字解读", "视频解读", "图解", "政策解读", "解读"):
+        core = core.replace(prefix, "")
+    return _NOISE.sub("", core)
+
+
+def _longest_common_substring(left: str, right: str) -> int:
+    best = 0
+    previous = [0] * (len(right) + 1)
+    for char in left:
+        current = [0] * (len(right) + 1)
+        for index, other in enumerate(right, start=1):
+            if char == other:
+                current[index] = previous[index - 1] + 1
+                best = max(best, current[index])
+        previous = current
+    return best
+
+
+POLICY_NAME_MIN_CHARS = 8
+
+
+def policy_name_mentions(
+    items: Sequence[BenchmarkItem],
+    titles: Mapping[str, str | None],
+    *,
+    min_chars: int = POLICY_NAME_MIN_CHARS,
+) -> dict[str, Any]:
+    """How many questions name their source document's policy, with or without 《》.
+
+    A question names the policy when it contains the document's core title, or
+    shares a run of at least ``min_chars`` characters with it (shorter titles
+    must appear whole). ``titles`` maps document ids to registered titles;
+    items whose documents have no registered title are counted as unknown.
+    """
+
+    named, unknown, named_without_marks = 0, 0, 0
+    examples: list[str] = []
+    for item in items:
+        cores = [
+            core_title(title)
+            for document_id in item.source_document_ids
+            if (title := titles.get(document_id))
+        ]
+        if not cores:
+            unknown += 1
+            continue
+        question = _NOISE.sub("", item.question)
+        hit = any(
+            core
+            and (
+                core in question
+                or _longest_common_substring(core, question) >= min(min_chars, len(core))
+            )
+            for core in cores
+        )
+        if hit:
+            named += 1
+            if "《" not in item.question:
+                named_without_marks += 1
+                if len(examples) < 5:
+                    examples.append(item.item_id)
+    known = len(items) - unknown
+    return {
+        "items": len(items),
+        "items_with_registered_title": known,
+        "questions_naming_source_policy": named,
+        "share_of_titled": named / known if known else None,
+        "named_without_book_title_marks": named_without_marks,
+        "examples_without_marks": examples,
+        "rule": (
+            f"core title contained in the question, or a common run of >= {min_chars} chars "
+            "(whole title when shorter); spaces and quotation/title marks ignored"
+        ),
     }
 
 
@@ -221,7 +467,12 @@ def legacy_shortcut_report(
     permutations: int = 200,
     seed: int = 20261211,
 ) -> dict[str, Any]:
-    """Run the shortcut test under three groupings and two text views."""
+    """The 1.0.0 report (two groupings, item-level permutation), kept for history.
+
+    It reproduces ``docs/research/phase2/results/legacy_audit_v1.json``. Its
+    p-values understate uncertainty (B6-04). Use ``shortcut_report`` for new
+    analyses.
+    """
 
     labels = [label_of(item) for item in items]
     by_document = [
@@ -235,15 +486,82 @@ def legacy_shortcut_report(
     ):
         report[view] = {
             "grouped_by_document": shortcut_test(
-                texts, labels, by_document, permutations=permutations, seed=seed
+                texts,
+                labels,
+                by_document,
+                permutations=permutations,
+                seed=seed,
+                permutation="item",
             ),
             # Unseen templates: every skeleton is held out as a whole.
             "grouped_by_skeleton": shortcut_test(
-                texts, labels, by_skeleton, permutations=permutations, seed=seed
+                texts,
+                labels,
+                by_skeleton,
+                permutations=permutations,
+                seed=seed,
+                permutation="item",
             ),
         }
     report["caveat"] = (
         "A weak question-only model that predicts the label shows a shortcut; one that fails "
         "does not show its absence for stronger models."
+    )
+    return report
+
+
+def shortcut_report(
+    items: Sequence[BenchmarkItem],
+    *,
+    label_of: Callable[[BenchmarkItem], Hashable],
+    label_name: str,
+    permutations: int = 200,
+    seed: int = 20261211,
+) -> dict[str, Any]:
+    """The B6-04 report: grouped by full leakage component and by template.
+
+    Groupings, from weakest to strongest:
+
+    * ``first_document``: the 1.0.0 grouping, kept for comparison;
+    * ``template_holdout``: whole template families held out (freeform items
+      are their own group);
+    * ``skeleton_holdout``: whole question skeletons held out;
+    * ``full_component``: ``leakage_groups`` components.
+
+    Every test uses the exchangeable group permutation.
+    """
+
+    labels = [label_of(item) for item in items]
+    component_of: dict[str, str] = {}
+    for root, members in leakage_groups(items).items():
+        for member in members:
+            component_of[member.item_id] = root
+    groupings = {
+        "first_document": [
+            item.source_document_ids[0] if item.source_document_ids else item.item_id
+            for item in items
+        ],
+        "template_holdout": [
+            item.item_id if item.template_family == FREEFORM_TEMPLATE else item.template_family
+            for item in items
+        ],
+        "skeleton_holdout": [question_skeleton(item.question) for item in items],
+        "full_component": [component_of[item.item_id] for item in items],
+    }
+    report: dict[str, Any] = {"label": label_name, "label_counts": dict(Counter(map(str, labels)))}
+    for view, texts in (
+        ("question", [item.question for item in items]),
+        ("question_titles_masked", [mask_titles(item.question) for item in items]),
+    ):
+        report[view] = {
+            name: shortcut_test(texts, labels, groups, permutations=permutations, seed=seed)
+            for name, groups in groupings.items()
+        }
+    report["caveat"] = (
+        "A weak question-only model that predicts the label shows a shortcut. One that fails "
+        "does not show that no shortcut exists for stronger models. Accuracy below the "
+        "majority rate is not evidence against a shortcut either. Wilson intervals are "
+        "per-item descriptions. Use the cluster bootstrap interval and the group "
+        "permutation p-value, and read the p-value as exploratory when it is marked so."
     )
     return report

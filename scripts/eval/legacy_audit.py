@@ -15,9 +15,16 @@ manifest) and reports:
 No label is changed. The same report can be produced for any items file
 (``--items``), e.g. the candidate set, so the two can be compared.
 
+``--report v1`` reproduces the 1.0.0 report (``*_audit_v1.json``): first-document
+and skeleton grouping, item-level permutation. ``--report v2`` (default; review
+finding B6-04) adds template hold-out and full leakage-component grouping, the
+exchangeable group permutation, cluster-bootstrap intervals, the CV majority
+baseline, and policy-name mentions measured against the registered titles in
+the corpus metadata (hash-checked), separately from 《》 marks.
+
 Usage (repo root):
   PYTHONPATH=backend python scripts/eval/legacy_audit.py \
-      --json docs/research/phase2/results/legacy_audit_v1.json
+      --json docs/research/phase2/results/legacy_audit_v2.json
 """
 
 from __future__ import annotations
@@ -30,11 +37,31 @@ from pathlib import Path
 from typing import Any
 
 from app.benchmark import load_items, run_checks
+from app.benchmark.corpus import CorpusManifest, load_metadata
 from app.benchmark.schema import BenchmarkItem, BenchmarkManifest, sha256_text
-from app.benchmark.shortcut import answer_overlap, legacy_shortcut_report, title_mentions
+from app.benchmark.shortcut import (
+    answer_overlap,
+    legacy_shortcut_report,
+    policy_name_mentions,
+    shortcut_report,
+    title_mentions,
+)
 
 REPO = Path(__file__).resolve().parents[2]
 LEGACY = REPO / "data/evaluation/v2/legacy_phase_j"
+CORPUS_MANIFEST = REPO / "data/evaluation/v2/candidate_corpus_v1/manifest.json"
+
+
+def registered_titles(manifest_path: Path) -> tuple[dict[str, str | None], str]:
+    """Titles from the committed corpus metadata, after checking its hash."""
+
+    manifest = CorpusManifest.model_validate_json(manifest_path.read_text(encoding="utf-8"))
+    if manifest.metadata_file is None or manifest.metadata_sha256 is None:
+        raise SystemExit(f"{manifest_path} has no pinned metadata file")
+    text = (manifest_path.parent / manifest.metadata_file).read_text(encoding="utf-8")
+    if sha256_text(text) != manifest.metadata_sha256:
+        raise SystemExit("corpus metadata does not match its manifest; refusing to use it")
+    return {doc.document_id: doc.title for doc in load_metadata(text)}, manifest.metadata_sha256
 
 
 def _category(item: BenchmarkItem) -> str:
@@ -46,7 +73,13 @@ def _category(item: BenchmarkItem) -> str:
     return "unknown"
 
 
-def audit(items: list[BenchmarkItem], *, permutations: int) -> dict[str, Any]:
+def audit(
+    items: list[BenchmarkItem],
+    *,
+    permutations: int,
+    version: str = "v2",
+    titles: dict[str, str | None] | None = None,
+) -> dict[str, Any]:
     checks = run_checks(items).as_dict()
     refusal_labels = {item.should_refuse for item in items}
     report: dict[str, Any] = {
@@ -58,14 +91,20 @@ def audit(items: list[BenchmarkItem], *, permutations: int) -> dict[str, Any]:
         },
         "title_mentions": title_mentions(items),
         "answer_overlap": answer_overlap(items),
+        **(
+            {"policy_name_mentions": policy_name_mentions(items, titles)}
+            if titles is not None
+            else {}
+        ),
         "should_refuse_items_listing_evidence": sorted(
             item.item_id
             for item in items
             if item.should_refuse and (item.evidence_chunk_ids or item.evidence_spans)
         ),
     }
+    runner = legacy_shortcut_report if version == "v1" else shortcut_report
     if len(refusal_labels) > 1:
-        report["shortcut_should_refuse"] = legacy_shortcut_report(
+        report["shortcut_should_refuse"] = runner(
             items,
             label_of=lambda item: item.should_refuse,
             label_name="should_refuse",
@@ -73,7 +112,7 @@ def audit(items: list[BenchmarkItem], *, permutations: int) -> dict[str, Any]:
         )
     categories = [_category(item) for item in items]
     if len(set(categories)) > 1:
-        report["shortcut_category"] = legacy_shortcut_report(
+        report["shortcut_category"] = runner(
             items, label_of=_category, label_name="category", permutations=permutations
         )
     return report
@@ -85,6 +124,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--manifest", default=str(LEGACY / "manifest.json"))
     parser.add_argument("--permutations", type=int, default=200)
     parser.add_argument("--json", default=None)
+    parser.add_argument("--report", choices=["v1", "v2"], default="v2")
+    parser.add_argument("--corpus-manifest", default=str(CORPUS_MANIFEST))
     args = parser.parse_args(argv)
     text = Path(args.items).read_text(encoding="utf-8")
     if args.manifest:
@@ -94,8 +135,13 @@ def main(argv: list[str] | None = None) -> int:
         if manifest.items_sha256 != sha256_text(text):
             raise SystemExit("items file does not match its manifest; it must not be edited")
     items = load_items(text)
-    report = audit(items, permutations=args.permutations)
+    titles, metadata_sha = (None, None)
+    if args.report == "v2":
+        titles, metadata_sha = registered_titles(Path(args.corpus_manifest))
+    report = audit(items, permutations=args.permutations, version=args.report, titles=titles)
     report["meta"] = {
+        "report": args.report,
+        "corpus_metadata_sha256": metadata_sha,
         "items_file": Path(args.items).resolve().relative_to(REPO).as_posix(),
         "items_sha256": sha256_text(text),
         "code_version": subprocess.run(
