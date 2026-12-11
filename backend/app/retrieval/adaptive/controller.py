@@ -16,10 +16,20 @@ iterative        gap-driven follow-up searches for sub-queries whose key terms a
 Every backend call goes through one budget (``max_backend_calls`` and
 ``latency_budget_ms``), and the loop is bounded by ``max_rounds``, so no
 configuration can loop forever. Nothing here is wired into the chat pipeline.
+
+Budget enforcement (R8-01). Each call is awaited with ``asyncio.wait_for`` and
+the *remaining* latency budget as its timeout. A call that times out or raises
+is not retried; the evidence gathered by earlier calls is kept and the result is
+marked ``degraded``. The timeout is cooperative: it fires at the backend's next
+``await``. A backend that blocks the event loop (synchronous work inside
+``async def``) cannot be interrupted, so the trace records ``budget_overrun_ms``
+and ``timeout_enforcement = "cooperative"`` rather than claiming a hard limit.
+Cancellation of the caller is never swallowed.
 """
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from time import perf_counter
@@ -79,6 +89,7 @@ class AdaptiveRetrievalConfig:
     sufficiency_threshold: float = 0.6
     mmr_diversity: float = 0.3
     max_per_document: int = 2
+    max_backend_errors: int = 1
 
     def __post_init__(self) -> None:
         if not 1 <= self.top_k_min <= self.base_top_k <= self.top_k_max <= self.candidate_k:
@@ -87,6 +98,8 @@ class AdaptiveRetrievalConfig:
             raise ValueError("rounds, calls and latency budget must be positive")
         if self.max_subqueries < 1 or self.max_variants < 0:
             raise ValueError("max_subqueries >= 1 and max_variants >= 0 required")
+        if self.max_backend_errors < 1:
+            raise ValueError("max_backend_errors must be >= 1")
 
     @classmethod
     def all_enabled(cls, **overrides: Any) -> AdaptiveRetrievalConfig:
@@ -104,44 +117,165 @@ class AdaptiveRetrievalConfig:
         return cls(**{**flags, **overrides})
 
 
+TERMINAL_FAILURES = ("call_timeout", "backend_error")
+OVERRUN_TOLERANCE_MS = 5.0
+
+
 @dataclass
 class _Budget:
+    """Call and latency budget shared by every backend call of one retrieval.
+
+    ``failure`` is the first terminal failure (``call_timeout`` or
+    ``backend_error``); ``exhausted`` reports it so no further calls are made.
+    """
+
     max_calls: int
     latency_ms: float
+    max_errors: int = 1
     started: float = field(default_factory=perf_counter)
     calls: int = 0
+    timeouts: int = 0
+    errors: list[str] = field(default_factory=list)
+    skipped: int = 0
+    skip_reason: str | None = None
+    candidates: int = 0
+    overruns: int = 0
+    failure: str | None = None
+
+    def elapsed_ms(self) -> float:
+        return (perf_counter() - self.started) * 1000
+
+    def remaining_s(self) -> float:
+        return max(0.0, (self.latency_ms - self.elapsed_ms()) / 1000)
 
     def exhausted(self) -> str | None:
+        if self.failure is not None:
+            return self.failure
         if self.calls >= self.max_calls:
             return "call_budget"
-        if (perf_counter() - self.started) * 1000 >= self.latency_ms:
+        if self.elapsed_ms() >= self.latency_ms:
             return "latency_budget"
         return None
 
+    async def call(
+        self,
+        backend: SearchBackend,
+        query: str,
+        *,
+        top_k: int,
+        filters: dict[str, Any] | None,
+        log: list[dict[str, Any]],
+    ) -> dict[str, list[RetrievalHit]] | None:
+        """One budgeted backend call; ``None`` when skipped, timed out or failed.
+
+        Never retries. Re-raises ``asyncio.CancelledError`` so cancelling the
+        caller cancels the call in flight.
+        """
+        if (reason := self.exhausted()) is not None:
+            self.skipped += 1
+            self.skip_reason = self.skip_reason or reason
+            log.append({"query": query, "skipped": reason})
+            return None
+        timeout_s = self.remaining_s()
+        self.calls += 1
+        started = perf_counter()
+        entry: dict[str, Any] = {"query": query, "timeout_s": round(timeout_s, 4)}
+        try:
+            channels = await asyncio.wait_for(
+                backend.search(query, top_k=top_k, filters=filters), timeout=timeout_s
+            )
+        except TimeoutError:
+            self.timeouts += 1
+            self.failure = self.failure or "call_timeout"
+            entry["error"] = "call_timeout"
+            return None
+        except Exception as exc:  # any backend failure degrades the result; never retried
+            self.errors.append(type(exc).__name__)
+            if len(self.errors) >= self.max_errors:
+                self.failure = self.failure or "backend_error"
+            entry["error"] = f"backend_error:{type(exc).__name__}"
+            return None
+        finally:
+            latency_ms = (perf_counter() - started) * 1000
+            entry["latency_ms"] = round(latency_ms, 3)
+            if latency_ms > timeout_s * 1000 + OVERRUN_TOLERANCE_MS:
+                # The backend did not yield while blocking; the timeout could not fire.
+                self.overruns += 1
+                entry["overrun"] = True
+            log.append(entry)
+        entry["hits"] = sum(len(r) for r in channels.values())
+        self.candidates += entry["hits"]
+        return channels
+
+    def termination(self, reason: str) -> dict[str, Any]:
+        """Why retrieval ended: a terminal failure or skipped call outranks ``reason``."""
+        elapsed = self.elapsed_ms()
+        return {
+            "reason": self.failure or self.skip_reason or reason,
+            "backend_calls": self.calls,
+            "elapsed_ms": round(elapsed, 3),
+            "budget_overrun_ms": round(max(0.0, elapsed - self.latency_ms), 3),
+            "timeouts": self.timeouts,
+            "errors": list(self.errors),
+            "skipped_calls": self.skipped,
+            "overrun_calls": self.overruns,
+            "degraded": bool(
+                self.failure or self.skipped or self.errors or self.timeouts or self.overruns
+            ),
+            "timeout_enforcement": "cooperative",
+            "retries": 0,
+        }
+
 
 class FixedPolicy:
-    """Control: one search, equal-weight fusion, fixed top-k."""
+    """Control: one search, equal-weight fusion, fixed top-k.
 
-    def __init__(self, backend: SearchBackend, *, top_k: int = 5, candidate_k: int = 20) -> None:
+    The single call runs under the same latency budget and failure handling as
+    the adaptive policy, so the two differ only in the strategy.
+    """
+
+    def __init__(
+        self,
+        backend: SearchBackend,
+        *,
+        top_k: int = 5,
+        candidate_k: int = 20,
+        latency_budget_ms: float = 2000.0,
+        name: str = "fixed",
+    ) -> None:
+        if not 1 <= top_k <= candidate_k or latency_budget_ms <= 0:
+            raise ValueError("need 1 <= top_k <= candidate_k and a positive latency budget")
         self.backend = backend
         self.top_k = top_k
         self.candidate_k = candidate_k
-        self.name = "fixed"
+        self.latency_budget_ms = latency_budget_ms
+        self.name = name
 
     async def retrieve(
         self, query: str, *, filters: dict[str, Any] | None = None
     ) -> StrategyResult:
-        started = perf_counter()
-        channels = await self.backend.search(query, top_k=self.candidate_k, filters=filters)
-        fused = weighted_rrf([(ranking, 1.0) for ranking in channels.values()], limit=self.top_k)
+        budget = _Budget(1, self.latency_budget_ms)
+        log: list[dict[str, Any]] = []
+        channels = await budget.call(
+            self.backend, query, top_k=self.candidate_k, filters=filters, log=log
+        )
+        rankings = list(channels.values()) if channels else []
+        pool = weighted_rrf([(ranking, 1.0) for ranking in rankings], limit=self.candidate_k)
+        termination = budget.termination("single_call")
         return StrategyResult(
             self.name,
-            tuple(fused),
+            tuple(pool[: self.top_k]),
             None,
             {
-                "backend_calls": 1,
+                "backend_calls": budget.calls,
                 "top_k": self.top_k,
-                "latency_ms": round((perf_counter() - started) * 1000, 3),
+                "candidate_k_per_channel": self.candidate_k,
+                "channel_candidates": budget.candidates,
+                "pool": [hit.chunk_id for hit in pool],
+                "latency_ms": termination["elapsed_ms"],
+                "stop_reason": termination["reason"],
+                "termination": termination,
+                "searches": log,
             },
         )
 
@@ -192,14 +326,11 @@ class AdaptivePolicy:
     ) -> list[RetrievalHit]:
         rankings: list[tuple[Sequence[RetrievalHit], float]] = []
         for query in queries:
-            if (reason := budget.exhausted()) is not None:
-                log.append({"query": query, "skipped": reason})
-                continue
-            budget.calls += 1
-            channels = await self.backend.search(
-                query, top_k=self.config.candidate_k, filters=filters
+            channels = await budget.call(
+                self.backend, query, top_k=self.config.candidate_k, filters=filters, log=log
             )
-            log.append({"query": query, "hits": sum(len(r) for r in channels.values())})
+            if channels is None:
+                continue
             rankings.extend((ranking, weights.get(name, 1.0)) for name, ranking in channels.items())
         return weighted_rrf(rankings, rrf_k=self.config.rrf_k, limit=self.config.candidate_k)
 
@@ -207,7 +338,9 @@ class AdaptivePolicy:
         self, query: str, *, filters: dict[str, Any] | None = None
     ) -> StrategyResult:
         config = self.config
-        budget = _Budget(config.max_backend_calls, config.latency_budget_ms)
+        budget = _Budget(
+            config.max_backend_calls, config.latency_budget_ms, config.max_backend_errors
+        )
         profile = self.profiler.profile(query)
         subqueries = (
             decompose(query, profile, max_subqueries=config.max_subqueries)
@@ -275,6 +408,7 @@ class AdaptivePolicy:
             else pool[:top_k]
         )
         sufficient = all(estimate.sufficient for estimate in estimates.values())
+        termination = budget.termination(stop)
         return StrategyResult(
             self.name,
             tuple(hits),
@@ -289,10 +423,23 @@ class AdaptivePolicy:
                 "weights": weights,
                 "top_k": top_k,
                 "rounds": rounds,
-                "stop_reason": stop,
+                "loop_stop_reason": stop,
+                "stop_reason": termination["reason"],
+                "termination": termination,
                 "backend_calls": budget.calls,
-                "latency_ms": round((perf_counter() - budget.started) * 1000, 3),
+                "candidate_k_per_channel": config.candidate_k,
+                "channel_candidates": budget.candidates,
+                "latency_ms": termination["elapsed_ms"],
                 "sufficiency": {sq: _estimate(e) for sq, e in estimates.items()},
+                "pool": [hit.chunk_id for hit in pool],
+                "hit_sources": {
+                    hit.chunk_id: [
+                        sq
+                        for sq, found in results.items()
+                        if any(h.chunk_id == hit.chunk_id for h in found)
+                    ]
+                    for hit in hits
+                },
                 "searches": log,
             },
         )
