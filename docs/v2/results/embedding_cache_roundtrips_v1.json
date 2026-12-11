@@ -1,0 +1,83 @@
+{
+  "benchmark": "scripts/perf/embedding_cache_roundtrips.py",
+  "environment": "cloud container, 4 vCPU, Redis 7.0.15 on 127.0.0.1 (no persistence), deterministic embedding provider",
+  "note": "Cache round-trip cost only, loopback network. Vectors were checked identical between cold and warm runs inside the benchmark.",
+  "before_code_version": "8e2e15e (cache and batcher last changed in 85d4bdb)",
+  "after_code_version": "8ba1ba9",
+  "before": [
+    {
+      "label": "before",
+      "query_cache_hit_ms": {
+        "median": 0.72,
+        "p95": 1.088,
+        "n": 500
+      },
+      "batch_texts": 2000,
+      "batch_cold_seconds": 2.957,
+      "batch_warm_seconds": 1.592,
+      "dimensions": 1024
+    },
+    {
+      "label": "before",
+      "query_cache_hit_ms": {
+        "median": 0.784,
+        "p95": 1.259,
+        "n": 500
+      },
+      "batch_texts": 2000,
+      "batch_cold_seconds": 2.983,
+      "batch_warm_seconds": 1.766,
+      "dimensions": 1024
+    },
+    {
+      "label": "before",
+      "query_cache_hit_ms": {
+        "median": 0.73,
+        "p95": 1.092,
+        "n": 500
+      },
+      "batch_texts": 2000,
+      "batch_cold_seconds": 3.087,
+      "batch_warm_seconds": 1.66,
+      "dimensions": 1024
+    }
+  ],
+  "after": [
+    {
+      "label": "after",
+      "query_cache_hit_ms": {
+        "median": 0.325,
+        "p95": 0.382,
+        "n": 500
+      },
+      "batch_texts": 2000,
+      "batch_cold_seconds": 1.011,
+      "batch_warm_seconds": 0.538,
+      "dimensions": 1024
+    },
+    {
+      "label": "after",
+      "query_cache_hit_ms": {
+        "median": 0.32,
+        "p95": 0.369,
+        "n": 500
+      },
+      "batch_texts": 2000,
+      "batch_cold_seconds": 1.079,
+      "batch_warm_seconds": 0.525,
+      "dimensions": 1024
+    },
+    {
+      "label": "after",
+      "query_cache_hit_ms": {
+        "median": 0.318,
+        "p95": 0.354,
+        "n": 500
+      },
+      "batch_texts": 2000,
+      "batch_cold_seconds": 0.986,
+      "batch_warm_seconds": 0.526,
+      "dimensions": 1024
+    }
+  ]
+}
