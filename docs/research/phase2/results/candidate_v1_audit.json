@@ -1,0 +1,188 @@
+{
+  "answer_overlap": {
+    "items": 53,
+    "mean": 0.1825369264458306,
+    "median": 0.1388888888888889,
+    "share_above_0_5": 0.05660377358490566
+  },
+  "checks": {
+    "duplicates": {
+      "duplicate_rate": 0.0,
+      "exact_groups": 0,
+      "items_involved": 0,
+      "near_duplicate_pairs": 0,
+      "threshold": 0.85
+    },
+    "independence": {
+      "groups": 27,
+      "largest_group": 6,
+      "singleton_groups": 11
+    },
+    "template_coupling": {
+      "label_purity": null,
+      "phenomenon_purity": null,
+      "refusal_only_templates": 0,
+      "skeleton_count": 61,
+      "templated_item_share": 0.0,
+      "templated_should_refuse_values": [],
+      "templated_skeletons": 0,
+      "top_skeletons": []
+    }
+  },
+  "items": 61,
+  "meta": {
+    "code_version": "e3bac84",
+    "items_file": "data/evaluation/v2/candidate_v1/items.jsonl",
+    "items_sha256": "cce39fd529ea8acf87015ad9b00148fdb5addcc30937dc8cb7486fe10d8584ae"
+  },
+  "shortcut_category": {
+    "caveat": "A weak question-only model that predicts the label shows a shortcut; one that fails does not show its absence for stronger models.",
+    "label": "category",
+    "question": {
+      "grouped_by_document": {
+        "accuracy": 0.32786885245901637,
+        "accuracy_wilson95": [
+          0.2234,
+          0.4528
+        ],
+        "classes": 9,
+        "folds": 5,
+        "groups": 30,
+        "lift_over_majority": 0.08196721311475408,
+        "majority_rate": 0.2459016393442623,
+        "model": "multinomial naive Bayes, character 1-2-grams, question text only",
+        "n": 61,
+        "p_value": 0.014925373134328358,
+        "permutations": 200
+      },
+      "grouped_by_skeleton": {
+        "accuracy": 0.45901639344262296,
+        "accuracy_wilson95": [
+          0.3401,
+          0.5828
+        ],
+        "classes": 9,
+        "folds": 5,
+        "groups": 61,
+        "lift_over_majority": 0.21311475409836067,
+        "majority_rate": 0.2459016393442623,
+        "model": "multinomial naive Bayes, character 1-2-grams, question text only",
+        "n": 61,
+        "p_value": 0.004975124378109453,
+        "permutations": 200
+      }
+    },
+    "question_titles_masked": {
+      "grouped_by_document": {
+        "accuracy": 0.32786885245901637,
+        "accuracy_wilson95": [
+          0.2234,
+          0.4528
+        ],
+        "classes": 9,
+        "folds": 5,
+        "groups": 30,
+        "lift_over_majority": 0.08196721311475408,
+        "majority_rate": 0.2459016393442623,
+        "model": "multinomial naive Bayes, character 1-2-grams, question text only",
+        "n": 61,
+        "p_value": 0.014925373134328358,
+        "permutations": 200
+      },
+      "grouped_by_skeleton": {
+        "accuracy": 0.45901639344262296,
+        "accuracy_wilson95": [
+          0.3401,
+          0.5828
+        ],
+        "classes": 9,
+        "folds": 5,
+        "groups": 61,
+        "lift_over_majority": 0.21311475409836067,
+        "majority_rate": 0.2459016393442623,
+        "model": "multinomial naive Bayes, character 1-2-grams, question text only",
+        "n": 61,
+        "p_value": 0.004975124378109453,
+        "permutations": 200
+      }
+    }
+  },
+  "shortcut_should_refuse": {
+    "caveat": "A weak question-only model that predicts the label shows a shortcut; one that fails does not show its absence for stronger models.",
+    "label": "should_refuse",
+    "question": {
+      "grouped_by_document": {
+        "accuracy": 0.5901639344262295,
+        "accuracy_wilson95": [
+          0.465,
+          0.7046
+        ],
+        "classes": 2,
+        "folds": 5,
+        "groups": 30,
+        "lift_over_majority": -0.2786885245901639,
+        "majority_rate": 0.8688524590163934,
+        "model": "multinomial naive Bayes, character 1-2-grams, question text only",
+        "n": 61,
+        "p_value": 0.06965174129353234,
+        "permutations": 200
+      },
+      "grouped_by_skeleton": {
+        "accuracy": 0.5081967213114754,
+        "accuracy_wilson95": [
+          0.386,
+          0.6294
+        ],
+        "classes": 2,
+        "folds": 5,
+        "groups": 61,
+        "lift_over_majority": -0.360655737704918,
+        "majority_rate": 0.8688524590163934,
+        "model": "multinomial naive Bayes, character 1-2-grams, question text only",
+        "n": 61,
+        "p_value": 0.736318407960199,
+        "permutations": 200
+      }
+    },
+    "question_titles_masked": {
+      "grouped_by_document": {
+        "accuracy": 0.5901639344262295,
+        "accuracy_wilson95": [
+          0.465,
+          0.7046
+        ],
+        "classes": 2,
+        "folds": 5,
+        "groups": 30,
+        "lift_over_majority": -0.2786885245901639,
+        "majority_rate": 0.8688524590163934,
+        "model": "multinomial naive Bayes, character 1-2-grams, question text only",
+        "n": 61,
+        "p_value": 0.06965174129353234,
+        "permutations": 200
+      },
+      "grouped_by_skeleton": {
+        "accuracy": 0.5081967213114754,
+        "accuracy_wilson95": [
+          0.386,
+          0.6294
+        ],
+        "classes": 2,
+        "folds": 5,
+        "groups": 61,
+        "lift_over_majority": -0.360655737704918,
+        "majority_rate": 0.8688524590163934,
+        "model": "multinomial naive Bayes, character 1-2-grams, question text only",
+        "n": 61,
+        "p_value": 0.736318407960199,
+        "permutations": 200
+      }
+    }
+  },
+  "should_refuse_items_listing_evidence": [],
+  "title_mentions": {
+    "items": 61,
+    "questions_with_book_title": 0,
+    "share": 0.0
+  }
+}
