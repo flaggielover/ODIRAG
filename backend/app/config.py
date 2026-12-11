@@ -164,6 +164,14 @@ class Settings(BaseSettings):
     answer_provider: Literal["extractive", "llm"] = "extractive"
     grounded_answer_prompt_path: Path = Path("../config/prompts/grounded_answer_v1.txt")
     grounded_answer_prompt_version: str = "v1"
+    # Untrusted retrieved content (audit S-01). "off" keeps production prompts
+    # and answers unchanged; "observe" only records screening signals in the
+    # trace; "enforce" is experimental (spotlighted v2 prompt, quarantine of
+    # suspicious evidence, output check) pending a real-model safety evaluation.
+    untrusted_content_mode: Literal["off", "observe", "enforce"] = "off"
+    untrusted_content_quarantine: bool = True
+    untrusted_content_prompt_path: Path = Path("../config/prompts/grounded_answer_v2_untrusted.txt")
+    untrusted_content_prompt_version: str = "v2-untrusted"
     grounding_minimum_hits: int = Field(default=1, ge=1, le=20)
     grounding_minimum_score: float = Field(default=0.0, ge=0)
     grounding_require_official_source: bool = True
@@ -171,6 +179,11 @@ class Settings(BaseSettings):
     evidence_sufficiency_minimum_confidence: float = Field(default=0.45, ge=0.45, le=1)
     evidence_sufficiency_minimum_hit_contribution: float = Field(default=0.08, ge=0.05, le=1)
     evidence_sufficiency_minimum_answer_overlap: float = Field(default=0.2, ge=0.2, le=1)
+    # Shadow answer verifiers run on the same input as the production
+    # (lexical) verifier, are recorded in the trace and never change answers.
+    # Off by default; e.g. ODIRAG_ANSWER_SHADOW_VERIFIERS='["lexical+rules-v0"]'.
+    answer_shadow_verifiers: list[Literal["lexical+rules-v0"]] = Field(default_factory=list)
+    answer_shadow_timeout_ms: int = Field(default=250, ge=10, le=5000)
 
     chunking_config_path: Path = Path("../config/chunking.yaml")
     embedding_provider: Literal["remote", "deterministic"] = "remote"
@@ -188,6 +201,10 @@ class Settings(BaseSettings):
     vector_store_provider: Literal["qdrant", "memory"] = "qdrant"
     bm25_snapshot_path: Path = Path("../data/indexes/bm25.json")
     evaluation_artifact_dir: Path = Path("../data/evaluation/runs")
+    # A running evaluation without a heartbeat for this long is marked
+    # interrupted (resumable). Not resumed automatically: that could spend
+    # LLM budget without an operator deciding to.
+    evaluation_stale_after_seconds: int = Field(default=15 * 60, ge=60, le=24 * 3600)
     experiment_artifact_dir: Path = Path("../data/experiments/runs")
     rerank_provider: Literal["remote", "none", "deterministic"] = "none"
     rerank_base_url: str = "https://api.cohere.com/v2"

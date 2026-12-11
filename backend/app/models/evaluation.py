@@ -126,6 +126,8 @@ class EvaluationRun(IdMixin, CreatedAtMixin, Base):
         ),
         Index("ix_evaluation_runs_experiment_created", "experiment_id", "created_at"),
         Index("ix_evaluation_runs_retrieval_prompt", "retrieval_version", "prompt_version"),
+        Index("ix_evaluation_runs_status_created", "status", "created_at"),
+        Index("ix_evaluation_runs_config_fingerprint", "config_fingerprint"),
     )
 
     run_name: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
@@ -154,6 +156,60 @@ class EvaluationRun(IdMixin, CreatedAtMixin, Base):
     p95_latency: Mapped[Decimal | None] = mapped_column(Numeric(12, 3))
     average_cost: Mapped[Decimal | None] = mapped_column(Numeric(18, 8))
     result_path: Mapped[str | None] = mapped_column(String(4096))
+    # Reproducibility and execution state (migration 0014). Historical rows are
+    # backfilled as protocol=legacy_oracle_filters: they injected Gold filters.
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="completed", server_default="completed"
+    )
+    protocol: Mapped[str | None] = mapped_column(String(32))
+    config_json: Mapped[JsonObject] = mapped_column(
+        JSON_VALUE, nullable=False, default=dict, server_default=text("'{}'")
+    )
+    config_fingerprint: Mapped[str | None] = mapped_column(String(64))
+    dataset_version: Mapped[str | None] = mapped_column(String(64))
+    corpus_version: Mapped[str | None] = mapped_column(String(96))
+    code_version: Mapped[str | None] = mapped_column(String(64))
+    completed_question_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    failed_question_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    error_summary: Mapped[str | None] = mapped_column(String(512))
+    # Owner of a running execution (see EvaluationRepository.claim_run).
+    execution_token: Mapped[str | None] = mapped_column(String(64))
 
     experiment: Mapped[Experiment | None] = relationship(back_populates="runs")
     lineage_records: Mapped[list[DataLineage]] = relationship(back_populates="evaluation_run")
+    question_results: Mapped[list[EvaluationQuestionResult]] = relationship(
+        back_populates="evaluation_run", cascade="all, delete-orphan", passive_deletes=True
+    )
+
+
+class EvaluationQuestionResult(IdMixin, TimestampMixin, Base):
+    """Per-question checkpoint: lets an interrupted run resume without redoing work."""
+
+    __tablename__ = "evaluation_question_results"
+    __table_args__ = (
+        Index(
+            "uq_evaluation_question_results_run_question",
+            "evaluation_run_id",
+            "question_id",
+            unique=True,
+        ),
+        CheckConstraint("attempts >= 0", name="attempts_nonnegative"),
+    )
+
+    evaluation_run_id: Mapped[int] = mapped_column(
+        ForeignKey("evaluation_runs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    question_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    error_type: Mapped[str | None] = mapped_column(String(128))
+    result_json: Mapped[JsonObject] = mapped_column(
+        JSON_VALUE, nullable=False, default=dict, server_default=text("'{}'")
+    )
+
+    evaluation_run: Mapped[EvaluationRun] = relationship(back_populates="question_results")

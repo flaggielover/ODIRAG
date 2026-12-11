@@ -1,0 +1,123 @@
+{
+  "error_count": 0,
+  "errors": [],
+  "manifest": {
+    "benchmark_id": "odirag-legacy-phase-j",
+    "item_count_matches": true,
+    "sha256_matches": true,
+    "status": "LEGACY_BENCHMARK",
+    "version": "1.0.0"
+  },
+  "passed": true,
+  "stats": {
+    "agreement": {
+      "disagreement_items": 0,
+      "double_annotated_items": 0,
+      "kappa_should_refuse": null,
+      "kappa_verdict": null,
+      "unadjudicated_disagreements": 0
+    },
+    "duplicates": {
+      "duplicate_rate": 0.02,
+      "exact_groups": 0,
+      "items_involved": 2,
+      "near_duplicate_pairs": 1,
+      "threshold": 0.85
+    },
+    "independence": {
+      "groups": 15,
+      "largest_group": 35,
+      "singleton_groups": 9
+    },
+    "independent_test_items": 0,
+    "item_count": 100,
+    "leakage": {},
+    "provenance": {
+      "legacy_import": 100
+    },
+    "splits": {
+      "dev": 100
+    },
+    "template_coupling": {
+      "label_purity": null,
+      "phenomenon_purity": 1.0,
+      "refusal_only_templates": 0,
+      "skeleton_count": 18,
+      "templated_item_share": 0.9,
+      "templated_should_refuse_values": [
+        false
+      ],
+      "templated_skeletons": 8,
+      "top_skeletons": [
+        {
+          "items": 12,
+          "skeleton": "<T>在正文开头说明了什么时间或实施安排？"
+        },
+        {
+          "items": 12,
+          "skeleton": "根据<T>，文件首先明确了什么事项？"
+        },
+        {
+          "items": 11,
+          "skeleton": "<T>列出了哪些主要任务或措施？"
+        },
+        {
+          "items": 11,
+          "skeleton": "<T>正文中有哪些需要核对的数量、比例或编号？"
+        },
+        {
+          "items": 11,
+          "skeleton": "<T>的适用对象或实施范围是什么？"
+        },
+        {
+          "items": 11,
+          "skeleton": "根据<T>，相关主体需要满足或落实什么要求？"
+        },
+        {
+          "items": 11,
+          "skeleton": "结合<T>与另一份官方文件，可以归纳哪些共同安排？"
+        },
+        {
+          "items": 11,
+          "skeleton": "结合<T>与另一份官方材料，政策目标和实施对象如何关联？"
+        }
+      ]
+    }
+  },
+  "warning_count": 6,
+  "warnings": [
+    {
+      "check": "integrity",
+      "item_id": "phase-j-draft-008",
+      "message": "should_refuse item lists evidence; check the label"
+    },
+    {
+      "check": "integrity",
+      "item_id": "phase-j-draft-009",
+      "message": "should_refuse item lists evidence; check the label"
+    },
+    {
+      "check": "integrity",
+      "item_id": "phase-j-draft-016",
+      "message": "should_refuse item lists evidence; check the label"
+    },
+    {
+      "check": "duplicates",
+      "item_ids": [
+        "phase-j-draft-006",
+        "phase-j-draft-072"
+      ],
+      "jaccard": 0.857,
+      "message": "near-duplicate questions"
+    },
+    {
+      "check": "template_coupling",
+      "message": "most questions come from a few templates; scores may reflect template matching rather than evidence use",
+      "templated_item_share": 0.9
+    },
+    {
+      "check": "agreement",
+      "message": "no double-annotated items: agreement cannot be measured"
+    }
+  ]
+}

@@ -11,6 +11,7 @@ celery_app = Celery(
     backend=settings.effective_celery_result_backend,
     include=[
         "app.tasks.crawl",
+        "app.tasks.evaluation",
         "app.tasks.monitoring",
         "app.tasks.recovery",
         "app.tasks.source_discovery",
@@ -35,6 +36,10 @@ celery_app.conf.update(
     beat_schedule={
         "refresh-monitoring-alerts": {
             "task": "odirag.monitoring.refresh_alerts",
+            "schedule": 300.0,
+        },
+        "mark-stale-evaluations": {
+            "task": "odirag.evaluation.mark_stale",
             "schedule": 300.0,
         },
         "recover-crawl-tasks": {

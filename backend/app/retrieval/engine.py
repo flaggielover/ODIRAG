@@ -9,6 +9,7 @@ from time import perf_counter
 from typing import Any
 
 from app.bm25 import BM25Index
+from app.corpus import IndexConsistencyMonitor
 from app.embedding import EmbeddingProvider
 from app.metrics import MetricsRecorder, classify_error, provider_label
 from app.providers import ProviderResponseError, ProviderUnavailableError
@@ -89,6 +90,7 @@ class RetrievalEngine:
         config: RetrievalConfig | None = None,
         analyzer: RetrievalQueryAnalyzer | None = None,
         recorder: MetricsRecorder | None = None,
+        consistency_monitor: IndexConsistencyMonitor | None = None,
     ) -> None:
         self.bm25_index = bm25_index
         self.embedding_provider = embedding_provider
@@ -97,6 +99,7 @@ class RetrievalEngine:
         self.config = config or RetrievalConfig()
         self.analyzer = analyzer or RetrievalQueryAnalyzer()
         self.recorder = recorder
+        self.consistency_monitor = consistency_monitor
 
     async def search(
         self,
@@ -197,6 +200,7 @@ class RetrievalEngine:
                 duration,
             )
             self._record_stage("vector_retrieval", "success", duration)
+            self._check_index_consistency(vector_hits, warnings)
         stage_started = perf_counter()
         try:
             if mode is RetrievalMode.BM25:
@@ -335,6 +339,26 @@ class RetrievalEngine:
             timings_ms=timings,
             warnings=tuple(warnings),
         )
+
+    def _check_index_consistency(
+        self, vector_hits: list[RetrievalHit], warnings: list[str]
+    ) -> None:
+        """Flag vector hits the in-process BM25 index does not hold, holds with
+        other content, or that come from another embedding space.
+
+        O(len(vector_hits)); never changes results. A warning in the trace and
+        the ``index_consistency`` stage metric make drift visible (audit R-06).
+        """
+
+        monitor = self.consistency_monitor
+        if monitor is None or not vector_hits or not hasattr(self.bm25_index, "content_hash"):
+            return
+        started = perf_counter()
+        observation = monitor.observe(vector_hits, self.bm25_index)
+        outcome = "inconsistent" if observation.inconsistent else "consistent"
+        if observation.inconsistent:
+            warnings.append(observation.warning())
+        self._record_stage("index_consistency", outcome, _elapsed_seconds(started))
 
     def _record_provider(
         self,

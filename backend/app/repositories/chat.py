@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 from typing import Any
 
 from sqlalchemy import Select, func, select
@@ -38,8 +38,14 @@ class ChatRepository:
         limit: int = 100,
         query_type: str | None = None,
         refusal: bool | None = None,
+        outcome: str | None = None,
+        failure_category: str | None = None,
     ) -> list[QueryTrace]:
         statement = select(QueryTrace)
+        if outcome is not None:
+            statement = statement.where(QueryTrace.outcome == outcome)
+        if failure_category is not None:
+            statement = statement.where(QueryTrace.failure_category == failure_category)
         if query_type is not None:
             statement = statement.where(QueryTrace.query_type == query_type)
         if refusal is not None:
@@ -51,6 +57,57 @@ class ChatRepository:
 
     async def commit(self) -> None:
         await self.session.commit()
+
+    async def rollback(self) -> None:
+        await self.session.rollback()
+
+    async def failure_summary(
+        self,
+        *,
+        since: datetime | None = None,
+        limit_reasons: int = 20,
+    ) -> dict[str, Any]:
+        """Aggregate traces by outcome, failure category, stage and reason."""
+
+        def _filtered(statement: Select[Any]) -> Select[Any]:
+            if since is not None:
+                statement = statement.where(QueryTrace.created_at >= since)
+            return statement
+
+        outcome_rows = await self.session.execute(
+            _filtered(select(QueryTrace.outcome, func.count()).group_by(QueryTrace.outcome))
+        )
+        by_outcome = {str(outcome or "unrecorded"): int(count) for outcome, count in outcome_rows}
+        category_rows = await self.session.execute(
+            _filtered(
+                select(QueryTrace.failure_category, QueryTrace.failure_stage, func.count())
+                .where(QueryTrace.failure_category.is_not(None))
+                .group_by(QueryTrace.failure_category, QueryTrace.failure_stage)
+            )
+        )
+        by_category = [
+            {"failure_category": category, "failure_stage": stage, "count": int(count)}
+            for category, stage, count in category_rows
+        ]
+        reason_rows = await self.session.execute(
+            _filtered(
+                select(QueryTrace.failure_category, QueryTrace.failure_reason, func.count())
+                .where(QueryTrace.failure_reason.is_not(None))
+                .group_by(QueryTrace.failure_category, QueryTrace.failure_reason)
+                .order_by(func.count().desc())
+                .limit(limit_reasons)
+            )
+        )
+        top_reasons = [
+            {"failure_category": category, "failure_reason": reason, "count": int(count)}
+            for category, reason, count in reason_rows
+        ]
+        return {
+            "total": sum(by_outcome.values()),
+            "by_outcome": by_outcome,
+            "by_category": sorted(by_category, key=lambda item: -int(item["count"])),
+            "top_reasons": top_reasons,
+        }
 
 
 def _apply_document_filters(

@@ -58,7 +58,9 @@ data/performance/*
 !data/evaluation/demo_benchmark.yaml
 !data/evaluation/evaluation_results.json
 !data/evaluation/phase_j_draft.json
+!data/evaluation/LEGACY_BENCHMARK.md
 !data/evaluation/phase_ab_benchmark.json
+!data/evaluation/v2/
 !data/evaluation/runs/
 data/evaluation/runs/*
 !data/evaluation/runs/.gitkeep
@@ -90,3 +92,7 @@ Thumbs.db
 .idea/
 .vscode/
 *.swp
+
+# Local experiment environment (deploy/local)
+deploy/local/experiment.env
+data/experiment/

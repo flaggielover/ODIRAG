@@ -15,6 +15,7 @@ sys.path.insert(0, str(BACKEND_ROOT))
 from app.config import Settings
 from app.database.session import DatabaseManager
 from app.repositories.indexing import IndexRepository
+from app.runtime import build_application_runtime
 from app.services.bm25 import BM25RebuildService
 
 
@@ -35,12 +36,20 @@ async def _run(arguments: argparse.Namespace) -> None:
     output = arguments.output or settings.bm25_snapshot_path
     if not output.is_absolute():
         output = (BACKEND_ROOT / output).resolve()
+    # The runtime supplies the embedding space and chunking signature the
+    # snapshot manifest records (no provider call is made).
+    runtime = build_application_runtime(settings)
     database = DatabaseManager(settings)
     try:
         async with database.session_factory() as session:
-            result = await BM25RebuildService(IndexRepository(session)).rebuild(output)
+            result = await BM25RebuildService(
+                IndexRepository(session),
+                embedding=runtime.embedding_spec,
+                chunking_signature=runtime.chunking_signature,
+            ).rebuild(output)
     finally:
         await database.dispose()
+        await runtime.close()
     print(
         json.dumps(
             {

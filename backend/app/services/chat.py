@@ -1,11 +1,14 @@
 from __future__ import annotations
 
-import re
 import uuid
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from datetime import datetime
 from decimal import Decimal
 from time import perf_counter
 from typing import Any
+
+import structlog
 
 from app.llm import LLMOrchestrator
 from app.metrics import MetricsRecorder, classify_error, provider_label
@@ -17,6 +20,21 @@ from app.rag import (
     EvidenceSufficiencyDecision,
     EvidenceSufficiencyGate,
     GroundingService,
+)
+from app.rag.outcome import FailureCategory, Outcome, Stage, StageLog, StageStatus
+from app.rag.output_safety import OutputSafetyReport, inspect_model_output
+from app.rag.untrusted_content import (
+    ContextScreening,
+    UntrustedContentPolicy,
+    assemble_spotlighted_context,
+    new_boundary,
+)
+from app.rag.verification import (
+    AnswerVerifier,
+    LexicalAnswerVerifier,
+    VerificationInput,
+    VerificationResult,
+    run_shadow_verifiers,
 )
 from app.repositories.chat import ChatRepository
 from app.retrieval import RetrievalEngine, RetrievalHit, RetrievalMode, RetrievalTrace
@@ -46,6 +64,51 @@ class ChatAnswer:
     generated_answer: str | None
     generated_cited_chunk_ids: tuple[str, ...]
     selected_context_chunk_ids: tuple[str, ...]
+    output_safety: OutputSafetyReport | None = None
+    shadow_verification: dict[str, Any] | None = None
+    untrusted_content: dict[str, Any] | None = None
+    outcome: str = Outcome.ANSWERED.value
+    failure_stage: str | None = None
+    failure_category: str | None = None
+    failure_reason: str | None = None
+    stage_status: dict[str, Any] = field(default_factory=dict)
+    request_id: str | None = None
+
+
+@dataclass(slots=True)
+class _RequestState:
+    """What is known about a request so far; used to trace failed requests."""
+
+    query_type: str = "unknown"
+    filters: dict[str, Any] = field(default_factory=dict)
+    retrieval_trace: RetrievalTrace | None = None
+    evidence_sufficiency: EvidenceSufficiencyDecision | None = None
+    stage_timings_ms: dict[str, float] = field(default_factory=dict)
+    selected_context_chunk_ids: tuple[str, ...] = ()
+    generated_answer: str | None = None
+    token_usage_json: dict[str, Any] = field(default_factory=dict)
+    untrusted_content: dict[str, Any] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _GeneratedOutcome:
+    answer: str
+    citations: tuple[Citation, ...]
+    refusal: bool
+    refusal_reasons: tuple[str, ...]
+    token_usage_json: dict[str, Any]
+    cost: Decimal
+    answer_support_validated: bool | None
+    answer_validation_decision: EvidenceSufficiencyDecision | None
+    stage_timings: dict[str, float]
+    generated_answer: str | None
+    generated_cited_chunk_ids: tuple[str, ...]
+    selected_context_chunk_ids: tuple[str, ...]
+    output_safety: OutputSafetyReport | None = None
+    shadow_verification: dict[str, Any] | None = None
+
+
+_logger = structlog.get_logger(__name__)
 
 
 class ChatService:
@@ -61,6 +124,10 @@ class ChatService:
         prompt: str = "",
         prompt_version: str = "v1",
         recorder: MetricsRecorder | None = None,
+        answer_verifier: AnswerVerifier | None = None,
+        shadow_verifiers: Sequence[AnswerVerifier] = (),
+        shadow_timeout_seconds: float = 0.25,
+        untrusted_content: UntrustedContentPolicy | None = None,
     ) -> None:
         self.repository = repository
         self.router = router
@@ -71,6 +138,15 @@ class ChatService:
         self.prompt = prompt
         self.prompt_version = prompt_version
         self.recorder = recorder
+        # Production decision stays with the lexical validator unless a caller
+        # explicitly injects another verifier (none does in Phase 1).
+        self.answer_verifier: AnswerVerifier = answer_verifier or LexicalAnswerVerifier(
+            evidence_gate
+        )
+        self.shadow_verifiers = tuple(shadow_verifiers)
+        self.shadow_timeout_seconds = shadow_timeout_seconds
+        # Off unless configured: production prompts and answers are unchanged.
+        self.untrusted_content = untrusted_content
 
     async def answer(
         self,
@@ -79,20 +155,28 @@ class ChatService:
         explicit_filters: dict[str, Any] | None = None,
         retrieval_mode: RetrievalMode = RetrievalMode.HYBRID_RERANK,
         retrieval_top_k: int | None = None,
+        request_id: str | None = None,
     ) -> ChatAnswer:
         started = perf_counter()
+        stages = StageLog()
+        state = _RequestState()
         try:
             result = await self._answer(
                 query,
                 explicit_filters=explicit_filters,
                 retrieval_mode=retrieval_mode,
                 retrieval_top_k=retrieval_top_k,
+                request_id=request_id,
+                stages=stages,
+                state=state,
             )
         except Exception as exc:
             duration = max(0.0, perf_counter() - started)
             self._record_stage("end_to_end", "error", duration, exc)
             self._record_stage("error", "error", duration, exc)
             self._record_rag_request("error", duration)
+            stages.fail(exc)
+            await self._persist_failure(query, started, stages, state, request_id)
             raise
         duration = max(0.0, perf_counter() - started)
         outcome = "refusal" if result.refusal else "success"
@@ -128,12 +212,19 @@ class ChatService:
         explicit_filters: dict[str, Any] | None = None,
         retrieval_mode: RetrievalMode = RetrievalMode.HYBRID_RERANK,
         retrieval_top_k: int | None = None,
+        request_id: str | None = None,
+        stages: StageLog,
+        state: _RequestState,
     ) -> ChatAnswer:
         started = perf_counter()
-        stage_timings_ms: dict[str, float] = {}
+        stage_timings_ms = state.stage_timings_ms
         routing_started = perf_counter()
+        stages.start(Stage.ROUTING)
         route = self.router.analyze(query, explicit_filters)
         stage_timings_ms["query_routing"] = _elapsed_ms(routing_started)
+        stages.record(Stage.ROUTING, StageStatus.OK, query_type=route.query_type.value)
+        state.query_type = route.query_type.value
+        state.filters = route.filters
         structured_count: int | None = None
         retrieval_trace: RetrievalTrace | None = None
         decision = EvidenceDecision(True, (), (), (), ())
@@ -144,6 +235,8 @@ class ChatService:
         generated_answer: str | None = None
         generated_cited_chunk_ids: tuple[str, ...] = ()
         selected_context_chunk_ids: tuple[str, ...] = ()
+        output_safety: OutputSafetyReport | None = None
+        shadow_verification: dict[str, Any] | None = None
         token_usage_json: dict[str, Any] = {
             "measurement": "not_available",
             "cost_measurement": "not_available",
@@ -151,8 +244,10 @@ class ChatService:
         cost = Decimal("0")
         if route.query_type in {QueryType.SQL, QueryType.COMPOSITE}:
             structured_started = perf_counter()
+            stages.start(Stage.STRUCTURED_QUERY)
             structured_count = await self.repository.count_approved_documents(route.filters)
             stage_timings_ms["structured_query"] = _elapsed_ms(structured_started)
+            stages.record(Stage.STRUCTURED_QUERY, StageStatus.OK, count=structured_count)
         if route.query_type is QueryType.SQL:
             trace_id = str(uuid.uuid4())
             answer = f"数据库中符合条件且已审核通过的政策文档共 {structured_count} 份。"
@@ -160,20 +255,24 @@ class ChatService:
             refusal_reasons: tuple[str, ...] = ()
             citations: tuple[Citation, ...] = ()
         else:
+            stages.start(Stage.RETRIEVAL)
             retrieval_trace = await self.retrieval_engine.search(
                 query,
                 mode=retrieval_mode,
                 filters=route.filters,
                 top_k=retrieval_top_k,
             )
+            state.retrieval_trace = retrieval_trace
             stage_timings_ms.update(
                 {
                     f"retrieval_{stage}": latency
                     for stage, latency in retrieval_trace.timings_ms.items()
                 }
             )
+            _record_retrieval_stages(stages, retrieval_trace)
             trace_id = retrieval_trace.trace_id
             gate_started = perf_counter()
+            stages.start(Stage.EVIDENCE_GATE)
             evidence_sufficiency = self.evidence_gate.assess(
                 query,
                 retrieval_trace.final_results,
@@ -184,17 +283,35 @@ class ChatService:
                 evidence_sufficiency,
                 retrieval_trace.final_results,
             )
+            state.evidence_sufficiency = evidence_sufficiency
             if not evidence_sufficiency.sufficient:
                 answer = self._refusal_text((evidence_sufficiency.reason,))
                 refusal = True
                 refusal_reasons = (evidence_sufficiency.reason,)
                 citations = ()
+                stages.refuse(
+                    Stage.EVIDENCE_GATE,
+                    evidence_sufficiency.reason,
+                    category=(
+                        FailureCategory.RETRIEVAL_EMPTY
+                        if not retrieval_trace.final_results
+                        else FailureCategory.INSUFFICIENT_EVIDENCE
+                    ),
+                    candidate_count=len(retrieval_trace.final_results),
+                )
             else:
+                stages.record(
+                    Stage.EVIDENCE_GATE,
+                    StageStatus.OK,
+                    candidate_count=len(retrieval_trace.final_results),
+                    supported_count=len(evidence_sufficiency.supported_chunk_ids),
+                )
                 supported_ids = set(evidence_sufficiency.supported_chunk_ids)
                 supported_hits = [
                     hit for hit in retrieval_trace.final_results if hit.chunk_id in supported_ids
                 ]
                 grounding_started = perf_counter()
+                stages.start(Stage.EVIDENCE_SELECTION)
                 decision = self.grounding.assess(query, supported_hits)
                 stage_timings_ms["grounding"] = _elapsed_ms(grounding_started)
                 if not decision.sufficient:
@@ -202,25 +319,41 @@ class ChatService:
                     refusal = True
                     refusal_reasons = decision.reasons
                     citations = ()
+                    stages.refuse(
+                        Stage.EVIDENCE_SELECTION,
+                        ",".join(decision.reasons) or "evidence_not_sufficient",
+                        input_count=len(supported_hits),
+                    )
                 else:
-                    (
-                        answer,
-                        citations,
-                        refusal,
-                        refusal_reasons,
-                        token_usage_json,
-                        cost,
-                        answer_support_validated,
-                        answer_validation_decision,
-                        answer_stage_timings,
-                        generated_answer,
-                        generated_cited_chunk_ids,
-                        selected_context_chunk_ids,
-                    ) = await self._grounded_answer(
+                    stages.record(
+                        Stage.EVIDENCE_SELECTION,
+                        StageStatus.OK,
+                        input_count=len(supported_hits),
+                        citation_count=len(decision.citations),
+                        conflicts=len(decision.conflicts),
+                        outdated=len(decision.outdated),
+                    )
+                    generated_outcome = await self._grounded_answer(
                         query,
                         retrieval_trace,
                         decision,
+                        stages=stages,
+                        state=state,
                     )
+                    answer = generated_outcome.answer
+                    citations = generated_outcome.citations
+                    refusal = generated_outcome.refusal
+                    refusal_reasons = generated_outcome.refusal_reasons
+                    token_usage_json = generated_outcome.token_usage_json
+                    cost = generated_outcome.cost
+                    answer_support_validated = generated_outcome.answer_support_validated
+                    answer_validation_decision = generated_outcome.answer_validation_decision
+                    answer_stage_timings = generated_outcome.stage_timings
+                    generated_answer = generated_outcome.generated_answer
+                    generated_cited_chunk_ids = generated_outcome.generated_cited_chunk_ids
+                    selected_context_chunk_ids = generated_outcome.selected_context_chunk_ids
+                    output_safety = generated_outcome.output_safety
+                    shadow_verification = generated_outcome.shadow_verification
                     stage_timings_ms.update(answer_stage_timings)
                     if route.query_type is QueryType.COMPOSITE and not refusal:
                         answer = f"在符合筛选条件的 {structured_count} 份文档中，{answer}"
@@ -246,7 +379,27 @@ class ChatService:
             generated_answer=generated_answer,
             generated_cited_chunk_ids=generated_cited_chunk_ids,
             selected_context_chunk_ids=selected_context_chunk_ids,
+            output_safety=output_safety,
+            shadow_verification=shadow_verification,
+            untrusted_content=state.untrusted_content,
+            outcome=stages.outcome(refusal=refusal).value,
+            failure_stage=(
+                stages.terminal_stage.value
+                if refusal and stages.terminal_stage is not None
+                else None
+            ),
+            failure_category=(
+                stages.terminal_category.value
+                if refusal and stages.terminal_category is not None
+                else None
+            ),
+            failure_reason=(
+                (stages.terminal_reason or ",".join(refusal_reasons)) if refusal else None
+            ),
+            stage_status=stages.as_dict(),
+            request_id=request_id,
         )
+        stages.start(Stage.PERSISTENCE)
         await self._persist(result, query, started)
         return result
 
@@ -259,65 +412,112 @@ class ChatService:
         limit: int,
         query_type: str | None = None,
         refusal: bool | None = None,
+        outcome: str | None = None,
+        failure_category: str | None = None,
     ) -> list[QueryTrace]:
         return await self.repository.list_traces(
             limit=limit,
             query_type=query_type,
             refusal=refusal,
+            outcome=outcome,
+            failure_category=failure_category,
         )
+
+    async def failure_summary(self, *, since: datetime | None = None) -> dict[str, Any]:
+        return await self.repository.failure_summary(since=since)
 
     async def _grounded_answer(
         self,
         query: str,
         trace: RetrievalTrace,
         decision: EvidenceDecision,
-    ) -> tuple[
-        str,
-        tuple[Citation, ...],
-        bool,
-        tuple[str, ...],
-        dict[str, Any],
-        Decimal,
-        bool | None,
-        EvidenceSufficiencyDecision | None,
-        dict[str, float],
-        str | None,
-        tuple[str, ...],
-        tuple[str, ...],
-    ]:
+        *,
+        stages: StageLog,
+        state: _RequestState,
+    ) -> _GeneratedOutcome:
         if self.orchestrator is None:
             selected = decision.citations[:3]
+            stages.record(
+                Stage.GENERATION,
+                StageStatus.OK,
+                mode="extractive",
+                citation_count=len(selected),
+            )
+            for skipped in (
+                Stage.CITATION_VALIDATION,
+                Stage.OUTPUT_SAFETY,
+                Stage.ANSWER_VALIDATION,
+            ):
+                stages.record(skipped, StageStatus.SKIPPED, reason="extractive_mode")
             lines = [
                 f"{index}. {citation.quote}（来源：《{citation.title}》）"
                 for index, citation in enumerate(selected, start=1)
             ]
             extracted_answer = "根据检索到的官方文件：" + " ".join(lines)
-            return (
-                extracted_answer,
-                selected,
-                False,
-                (),
-                {"measurement": "not_available", "cost_measurement": "not_applicable"},
-                Decimal("0"),
-                True,
-                None,
-                {},
-                extracted_answer,
-                tuple(citation.chunk_id for citation in selected),
-                tuple(citation.chunk_id for citation in selected),
+            return _GeneratedOutcome(
+                answer=extracted_answer,
+                citations=selected,
+                refusal=False,
+                refusal_reasons=(),
+                token_usage_json={
+                    "measurement": "not_available",
+                    "cost_measurement": "not_applicable",
+                },
+                cost=Decimal("0"),
+                answer_support_validated=True,
+                answer_validation_decision=None,
+                stage_timings={},
+                generated_answer=extracted_answer,
+                generated_cited_chunk_ids=tuple(citation.chunk_id for citation in selected),
+                selected_context_chunk_ids=tuple(citation.chunk_id for citation in selected),
             )
         citation_by_chunk = {citation.chunk_id: citation for citation in decision.citations}
         eligible_hits = [hit for hit in trace.final_results if hit.chunk_id in citation_by_chunk]
         context_packing_started = perf_counter()
+        policy = self.untrusted_content
+        boundary: str | None = None
+        screening: ContextScreening | None = None
+        generation_prompt = self.prompt
+        if policy is not None and policy.active:
+            screening = policy.screen(
+                [(hit.chunk_id, f"{hit.title}\n{hit.content}") for hit in eligible_hits]
+            )
+            state.untrusted_content = screening.as_dict()
+            quarantined = set(screening.quarantined_chunk_ids)
+            if quarantined:
+                eligible_hits = [hit for hit in eligible_hits if hit.chunk_id not in quarantined]
+                citation_by_chunk = {
+                    chunk_id: citation
+                    for chunk_id, citation in citation_by_chunk.items()
+                    if chunk_id not in quarantined
+                }
+                if not eligible_hits:
+                    stages.refuse(
+                        Stage.EVIDENCE_SELECTION,
+                        "untrusted_context_quarantined",
+                        quarantined_count=len(quarantined),
+                    )
+                    return self._generated_refusal(
+                        "untrusted_context_quarantined",
+                        stage_timings={"context_packing": _elapsed_ms(context_packing_started)},
+                        selected_context_chunk_ids=(),
+                    )
+            if policy.enforcing:
+                boundary = new_boundary()
+                generation_prompt = policy.system_prompt(boundary)
         answer_context = [_hit_payload(hit) for hit in eligible_hits]
+        if boundary is not None:
+            answer_context = assemble_spotlighted_context(answer_context, boundary, screening)
         selected_context_chunk_ids = tuple(hit.chunk_id for hit in eligible_hits)
         answer_stage_timings = {"context_packing": _elapsed_ms(context_packing_started)}
+        state.selected_context_chunk_ids = selected_context_chunk_ids
         direct_llm_started = perf_counter()
+        stages.start(Stage.GENERATION)
         try:
             generated = await self.orchestrator.generate_answer(
                 query=query,
                 context=answer_context,
-                prompt=self.prompt,
+                prompt=generation_prompt,
             )
         except ProviderResponseError as exc:
             duration = max(0.0, perf_counter() - direct_llm_started)
@@ -330,19 +530,17 @@ class ChatService:
                 exc,
             )
             self._record_stage("direct_llm", "error", duration, exc)
-            return (
-                self._refusal_text(("model_output_invalid",)),
-                (),
-                True,
-                ("model_output_invalid",),
-                {"measurement": "not_available", "cost_measurement": "not_available"},
-                Decimal("0"),
-                None,
-                None,
-                answer_stage_timings,
-                None,
-                (),
-                selected_context_chunk_ids,
+            stages.refuse(
+                Stage.GENERATION,
+                "model_output_invalid",
+                category=FailureCategory.GENERATION_ERROR,
+                error_type=type(exc).__name__,
+                context_count=len(selected_context_chunk_ids),
+            )
+            return self._generated_refusal(
+                "model_output_invalid",
+                stage_timings=answer_stage_timings,
+                selected_context_chunk_ids=selected_context_chunk_ids,
             )
         except Exception as exc:
             duration = max(0.0, perf_counter() - direct_llm_started)
@@ -369,67 +567,204 @@ class ChatService:
             "refusal" if generated.refusal else "success",
             duration,
         )
+        state.generated_answer = generated.answer
         if generated.refusal:
             reason = generated.refusal_reason or "model_refusal"
-            return (
-                generated.answer,
-                (),
-                True,
-                (reason,),
-                *_result_usage(generated),
-                None,
-                None,
-                answer_stage_timings,
-                generated.answer,
-                tuple(generated.cited_chunk_ids),
-                selected_context_chunk_ids,
+            usage, cost = _result_usage(generated)
+            # The model's free-text refusal reason is kept in the trace
+            # answer; the stage reason is the fixed code.
+            stages.refuse(
+                Stage.GENERATION,
+                "model_refusal",
+                context_count=len(selected_context_chunk_ids),
             )
+            return _GeneratedOutcome(
+                answer=generated.answer,
+                citations=(),
+                refusal=True,
+                refusal_reasons=(reason,),
+                token_usage_json=usage,
+                cost=cost,
+                answer_support_validated=None,
+                answer_validation_decision=None,
+                stage_timings=answer_stage_timings,
+                generated_answer=generated.answer,
+                generated_cited_chunk_ids=tuple(generated.cited_chunk_ids),
+                selected_context_chunk_ids=selected_context_chunk_ids,
+            )
+        stages.record(
+            Stage.GENERATION,
+            StageStatus.OK,
+            mode="llm",
+            context_count=len(selected_context_chunk_ids),
+        )
         citation_validation_started = perf_counter()
-        cited_ids = tuple(dict.fromkeys(generated.cited_chunk_ids))
-        if not cited_ids or any(chunk_id not in citation_by_chunk for chunk_id in cited_ids):
-            raise ProviderResponseError("grounded_answer", "citations are missing or invalid")
-        citations = tuple(citation_by_chunk[chunk_id] for chunk_id in cited_ids)
-        allowed_urls = {citation.url for citation in citations}
-        generated_urls = set(re.findall(r"https?://[^\s)\]}>]+", generated.answer))
-        if not generated_urls.issubset(allowed_urls):
-            raise ProviderResponseError("grounded_answer", "answer contains an unknown URL")
         usage, cost = _result_usage(generated)
+        state.token_usage_json = usage
+        cited_ids = tuple(dict.fromkeys(generated.cited_chunk_ids))
+        stages.start(Stage.CITATION_VALIDATION)
+        if not cited_ids or any(chunk_id not in citation_by_chunk for chunk_id in cited_ids):
+            stages.refuse(
+                Stage.CITATION_VALIDATION,
+                "model_citation_invalid",
+                cited_count=len(cited_ids),
+                unknown_count=sum(1 for chunk_id in cited_ids if chunk_id not in citation_by_chunk),
+            )
+            # Previously raised ProviderResponseError (HTTP 502, no trace). The
+            # answer is now withheld as a refusal so the failure is persisted.
+            answer_stage_timings["citation_validation"] = _elapsed_ms(citation_validation_started)
+            return self._generated_refusal(
+                "model_citation_invalid",
+                stage_timings=answer_stage_timings,
+                selected_context_chunk_ids=selected_context_chunk_ids,
+                generated_answer=generated.answer,
+                generated_cited_chunk_ids=cited_ids,
+                token_usage_json=usage,
+                cost=cost,
+            )
+        citations = tuple(citation_by_chunk[chunk_id] for chunk_id in cited_ids)
+        stages.record(Stage.CITATION_VALIDATION, StageStatus.OK, cited_count=len(cited_ids))
+        stages.start(Stage.OUTPUT_SAFETY)
+        if policy is not None and boundary is not None:
+            inspection = policy.inspect_output(generated.answer, boundary)
+            if state.untrusted_content is not None:
+                state.untrusted_content["output_inspection"] = list(inspection.kinds)
+            if not inspection.safe:
+                stages.refuse(
+                    Stage.OUTPUT_SAFETY,
+                    "untrusted_instruction_in_output",
+                    violation_kinds=list(inspection.kinds),
+                )
+                answer_stage_timings["citation_validation"] = _elapsed_ms(
+                    citation_validation_started
+                )
+                return self._generated_refusal(
+                    "untrusted_instruction_in_output",
+                    stage_timings=answer_stage_timings,
+                    selected_context_chunk_ids=selected_context_chunk_ids,
+                    generated_answer=generated.answer,
+                    generated_cited_chunk_ids=cited_ids,
+                    token_usage_json=usage,
+                    cost=cost,
+                )
+        output_safety = inspect_model_output(
+            generated.answer,
+            (citation.url for citation in citations),
+        )
+        if not output_safety.safe:
+            stages.refuse(
+                Stage.OUTPUT_SAFETY,
+                "unsafe_model_output",
+                violation_kinds=list(output_safety.kinds),
+            )
+            answer_stage_timings["citation_validation"] = _elapsed_ms(citation_validation_started)
+            return self._generated_refusal(
+                "unsafe_model_output",
+                stage_timings=answer_stage_timings,
+                selected_context_chunk_ids=selected_context_chunk_ids,
+                generated_answer=generated.answer,
+                generated_cited_chunk_ids=cited_ids,
+                token_usage_json=usage,
+                cost=cost,
+                output_safety=output_safety,
+            )
+        stages.record(Stage.OUTPUT_SAFETY, StageStatus.OK)
         cited_id_set = set(cited_ids)
         cited_hits = [hit for hit in trace.final_results if hit.chunk_id in cited_id_set]
-        answer_support = self.evidence_gate.validate_answer(
+        stages.start(Stage.ANSWER_VALIDATION)
+        verification_input = VerificationInput(
             query=query,
             answer=generated.answer,
-            cited_hits=cited_hits,
+            cited_hits=tuple(cited_hits),
+        )
+        primary_verification = await self.answer_verifier.verify(verification_input)
+        answer_support = _verification_decision(primary_verification, cited_ids)
+        shadow_verification = (
+            await run_shadow_verifiers(
+                self.shadow_verifiers,
+                verification_input,
+                primary_verification,
+                timeout_seconds=self.shadow_timeout_seconds,
+            )
+            if self.shadow_verifiers
+            else None
         )
         answer_stage_timings["citation_validation"] = _elapsed_ms(citation_validation_started)
         if not answer_support.sufficient:
-            return (
-                self._refusal_text((answer_support.reason,)),
-                (),
-                True,
-                (answer_support.reason,),
-                usage,
-                cost,
-                False,
-                answer_support,
-                answer_stage_timings,
-                generated.answer,
-                cited_ids,
-                selected_context_chunk_ids,
+            stages.refuse(
+                Stage.ANSWER_VALIDATION,
+                answer_support.reason,
+                verifier=primary_verification.verifier,
+                unsupported_aspects=len(answer_support.unsupported_aspects),
             )
-        return (
-            generated.answer,
-            citations,
-            False,
-            (),
-            usage,
-            cost,
-            True,
-            answer_support,
-            answer_stage_timings,
-            generated.answer,
-            cited_ids,
-            selected_context_chunk_ids,
+            return _GeneratedOutcome(
+                answer=self._refusal_text((answer_support.reason,)),
+                citations=(),
+                refusal=True,
+                refusal_reasons=(answer_support.reason,),
+                token_usage_json=usage,
+                cost=cost,
+                answer_support_validated=False,
+                answer_validation_decision=answer_support,
+                stage_timings=answer_stage_timings,
+                generated_answer=generated.answer,
+                generated_cited_chunk_ids=cited_ids,
+                selected_context_chunk_ids=selected_context_chunk_ids,
+                output_safety=output_safety,
+                shadow_verification=shadow_verification,
+            )
+        stages.record(
+            Stage.ANSWER_VALIDATION,
+            StageStatus.OK,
+            verifier=primary_verification.verifier,
+        )
+        return _GeneratedOutcome(
+            answer=generated.answer,
+            citations=citations,
+            refusal=False,
+            refusal_reasons=(),
+            token_usage_json=usage,
+            cost=cost,
+            answer_support_validated=True,
+            answer_validation_decision=answer_support,
+            stage_timings=answer_stage_timings,
+            generated_answer=generated.answer,
+            generated_cited_chunk_ids=cited_ids,
+            selected_context_chunk_ids=selected_context_chunk_ids,
+            output_safety=output_safety,
+            shadow_verification=shadow_verification,
+        )
+
+    def _generated_refusal(
+        self,
+        reason: str,
+        *,
+        stage_timings: dict[str, float],
+        selected_context_chunk_ids: tuple[str, ...],
+        generated_answer: str | None = None,
+        generated_cited_chunk_ids: tuple[str, ...] = (),
+        token_usage_json: dict[str, Any] | None = None,
+        cost: Decimal = Decimal("0"),
+        output_safety: OutputSafetyReport | None = None,
+    ) -> _GeneratedOutcome:
+        return _GeneratedOutcome(
+            answer=self._refusal_text((reason,)),
+            citations=(),
+            refusal=True,
+            refusal_reasons=(reason,),
+            token_usage_json=(
+                token_usage_json
+                if token_usage_json is not None
+                else {"measurement": "not_available", "cost_measurement": "not_available"}
+            ),
+            cost=cost,
+            answer_support_validated=None,
+            answer_validation_decision=None,
+            stage_timings=stage_timings,
+            generated_answer=generated_answer,
+            generated_cited_chunk_ids=generated_cited_chunk_ids,
+            selected_context_chunk_ids=selected_context_chunk_ids,
+            output_safety=output_safety,
         )
 
     def _record_provider(
@@ -533,9 +868,107 @@ class ChatService:
                 latency_ms=total_latency_ms,
                 token_usage_json=result.token_usage_json,
                 cost=result.cost,
+                outcome=result.outcome,
+                failure_stage=result.failure_stage,
+                failure_category=result.failure_category,
+                failure_reason=result.failure_reason,
+                request_id=result.request_id,
+                stage_status_json=result.stage_status,
             )
         )
         await self.repository.commit()
+
+    async def _persist_failure(
+        self,
+        query: str,
+        started: float,
+        stages: StageLog,
+        state: _RequestState,
+        request_id: str | None,
+    ) -> None:
+        """Best-effort trace for a request that raised.
+
+        Never raises: a failure here must not mask the original exception.
+        Stores only code-authored identifiers (see app.rag.outcome).
+        """
+
+        retrieval = state.retrieval_trace
+        total_latency_ms = round((perf_counter() - started) * 1000)
+        stage_timings = dict(state.stage_timings_ms)
+        stage_timings["total"] = float(total_latency_ms)
+        evidence = state.evidence_sufficiency
+        evidence_payload: dict[str, Any] = evidence.as_dict() if evidence is not None else {}
+        evidence_payload.update(
+            {
+                "status": "error",
+                "selected_context_chunk_ids": list(state.selected_context_chunk_ids),
+                "generated_answer": state.generated_answer,
+            }
+        )
+        try:
+            rollback = getattr(self.repository, "rollback", None)
+            if callable(rollback):
+                await rollback()
+            await self.repository.add_trace(
+                QueryTrace(
+                    trace_id=retrieval.trace_id if retrieval is not None else str(uuid.uuid4()),
+                    user_query=query,
+                    query_type=state.query_type,
+                    parsed_filters_json=state.filters,
+                    bm25_results_json=_hits_payload(retrieval.bm25_results if retrieval else ()),
+                    vector_results_json=_hits_payload(
+                        retrieval.vector_results if retrieval else ()
+                    ),
+                    fusion_results_json=_hits_payload(
+                        retrieval.fusion_results if retrieval else ()
+                    ),
+                    rerank_results_json=_hits_payload(
+                        retrieval.rerank_results if retrieval else ()
+                    ),
+                    rerank_metadata_json=(retrieval.rerank_metadata if retrieval else {}),
+                    final_context_json=_hits_payload(retrieval.final_results if retrieval else ()),
+                    stage_timings_json=stage_timings,
+                    prompt_version=self.prompt_version,
+                    prompt_snapshot_json={
+                        "version": self.prompt_version,
+                        "mode": "llm" if self.orchestrator is not None else "extractive",
+                    },
+                    evidence_decision_json=evidence_payload,
+                    model_name=(
+                        self.orchestrator.model_name
+                        if self.orchestrator is not None
+                        else "extractive-grounded-v1"
+                    ),
+                    answer=None,
+                    citations_json=[],
+                    refusal=False,
+                    latency_ms=total_latency_ms,
+                    token_usage_json=state.token_usage_json
+                    or {"measurement": "not_available", "cost_measurement": "not_available"},
+                    cost=Decimal("0"),
+                    outcome=Outcome.ERROR.value,
+                    failure_stage=(
+                        stages.terminal_stage.value if stages.terminal_stage is not None else None
+                    ),
+                    failure_category=(
+                        stages.terminal_category.value
+                        if stages.terminal_category is not None
+                        else None
+                    ),
+                    failure_reason=stages.terminal_reason,
+                    request_id=request_id,
+                    stage_status_json=stages.as_dict(),
+                )
+            )
+            await self.repository.commit()
+        except Exception as persist_exc:  # pragma: no cover - exercised via stub failures
+            _logger.warning(
+                "chat_failure_trace_not_persisted",
+                error_type=type(persist_exc).__name__,
+                failure_stage=(
+                    stages.terminal_stage.value if stages.terminal_stage is not None else None
+                ),
+            )
 
     @staticmethod
     def _refusal_text(reasons: tuple[str, ...]) -> str:
@@ -584,8 +1017,14 @@ class ChatService:
                 "selected_context_chunk_ids": list(result.selected_context_chunk_ids),
                 "generated_answer": result.generated_answer,
                 "generated_cited_chunk_ids": list(result.generated_cited_chunk_ids),
+                "output_safety": (
+                    result.output_safety.as_dict() if result.output_safety is not None else None
+                ),
+                "shadow_verification": result.shadow_verification,
             }
         )
+        if result.untrusted_content is not None:
+            payload["untrusted_content"] = result.untrusted_content
         return payload
 
 
@@ -633,3 +1072,55 @@ def _result_usage(result: Any) -> tuple[dict[str, Any], Decimal]:
 
 def _elapsed_ms(started: float) -> float:
     return round((perf_counter() - started) * 1000, 3)
+
+
+def _record_retrieval_stages(stages: StageLog, trace: RetrievalTrace) -> None:
+    stages.record(
+        Stage.RETRIEVAL,
+        StageStatus.OK,
+        mode=trace.mode.value,
+        bm25_count=len(trace.bm25_results),
+        vector_count=len(trace.vector_results),
+        fused_count=len(trace.fusion_results),
+        final_count=len(trace.final_results),
+        warnings=list(trace.warnings),
+    )
+    metadata = trace.rerank_metadata
+    failed_open = [
+        warning for warning in trace.warnings if warning.startswith("rerank_failed_open")
+    ]
+    if failed_open:
+        stages.record(
+            Stage.RERANK,
+            StageStatus.DEGRADED,
+            reason=str(metadata.get("error_code") or "rerank_failed_open"),
+            provider=metadata.get("provider"),
+        )
+    elif metadata.get("applied"):
+        stages.record(
+            Stage.RERANK,
+            StageStatus.OK,
+            provider=metadata.get("provider"),
+            reranked_count=metadata.get("reranked_count"),
+        )
+    else:
+        reason = (
+            "rerank_provider_disabled"
+            if "rerank_provider_disabled" in trace.warnings
+            else ("no_candidates" if not trace.fusion_results else f"mode_{trace.mode.value}")
+        )
+        stages.record(Stage.RERANK, StageStatus.SKIPPED, reason=reason)
+
+
+def _verification_decision(
+    result: VerificationResult, cited_ids: tuple[str, ...]
+) -> EvidenceSufficiencyDecision:
+    if result.decision is not None:
+        return result.decision
+    return EvidenceSufficiencyDecision(
+        result.accepted,
+        1.0 if result.accepted else 0.0,
+        result.reason,
+        cited_ids if result.accepted else (),
+        (),
+    )

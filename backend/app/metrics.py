@@ -40,9 +40,11 @@ _REFUSAL_REASONS = frozenset(
     {
         "answer_contains_unsupported_exact_values",
         "insufficient_evidence_relevance",
+        "model_citation_invalid",
         "model_output_invalid",
         "model_refusal",
         "query_has_no_substantive_aspects",
+        "unsafe_model_output",
         "other",
     }
 )

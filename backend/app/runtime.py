@@ -1,6 +1,9 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+import asyncio
+import hashlib
+import json
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 import httpx
@@ -14,6 +17,7 @@ from app.cache import (
 )
 from app.chunking import HeadingAwareChunker, load_chunking_config
 from app.config import Settings
+from app.corpus import EmbeddingSpec, IndexConsistencyMonitor
 from app.embedding import (
     CachedQueryEmbeddingProvider,
     DeterministicEmbeddingProvider,
@@ -24,6 +28,8 @@ from app.embedding import (
 from app.llm import CozeAdapter, DirectLLMAdapter, LLMOrchestrator
 from app.metrics import MetricsRecorder
 from app.rag import EvidenceSufficiencyGate
+from app.rag.untrusted_content import UntrustedContentMode, UntrustedContentPolicy
+from app.rag.verification import AnswerVerifier, CompositeAnswerVerifier, LexicalAnswerVerifier
 from app.rerank import (
     DeterministicRerankProvider,
     NoRerankProvider,
@@ -56,6 +62,16 @@ class ApplicationRuntime:
     retrieval_config: RetrievalConfig
     http_clients: tuple[httpx.AsyncClient, ...]
     observability_recorder: MetricsRecorder | None = None
+    answer_shadow_verifiers: tuple[AnswerVerifier, ...] = ()
+    answer_shadow_timeout_seconds: float = 0.25
+    # Embedding space and chunking configuration the indexes are built with;
+    # recorded in BM25 snapshots and checked against vector hit payloads.
+    embedding_spec: EmbeddingSpec | None = None
+    untrusted_content_policy: UntrustedContentPolicy | None = None
+    chunking_signature: str | None = None
+    # Serialises read-build-swap-save of the in-process BM25 index, so a
+    # rebuild that read the database earlier cannot replace a newer index.
+    bm25_rebuild_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     def retrieval_engine(self) -> RetrievalEngine:
         return RetrievalEngine(
@@ -65,9 +81,26 @@ class ApplicationRuntime:
             rerank_provider=self.rerank_provider,
             config=self.retrieval_config,
             recorder=self.observability_recorder,
+            consistency_monitor=IndexConsistencyMonitor(
+                expected_embedding_model=(
+                    self.embedding_spec.model if self.embedding_spec is not None else None
+                ),
+                expected_embedding_version=(
+                    self.embedding_spec.version if self.embedding_spec is not None else None
+                ),
+            ),
         )
 
     async def close(self) -> None:
+        close_cache = getattr(self.embedding_cache, "close", None)
+        if close_cache is not None:
+            try:
+                await close_cache()
+            except Exception as exc:
+                logger.warning(
+                    "runtime_embedding_cache_close_failed",
+                    error_type=exc.__class__.__name__,
+                )
         for client in self.http_clients:
             try:
                 await client.aclose()
@@ -102,23 +135,38 @@ def build_application_runtime(
         cost_per_1k_chars=settings.embedding_cost_per_1k_chars,
         version=settings.embedding_version,
     )
+    evidence_gate = EvidenceSufficiencyGate(
+        minimum_confidence=settings.evidence_sufficiency_minimum_confidence,
+        minimum_hit_contribution=(settings.evidence_sufficiency_minimum_hit_contribution),
+        minimum_answer_overlap=(settings.evidence_sufficiency_minimum_answer_overlap),
+    )
+    chunking_config = load_chunking_config(chunking_path)
+    embedding_spec = EmbeddingSpec(
+        model=str(getattr(embedding_provider, "model_name", "unknown")),
+        version=settings.embedding_version,
+        dimensions=settings.embedding_dimensions,
+    )
+    chunking_signature = _chunking_signature(chunking_config)
+    bm25_index = _load_bm25(snapshot_path)
+    _warn_on_snapshot_drift(bm25_index, snapshot_path, embedding_spec, chunking_signature)
     return ApplicationRuntime(
-        chunker=HeadingAwareChunker(load_chunking_config(chunking_path)),
+        embedding_spec=embedding_spec,
+        chunking_signature=chunking_signature,
+        untrusted_content_policy=_untrusted_content_policy(settings),
+        chunker=HeadingAwareChunker(chunking_config),
         embedding_provider=embedding_provider,
         query_embedding_provider=query_embedding_provider,
         embedding_cache=embedding_cache,
         embedding_batcher=batcher,
         vector_store=_vector_store(settings),
         rerank_provider=_rerank_provider(settings),
-        evidence_sufficiency_gate=EvidenceSufficiencyGate(
-            minimum_confidence=settings.evidence_sufficiency_minimum_confidence,
-            minimum_hit_contribution=(settings.evidence_sufficiency_minimum_hit_contribution),
-            minimum_answer_overlap=(settings.evidence_sufficiency_minimum_answer_overlap),
-        ),
+        evidence_sufficiency_gate=evidence_gate,
+        answer_shadow_verifiers=_shadow_verifiers(settings, evidence_gate),
+        answer_shadow_timeout_seconds=settings.answer_shadow_timeout_ms / 1000,
         llm_orchestrator=_llm_orchestrator(settings, http_clients=http_clients),
         grounded_answer_prompt=grounded_prompt_path.read_text(encoding="utf-8"),
         grounded_answer_prompt_version=settings.grounded_answer_prompt_version,
-        bm25_index=_load_bm25(snapshot_path),
+        bm25_index=bm25_index,
         bm25_snapshot_path=snapshot_path,
         retrieval_config=RetrievalConfig(
             bm25_top_k=settings.retrieval_bm25_top_k,
@@ -234,3 +282,61 @@ def _load_bm25(path: Path) -> BM25Index:
     except (OSError, ValueError) as exc:
         logger.warning("bm25_snapshot_unavailable", path=str(path), error=str(exc))
         return BM25Index()
+
+
+def _untrusted_content_policy(settings: Settings) -> UntrustedContentPolicy | None:
+    mode = UntrustedContentMode(settings.untrusted_content_mode)
+    if mode is UntrustedContentMode.OFF:
+        return None
+    template = ""
+    version = ""
+    if mode is UntrustedContentMode.ENFORCE:
+        # Read only when enforcing, so deployments without the file still start.
+        template = resolve_runtime_path(settings.untrusted_content_prompt_path).read_text(
+            encoding="utf-8"
+        )
+        version = settings.untrusted_content_prompt_version
+    return UntrustedContentPolicy(
+        mode=mode,
+        prompt_template=template,
+        prompt_version=version,
+        quarantine=settings.untrusted_content_quarantine,
+    )
+
+
+def _warn_on_snapshot_drift(
+    index: BM25Index,
+    path: Path,
+    embedding: EmbeddingSpec,
+    chunking_signature: str,
+) -> None:
+    """Log (never fail) when the BM25 snapshot was built for another embedding
+    space or chunking configuration than this process runs with.
+
+    A schema-1 snapshot records neither, so nothing is compared for it.
+    """
+
+    drift = []
+    if index.embedding is not None and index.embedding != embedding:
+        drift.append("embedding")
+    if index.chunking_signature is not None and index.chunking_signature != chunking_signature:
+        drift.append("chunking")
+    if drift:
+        logger.warning("bm25_snapshot_configuration_drift", path=str(path), drift=drift)
+
+
+def _shadow_verifiers(
+    settings: Settings, gate: EvidenceSufficiencyGate
+) -> tuple[AnswerVerifier, ...]:
+    verifiers: list[AnswerVerifier] = []
+    for name in dict.fromkeys(settings.answer_shadow_verifiers):
+        if name == "lexical+rules-v0":
+            verifiers.append(CompositeAnswerVerifier(LexicalAnswerVerifier(gate), name=name))
+    return tuple(verifiers)
+
+
+def _chunking_signature(config: object) -> str:
+    """Short hash of the chunking parameters (part of the corpus manifest)."""
+
+    encoded = json.dumps(asdict(config), sort_keys=True)  # type: ignore[call-overload]
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()[:16]

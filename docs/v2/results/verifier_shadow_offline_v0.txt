@@ -1,0 +1,16 @@
+== dev (n=18)
+  lexical-constraint-v1    faithful accepted 1/6  unfaithful accepted 4/12
+    by mutation: {'faithful_extractive': {'accepted': 1, 'rejected': 2}, 'faithful_paraphrase': {'rejected': 3}, 'unfaithful_addition': {'accepted': 1, 'rejected': 2}, 'unfaithful_negation': {'accepted': 1, 'rejected': 2}, 'unfaithful_number': {'accepted': 1, 'rejected': 2}, 'unfaithful_role_swap': {'accepted': 1, 'rejected': 2}}
+  lexical+rules-v0         faithful accepted 1/6  unfaithful accepted 0/12
+    by mutation: {'faithful_extractive': {'accepted': 1, 'rejected': 2}, 'faithful_paraphrase': {'rejected': 3}, 'unfaithful_addition': {'rejected': 3}, 'unfaithful_negation': {'rejected': 3}, 'unfaithful_number': {'rejected': 3}, 'unfaithful_role_swap': {'rejected': 3}}
+  rules-v0-only            faithful accepted 5/6  unfaithful accepted 2/12
+    by mutation: {'faithful_extractive': {'accepted': 3}, 'faithful_paraphrase': {'rejected': 1, 'accepted': 2}, 'unfaithful_addition': {'rejected': 2, 'accepted': 1}, 'unfaithful_negation': {'rejected': 3}, 'unfaithful_number': {'rejected': 3}, 'unfaithful_role_swap': {'rejected': 2, 'accepted': 1}}
+  paired: {'only_lexical_correct': 0, 'only_composite_correct': 4, 'mcnemar_exact_p': 0.125}
+== heldout (n=60)
+  lexical-constraint-v1    faithful accepted 5/20  unfaithful accepted 12/40
+    by mutation: {'faithful_extractive': {'rejected': 6, 'accepted': 4}, 'faithful_paraphrase': {'rejected': 9, 'accepted': 1}, 'unfaithful_addition': {'rejected': 6, 'accepted': 4}, 'unfaithful_negation': {'rejected': 6, 'accepted': 4}, 'unfaithful_number': {'rejected': 8, 'accepted': 2}, 'unfaithful_role_swap': {'rejected': 8, 'accepted': 2}}
+  lexical+rules-v0         faithful accepted 4/20  unfaithful accepted 5/40
+    by mutation: {'faithful_extractive': {'rejected': 6, 'accepted': 4}, 'faithful_paraphrase': {'rejected': 10}, 'unfaithful_addition': {'rejected': 7, 'accepted': 3}, 'unfaithful_negation': {'rejected': 9, 'accepted': 1}, 'unfaithful_number': {'rejected': 10}, 'unfaithful_role_swap': {'rejected': 9, 'accepted': 1}}
+  rules-v0-only            faithful accepted 17/20  unfaithful accepted 13/40
+    by mutation: {'faithful_extractive': {'accepted': 10}, 'faithful_paraphrase': {'rejected': 3, 'accepted': 7}, 'unfaithful_addition': {'rejected': 4, 'accepted': 6}, 'unfaithful_negation': {'rejected': 6, 'accepted': 4}, 'unfaithful_number': {'rejected': 10}, 'unfaithful_role_swap': {'rejected': 7, 'accepted': 3}}
+  paired: {'only_lexical_correct': 1, 'only_composite_correct': 7, 'mcnemar_exact_p': 0.0703125}

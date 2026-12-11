@@ -1,0 +1,151 @@
+{
+  "benchmark": "scripts/perf/bm25_search_latency.py",
+  "environment": "cloud container, 4 vCPU, CPython 3.12, no other load; synthetic corpus",
+  "note": "Synthetic Zipf-distributed CJK text: latency and memory only, nothing about retrieval quality. result_digest equal before/after means identical ranked lists and scores.",
+  "before": {
+    "label": "before: rank_bm25 get_scores + per-document token overlap (index.py at 29b6a83)",
+    "seed": 20261211,
+    "runs": [
+      {
+        "chunks": 2000,
+        "chunk_chars": 400,
+        "queries": 60,
+        "top_k": 20,
+        "build_seconds_median_of_3": 0.244,
+        "build_peak_traced_mb": 66.2,
+        "retained_traced_mb": 66.2,
+        "search": {
+          "unfiltered": {
+            "median_ms": 19.136,
+            "p95_ms": 24.575,
+            "max_ms": 32.779
+          },
+          "filtered": {
+            "median_ms": 18.595,
+            "p95_ms": 24.84,
+            "max_ms": 29.547
+          }
+        },
+        "result_digest": "ad420674b45ad09825a3264bb8e5a98d640d9f4ff316436bf27840bef4aacd63"
+      },
+      {
+        "chunks": 10000,
+        "chunk_chars": 400,
+        "queries": 60,
+        "top_k": 20,
+        "build_seconds_median_of_3": 1.19,
+        "build_peak_traced_mb": 330.4,
+        "retained_traced_mb": 330.4,
+        "search": {
+          "unfiltered": {
+            "median_ms": 129.113,
+            "p95_ms": 248.773,
+            "max_ms": 299.547
+          },
+          "filtered": {
+            "median_ms": 110.305,
+            "p95_ms": 162.177,
+            "max_ms": 220.989
+          }
+        },
+        "result_digest": "bf0469400e8f069dcdd3c036b1d9ae7310e856e2096fb4e3ea61bbc7e6487e62"
+      },
+      {
+        "chunks": 30000,
+        "chunk_chars": 400,
+        "queries": 60,
+        "top_k": 20,
+        "build_seconds_median_of_3": 3.701,
+        "build_peak_traced_mb": 991.2,
+        "retained_traced_mb": 991.2,
+        "search": {
+          "unfiltered": {
+            "median_ms": 534.989,
+            "p95_ms": 677.165,
+            "max_ms": 685.806
+          },
+          "filtered": {
+            "median_ms": 369.553,
+            "p95_ms": 612.484,
+            "max_ms": 708.336
+          }
+        },
+        "result_digest": "d827e6ef91be725ca13f1d345a98070ab3ce0f3afc2ea1ab2e115154eba9dcaf"
+      }
+    ],
+    "code_version": "29b6a83 (backend/app/bm25/index.py unchanged since 9d2173c)"
+  },
+  "after": {
+    "label": "after: postings scorer",
+    "seed": 20261211,
+    "runs": [
+      {
+        "chunks": 2000,
+        "chunk_chars": 400,
+        "queries": 60,
+        "top_k": 20,
+        "build_seconds_median_of_3": 0.362,
+        "build_peak_traced_mb": 81.3,
+        "retained_traced_mb": 8.2,
+        "search": {
+          "unfiltered": {
+            "median_ms": 0.706,
+            "p95_ms": 0.994,
+            "max_ms": 1.052
+          },
+          "filtered": {
+            "median_ms": 1.224,
+            "p95_ms": 1.547,
+            "max_ms": 1.572
+          }
+        },
+        "result_digest": "ad420674b45ad09825a3264bb8e5a98d640d9f4ff316436bf27840bef4aacd63"
+      },
+      {
+        "chunks": 10000,
+        "chunk_chars": 400,
+        "queries": 60,
+        "top_k": 20,
+        "build_seconds_median_of_3": 1.913,
+        "build_peak_traced_mb": 399.4,
+        "retained_traced_mb": 35.8,
+        "search": {
+          "unfiltered": {
+            "median_ms": 3.051,
+            "p95_ms": 3.889,
+            "max_ms": 4.414
+          },
+          "filtered": {
+            "median_ms": 5.416,
+            "p95_ms": 6.279,
+            "max_ms": 6.916
+          }
+        },
+        "result_digest": "bf0469400e8f069dcdd3c036b1d9ae7310e856e2096fb4e3ea61bbc7e6487e62"
+      },
+      {
+        "chunks": 30000,
+        "chunk_chars": 400,
+        "queries": 60,
+        "top_k": 20,
+        "build_seconds_median_of_3": 5.449,
+        "build_peak_traced_mb": 1194.5,
+        "retained_traced_mb": 105.2,
+        "search": {
+          "unfiltered": {
+            "median_ms": 9.04,
+            "p95_ms": 13.491,
+            "max_ms": 17.059
+          },
+          "filtered": {
+            "median_ms": 16.14,
+            "p95_ms": 19.517,
+            "max_ms": 20.703
+          }
+        },
+        "result_digest": "d827e6ef91be725ca13f1d345a98070ab3ce0f3afc2ea1ab2e115154eba9dcaf"
+      }
+    ],
+    "code_version": "425b8bb"
+  }
+}

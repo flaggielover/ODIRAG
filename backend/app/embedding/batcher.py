@@ -12,6 +12,7 @@ from tenacity import (
 )
 
 from app.cache import EmbeddingCache
+from app.cache.embedding import get_many, set_many
 from app.embedding.providers import EmbeddingProvider
 from app.providers import ProviderResponseError, ProviderUnavailableError
 
@@ -49,14 +50,16 @@ class EmbeddingBatcher:
         vectors: list[list[float] | None] = [None] * len(texts)
         missing: list[tuple[int, str, str]] = []
         cache_hits = 0
-        for index, value in enumerate(texts):
-            key = self._key(value)
-            cached = await self.cache.get(key)
-            if cached is None:
-                missing.append((index, key, value))
-            else:
-                vectors[index] = cached
-                cache_hits += 1
+        keys = [self._key(value) for value in texts]
+        for offset in range(0, len(texts), self.batch_size):
+            window = keys[offset : offset + self.batch_size]
+            for position, cached in enumerate(await get_many(self.cache, window)):
+                index = offset + position
+                if cached is None:
+                    missing.append((index, keys[index], texts[index]))
+                else:
+                    vectors[index] = cached
+                    cache_hits += 1
         embedded_count = 0
         for offset in range(0, len(missing), self.batch_size):
             batch = missing[offset : offset + self.batch_size]
@@ -65,10 +68,16 @@ class EmbeddingBatcher:
             embedded = await self._embed_with_retry([item[2] for item in batch])
             if len(embedded) != len(batch):
                 raise ProviderResponseError("embedding", "provider returned an unexpected count")
-            for (index, key, _value), vector in zip(batch, embedded, strict=True):
+            for (index, _key, _value), vector in zip(batch, embedded, strict=True):
                 vectors[index] = vector
-                await self.cache.set(key, vector)
                 embedded_count += 1
+            await set_many(
+                self.cache,
+                [
+                    (key, vector)
+                    for (_index, key, _value), vector in zip(batch, embedded, strict=True)
+                ],
+            )
         if any(vector is None for vector in vectors):
             raise ProviderResponseError("embedding", "one or more vectors are missing")
         normalized = tuple(tuple(vector or []) for vector in vectors)

@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 import httpx
 from redis.asyncio import Redis
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from app.config import Settings
 from app.schemas.system import DependencyHealth, HealthResponse
@@ -62,6 +62,15 @@ class HealthService:
         )
 
     async def _check_database(self) -> None:
+        # Probe on a separate pooled connection. Cancelling a timed-out query
+        # on the caller's session left that session's transaction invalid, so
+        # the caller's next query failed (PendingRollbackError): the alerts
+        # refresh returned 500 exactly when the database was slow.
+        bind = self._session.bind
+        if isinstance(bind, AsyncEngine):
+            async with bind.connect() as connection:
+                await connection.execute(text("SELECT 1"))
+            return
         await self._session.execute(text("SELECT 1"))
 
     async def _check_redis(self) -> None:

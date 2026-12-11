@@ -100,7 +100,13 @@ class IndexingService:
                     content=chunk.content,
                     title=document.title,
                     source_url=document.source_url,
-                    payload=self._payload(document, chunk),
+                    payload={
+                        **self._payload(document, chunk),
+                        # Embedding space of this point, so a model or version
+                        # change without full re-embedding is detectable.
+                        "embedding_model": self.embedding_batcher.provider.model_name,
+                        "embedding_version": self.embedding_version,
+                    },
                 )
                 for chunk, vector in zip(chunks, vectors, strict=True)
             ]

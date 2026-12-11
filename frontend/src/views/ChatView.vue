@@ -24,6 +24,7 @@ import MarkdownContent from '@/components/MarkdownContent.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import { formatCost, formatDate, formatDuration } from '@/utils/format'
+import { safeHref } from '@/utils/safeUrl'
 
 interface ConversationItem {
   id: string
@@ -147,13 +148,13 @@ async function sendFeedback(traceId: string, feedbackType: FeedbackType): Promis
               <div class="answer-meta"><StatusBadge :status="item.response.refusal ? 'rejected' : 'completed'" /><span>{{ item.response.query_type }}</span><button class="text-button" type="button" @click="openInspector(item.response!.trace_id)">查看 Trace</button></div>
               <div v-if="item.response.refusal_reasons.length" class="notice"><AlertTriangle :size="16" aria-hidden="true" /><span>{{ item.response.refusal_reasons.join('；') }}</span></div>
               <div v-if="item.response.conflicts.length" class="notice notice-error"><GitBranch :size="16" aria-hidden="true" /><span>{{ item.response.conflicts.join('；') }}</span></div>
-              <MarkdownContent :content="item.response.answer" />
+              <MarkdownContent :content="item.response.answer" :allowed-links="item.response.citations.map((citation) => citation.url)" />
 
               <section v-if="item.response.citations.length" class="evidence-section">
                 <h3><SearchCheck :size="16" aria-hidden="true" />引用证据</h3>
                 <div class="evidence-grid">
                   <article v-for="(citation, index) in item.response.citations" :key="citation.chunk_id" class="evidence-card">
-                    <header><span class="evidence-index">{{ index + 1 }}</span><div><strong>{{ citation.title }}</strong><span>{{ citation.source }} · {{ formatDate(citation.publication_date) }}</span></div><a class="icon-button" :href="citation.url" target="_blank" rel="noopener noreferrer" title="打开原文" aria-label="打开原文"><ExternalLink :size="15" aria-hidden="true" /></a></header>
+                    <header><span class="evidence-index">{{ index + 1 }}</span><div><strong>{{ citation.title }}</strong><span>{{ citation.source }} · {{ formatDate(citation.publication_date) }}</span></div><a class="icon-button" :href="safeHref(citation.url)" target="_blank" rel="noopener noreferrer" title="打开原文" aria-label="打开原文"><ExternalLink :size="15" aria-hidden="true" /></a></header>
                     <blockquote>{{ citation.quote }}</blockquote>
                     <footer><span class="mono">{{ citation.chunk_id }}</span><span v-if="citation.page">第 {{ citation.page }} 页</span></footer>
                   </article>
@@ -194,9 +195,11 @@ async function sendFeedback(traceId: string, feedbackType: FeedbackType): Promis
             <div class="definition-item"><dt>延迟</dt><dd>{{ formatDuration(trace.latency_ms) }}</dd></div>
             <div class="definition-item"><dt>成本</dt><dd>{{ formatCost(trace.cost) }}</dd></div>
             <div class="definition-item"><dt>拒答</dt><dd><StatusBadge :status="trace.refusal ? 'rejected' : 'completed'" /></dd></div>
+            <div class="definition-item"><dt>结果</dt><dd>{{ trace.outcome ?? '-' }}</dd></div>
+            <div v-if="trace.failure_category" class="definition-item"><dt>失败分类</dt><dd class="mono">{{ trace.failure_category }} @ {{ trace.failure_stage ?? '-' }} · {{ trace.failure_reason ?? '-' }}</dd></div>
             <div class="definition-item"><dt>Token</dt><dd><JsonPanel :value="trace.token_usage_json" /></dd></div>
           </dl>
-          <div v-else-if="inspectorTab === 'retrieval'" class="stack-list"><JsonPanel label="解析过滤条件" :value="trace.parsed_filters_json" /><JsonPanel label="BM25" :value="trace.bm25_results_json" /><JsonPanel label="向量" :value="trace.vector_results_json" /><JsonPanel label="融合" :value="trace.fusion_results_json" /><JsonPanel label="重排" :value="trace.rerank_results_json" /><JsonPanel label="证据充分性" :value="trace.evidence_decision_json" /><JsonPanel label="最终上下文" :value="trace.final_context_json" /></div>
+          <div v-else-if="inspectorTab === 'retrieval'" class="stack-list"><JsonPanel label="解析过滤条件" :value="trace.parsed_filters_json" /><JsonPanel label="BM25" :value="trace.bm25_results_json" /><JsonPanel label="向量" :value="trace.vector_results_json" /><JsonPanel label="融合" :value="trace.fusion_results_json" /><JsonPanel label="重排" :value="trace.rerank_results_json" /><JsonPanel label="阶段状态" :value="trace.stage_status_json ?? {}" /><JsonPanel label="证据充分性" :value="trace.evidence_decision_json" /><JsonPanel label="最终上下文" :value="trace.final_context_json" /></div>
           <JsonPanel v-else-if="inspectorTab === 'prompt'" label="Prompt 快照" :value="trace.prompt_snapshot_json" />
           <div v-else class="stack-list">
             <article v-for="(citation, index) in lineage?.citations ?? []" :key="index" class="lineage-card">

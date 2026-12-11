@@ -10,6 +10,7 @@ import PageHeader from '@/components/PageHeader.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import { useAsyncTask } from '@/composables/useAsync'
 import { formatDateTime, formatDuration } from '@/utils/format'
+import { safeHref } from '@/utils/safeUrl'
 
 const sources = ref<Source[]>([])
 const enabledFilter = ref<'all' | 'enabled' | 'disabled'>('all')
@@ -228,7 +229,7 @@ function isCozeContractConfigured(contract: CozeContract): boolean {
           <thead><tr><th>来源</th><th>状态</th><th>抓取 Provider</th><th>地区</th><th>栏目</th><th>最近抓取</th><th>连通性</th><th>操作</th></tr></thead>
           <tbody>
             <tr v-for="source in visibleSources" :key="source.id">
-              <td><a class="cell-primary" :href="source.homepage_url" target="_blank" rel="noopener noreferrer">{{ source.name }}</a><span class="cell-secondary">{{ source.domain }} · {{ source.source_key }}</span></td>
+              <td><a class="cell-primary" :href="safeHref(source.homepage_url)" target="_blank" rel="noopener noreferrer">{{ source.name }}</a><span class="cell-secondary">{{ source.domain }} · {{ source.source_key }}</span></td>
               <td><StatusBadge :status="source.enabled" /></td>
               <td><StatusBadge :status="source.crawl_provider === 'coze' || !source.crawl_provider ? 'coze' : source.crawl_provider" /><span class="cell-secondary">{{ providerLabel(source.crawl_provider) }}<template v-if="source.coze_contract_mode"> · {{ source.coze_contract_mode }}</template></span></td>
               <td>{{ [source.region, source.city].filter(Boolean).join(' / ') || '-' }}</td>

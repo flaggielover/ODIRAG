@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from importlib import import_module
 from typing import Any, Protocol
 
+from app.corpus import VectorPointSummary
 from app.providers import ProviderResponseError, ProviderUnavailableError
 from app.retrieval.models import RetrievalHit
 
@@ -88,6 +89,15 @@ class InMemoryVectorStore:
                 },
                 expected,
             )
+        )
+
+    async def list_point_summaries(self) -> list[VectorPointSummary]:
+        return sorted(
+            (
+                _point_summary(point.point_id, point.document_id, point.payload)
+                for point in self._points.values()
+            ),
+            key=lambda summary: summary.point_id,
         )
 
     async def search(
@@ -238,6 +248,47 @@ class QdrantVectorStore:
         finally:
             await client.close()
 
+    async def list_point_summaries(self, page_size: int = 512) -> list[VectorPointSummary]:
+        """Every point's identity and hashes, without vectors or content.
+
+        Not verified against a real Qdrant server in this repository's tests
+        (written against the documented ``scroll`` API of qdrant-client).
+        """
+
+        client = self._client()
+        keys = [
+            "document_id",
+            "document_version",
+            "content_hash",
+            "embedding_model",
+            "embedding_version",
+        ]
+        summaries: list[VectorPointSummary] = []
+        try:
+            if not await client.collection_exists(self.collection_name):
+                return []
+            offset: Any = None
+            while True:
+                points, offset = await client.scroll(
+                    collection_name=self.collection_name,
+                    limit=page_size,
+                    offset=offset,
+                    with_payload=keys,
+                    with_vectors=False,
+                )
+                for point in points:
+                    payload = point.payload or {}
+                    summaries.append(
+                        _point_summary(str(point.id), str(payload.get("document_id", "")), payload)
+                    )
+                if offset is None:
+                    break
+        except Exception as exc:
+            raise ProviderUnavailableError("qdrant", str(exc)) from exc
+        finally:
+            await client.close()
+        return sorted(summaries, key=lambda summary: summary.point_id)
+
     async def search(
         self, vector: list[float], top_k: int, filters: dict[str, Any] | None = None
     ) -> list[RetrievalHit]:
@@ -272,6 +323,22 @@ class QdrantVectorStore:
                 )
             )
         return hits
+
+
+def _point_summary(point_id: str, document_id: str, payload: dict[str, Any]) -> VectorPointSummary:
+    def text(key: str) -> str | None:
+        value = payload.get(key)
+        return str(value) if value not in (None, "") else None
+
+    version = payload.get("document_version")
+    return VectorPointSummary(
+        point_id=point_id,
+        document_id=document_id,
+        document_version=int(version) if isinstance(version, int) else None,
+        content_sha256=text("content_hash"),
+        embedding_model=text("embedding_model"),
+        embedding_version=text("embedding_version"),
+    )
 
 
 def _cosine(left: list[float], right: list[float]) -> float:

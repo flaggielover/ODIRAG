@@ -41,6 +41,9 @@ class QueryTrace(IdMixin, CreatedAtMixin, Base):
         CheckConstraint("cost >= 0", name="cost_nonnegative"),
         Index("ix_query_traces_type_created", "query_type", "created_at"),
         Index("ix_query_traces_refusal_created", "refusal", "created_at"),
+        Index("ix_query_traces_outcome_created", "outcome", "created_at"),
+        Index("ix_query_traces_failure_category_created", "failure_category", "created_at"),
+        Index("ix_query_traces_request_id", "request_id"),
     )
 
     trace_id: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
@@ -89,6 +92,16 @@ class QueryTrace(IdMixin, CreatedAtMixin, Base):
     token_usage_json: Mapped[JsonObject] = mapped_column(JSON_VALUE, nullable=False, default=dict)
     cost: Mapped[Decimal] = mapped_column(
         Numeric(18, 8), nullable=False, default=0, server_default="0"
+    )
+    # Request outcome (answered / refused / error) and, when not answered, the
+    # stage and code that stopped it. NULL only on rows written before 0013.
+    outcome: Mapped[str | None] = mapped_column(String(16))
+    failure_stage: Mapped[str | None] = mapped_column(String(64))
+    failure_category: Mapped[str | None] = mapped_column(String(64))
+    failure_reason: Mapped[str | None] = mapped_column(String(128))
+    request_id: Mapped[str | None] = mapped_column(String(64))
+    stage_status_json: Mapped[JsonObject] = mapped_column(
+        JSON_VALUE, nullable=False, default=dict, server_default=text("'{}'")
     )
 
     feedback: Mapped[list[UserFeedback]] = relationship(

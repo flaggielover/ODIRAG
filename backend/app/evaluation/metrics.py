@@ -95,6 +95,13 @@ class EvaluationAggregate:
     emitted_citation_assessed_questions: int = 0
     evaluation_error_count: int = 0
     quality_assessed_questions: int = 0
+    # Retrieval-ranking metrics are averaged only over questions that have
+    # relevant ids. Before Phase 1 a question without labels (typically an
+    # unanswerable one) scored 1.0 on every ranking metric, inflating them.
+    retrieval_assessed_questions: int = 0
+    # Share of should-refuse questions that were answered anyway. Same value
+    # as the historical ``unsupported_answer_rate``, under an unambiguous name.
+    refusal_miss_rate: float = 0.0
 
 
 def evaluate_sample(sample: EvaluationSample) -> EvaluationSampleMetrics:
@@ -173,6 +180,9 @@ def evaluate_samples(samples: list[EvaluationSample]) -> EvaluationAggregate:
         if not sample.evaluation_failed
     ]
     scored = [item for _sample, item in scored_pairs]
+    ranking_scored = [item for sample, item in scored_pairs if _ranking_sets(sample)[1]]
+    document_hit_scored = [item for sample, item in scored_pairs if sample.relevant_document_ids]
+    chunk_hit_scored = [item for sample, item in scored_pairs if sample.relevant_ids]
     latencies = sorted(sample.latency_ms for sample in samples)
     assessed_claims = sum(sample.claim_count for sample in samples if sample.claim_count > 0)
     hallucinated_claims = sum(
@@ -225,11 +235,11 @@ def evaluate_samples(samples: list[EvaluationSample]) -> EvaluationAggregate:
     )
     return EvaluationAggregate(
         question_count=len(samples),
-        recall_at_1=_mean_metric(scored, "recall_at_1"),
-        recall_at_5=_mean_metric(scored, "recall_at_5"),
-        recall_at_10=_mean_metric(scored, "recall_at_10"),
-        mrr=_mean_metric(scored, "reciprocal_rank"),
-        ndcg_at_10=_mean_metric(scored, "ndcg_at_10"),
+        recall_at_1=_mean_metric(ranking_scored, "recall_at_1"),
+        recall_at_5=_mean_metric(ranking_scored, "recall_at_5"),
+        recall_at_10=_mean_metric(ranking_scored, "recall_at_10"),
+        mrr=_mean_metric(ranking_scored, "reciprocal_rank"),
+        ndcg_at_10=_mean_metric(ranking_scored, "ndcg_at_10"),
         answer_point_coverage=_mean_metric(scored, "answer_point_coverage"),
         citation_accuracy=citation_precision,
         citation_completeness=citation_recall,
@@ -258,8 +268,8 @@ def evaluate_samples(samples: list[EvaluationSample]) -> EvaluationAggregate:
         p95_latency_ms=_percentile(latencies, 0.95),
         average_tokens=mean(sample.token_count for sample in samples),
         average_cost=mean(sample.cost for sample in samples),
-        document_hit_rate=_mean_metric(scored, "document_hit"),
-        chunk_hit_rate=_mean_metric(scored, "chunk_hit"),
+        document_hit_rate=_mean_metric(document_hit_scored, "document_hit"),
+        chunk_hit_rate=_mean_metric(chunk_hit_scored, "chunk_hit"),
         hallucination_assessed_claims=assessed_claims,
         hallucination_assessed_questions=sum(sample.claim_count > 0 for sample in samples),
         citation_assessed_questions=len(citation_samples),
@@ -268,6 +278,10 @@ def evaluate_samples(samples: list[EvaluationSample]) -> EvaluationAggregate:
         emitted_citation_assessed_questions=len(answered_metrics),
         evaluation_error_count=sum(sample.evaluation_failed for sample in samples),
         quality_assessed_questions=len(scored),
+        retrieval_assessed_questions=len(ranking_scored),
+        refusal_miss_rate=(
+            mean(item.unsupported_answer for item in refusal_cases) if refusal_cases else 0.0
+        ),
     )
 
 

@@ -4,7 +4,7 @@ COMPOSE ?= docker compose
 
 .DEFAULT_GOAL := help
 
-.PHONY: help install install-backend install-frontend lint format format-check typecheck test test-unit test-integration coverage ci migrate services-up app-up stack-up demo-up async-up down logs
+.PHONY: help install install-backend install-frontend lint format format-check typecheck test test-unit test-integration coverage ci migrate services-up app-up stack-up demo-up async-up down logs experiment-up experiment-down experiment-migrate experiment-health experiment-eval
 
 help: ## Show available targets
 	@echo "ODIRAG development commands"
@@ -16,6 +16,8 @@ help: ## Show available targets
 	@echo "  make demo-up          Start the complete stack and seed demo data"
 	@echo "  make async-up         Start the Celery worker and scheduler profile"
 	@echo "  make down             Stop Compose services"
+	@echo "  make experiment-up    Start the isolated local experiment stack (deploy/local)"
+	@echo "  make experiment-eval QUESTIONS=file.jsonl RUN=name   One-command local evaluation"
 
 install: install-backend install-frontend
 
@@ -81,3 +83,24 @@ down: ## Stop all services, preserving named volumes
 
 logs: ## Follow logs from the current Compose project
 	$(COMPOSE) --profile ui --profile async logs -f
+
+# --- Local experiment stack (docs/v2/LOCAL_EXPERIMENT_GUIDE.md) --------------
+EXPERIMENT_ENV ?= deploy/local/experiment.env
+EXPERIMENT_COMPOSE = $(COMPOSE) -f deploy/local/compose.yml --env-file $(EXPERIMENT_ENV)
+WITH_EXPERIMENT_ENV = set -a; . ./$(EXPERIMENT_ENV); set +a;
+
+experiment-up: ## Start PostgreSQL, Redis and Qdrant for experiments (isolated volumes)
+	$(EXPERIMENT_COMPOSE) up -d --wait
+
+experiment-down: ## Stop the experiment stack, keeping its volumes
+	$(EXPERIMENT_COMPOSE) down
+
+experiment-migrate: ## Migrate the experiment database to head
+	$(WITH_EXPERIMENT_ENV) cd backend && $(PYTHON) -m alembic upgrade head
+
+experiment-health: ## Check experiment dependencies and migration head
+	$(WITH_EXPERIMENT_ENV) $(PYTHON) scripts/dev/experiment_health.py
+
+experiment-eval: ## Run QUESTIONS (jsonl) through the pipeline as run RUN; writes report.html
+	@test -n "$(QUESTIONS)" -a -n "$(RUN)" || { echo "usage: make experiment-eval QUESTIONS=file.jsonl RUN=name"; exit 2; }
+	$(WITH_EXPERIMENT_ENV) $(PYTHON) scripts/eval/run_local_evaluation.py --questions $(QUESTIONS) --run-name $(RUN)

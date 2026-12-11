@@ -1,0 +1,93 @@
+{
+  "code_version_before": "2f79a92",
+  "code_version_after": "7792cf6",
+  "environment": "cloud container, 4 vCPU; local PostgreSQL 16.15 (trust auth, loopback); synthetic data",
+  "bm25_rebuild_loop_lag": {
+    "benchmark": "scripts/perf/bm25_rebuild_loop_lag.py",
+    "before": {
+      "label": "before (8e2e15e..2f79a92)",
+      "runs": [
+        {
+          "chunks": 10000,
+          "rebuild_and_save_seconds": 2.204,
+          "max_loop_stall_ms": 2061.4,
+          "p99_loop_stall_ms": 14.5,
+          "ticks": 23
+        },
+        {
+          "chunks": 30000,
+          "rebuild_and_save_seconds": 6.333,
+          "max_loop_stall_ms": 5797.3,
+          "p99_loop_stall_ms": 93.6,
+          "ticks": 46
+        }
+      ]
+    },
+    "after": {
+      "label": "after: rebuild in a worker thread",
+      "runs": [
+        {
+          "chunks": 10000,
+          "rebuild_and_save_seconds": 2.229,
+          "max_loop_stall_ms": 122.3,
+          "p99_loop_stall_ms": 52.6,
+          "ticks": 193
+        },
+        {
+          "chunks": 30000,
+          "rebuild_and_save_seconds": 6.626,
+          "max_loop_stall_ms": 147.6,
+          "p99_loop_stall_ms": 54.6,
+          "ticks": 563
+        }
+      ]
+    }
+  },
+  "list_indexed_chunks_pg": {
+    "benchmark": "scripts/perf/list_indexed_chunks_pg.py",
+    "before": [
+      {
+        "label": "before: whole ORM entities",
+        "documents": 300,
+        "chunks_per_document": 40,
+        "document_chars": 16000,
+        "records": 12000,
+        "median_seconds": 1.532,
+        "median_max_loop_stall_ms": 313.2,
+        "repeats": 5
+      },
+      {
+        "label": "before (repeat)",
+        "documents": 300,
+        "chunks_per_document": 40,
+        "document_chars": 16000,
+        "records": 12000,
+        "median_seconds": 1.597,
+        "median_max_loop_stall_ms": 327.0,
+        "repeats": 5
+      }
+    ],
+    "after": [
+      {
+        "label": "after: selected columns",
+        "documents": 300,
+        "chunks_per_document": 40,
+        "document_chars": 16000,
+        "records": 12000,
+        "median_seconds": 0.16,
+        "median_max_loop_stall_ms": 92.5,
+        "repeats": 5
+      },
+      {
+        "label": "after (repeat)",
+        "documents": 300,
+        "chunks_per_document": 40,
+        "document_chars": 16000,
+        "records": 12000,
+        "median_seconds": 0.147,
+        "median_max_loop_stall_ms": 90.6,
+        "repeats": 5
+      }
+    ]
+  }
+}

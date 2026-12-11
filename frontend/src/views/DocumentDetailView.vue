@@ -12,6 +12,7 @@ import PageHeader from '@/components/PageHeader.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import { useAsyncTask } from '@/composables/useAsync'
 import { formatCost, formatDate, formatDateTime, formatNumber } from '@/utils/format'
+import { safeHref } from '@/utils/safeUrl'
 
 type Tab = 'overview' | 'content' | 'chunks' | 'versions' | 'attachments' | 'reviews'
 
@@ -68,7 +69,7 @@ async function reindex(): Promise<void> {
       <RouterLink class="back-link" to="/documents"><ArrowLeft :size="15" aria-hidden="true" />返回文档列表</RouterLink>
       <PageHeader :title="document.title" :meta="document.document_number ?? document.document_id">
         <template #actions>
-          <a class="button button-secondary" :href="document.source_url" target="_blank" rel="noopener noreferrer"><ExternalLink :size="16" aria-hidden="true" />原文</a>
+          <a class="button button-secondary" :href="safeHref(document.source_url)" target="_blank" rel="noopener noreferrer"><ExternalLink :size="16" aria-hidden="true" />原文</a>
           <button class="button button-secondary" type="button" :disabled="loading" @click="load"><RefreshCw :size="16" aria-hidden="true" />刷新</button>
           <button class="button" type="button" :disabled="reindexing || document.final_status !== 'approved'" @click="reindex"><RotateCw :size="16" :class="{ spin: reindexing }" aria-hidden="true" />{{ reindexing ? '索引中' : '重建索引' }}</button>
         </template>
