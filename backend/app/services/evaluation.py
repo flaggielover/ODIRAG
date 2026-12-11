@@ -13,6 +13,7 @@ from statistics import mean
 from typing import Any
 
 import structlog
+from sqlalchemy import inspect
 
 from app.evaluation import (
     ChatResult,
@@ -289,8 +290,13 @@ class EvaluationApplicationService:
         # Take ownership atomically. A duplicate Celery delivery, a second
         # resume or a request racing a worker loses here and changes nothing.
         token = uuid.uuid4().hex
+        # Sequential cases share this session with ChatService, whose failure
+        # path rolls it back (DL-04) and so expires ``run``: reading an expired
+        # attribute is implicit IO (MissingGreenlet). Keep the id, and reload
+        # the run before using it after a case may have rolled back.
+        run_id = run.id
         claimed = await self.repository.claim_run(
-            run.id,
+            run_id,
             token=token,
             claimable_statuses=tuple(RESUMABLE_STATUSES),
             stale_before=_utc_now() - timedelta(seconds=self.stale_after_seconds),
@@ -304,13 +310,18 @@ class EvaluationApplicationService:
         await self.repository.refresh(run)
 
         async def require_lease() -> None:
-            if not await self.repository.renew_lease(run.id, token=token):
+            if not await self.repository.renew_lease(run_id, token=token):
                 raise EvaluationLeaseLostError(
-                    f"evaluation run {run.id} is no longer owned by this execution"
+                    f"evaluation run {run_id} is no longer owned by this execution"
                 )
+
+        async def reload_if_expired() -> None:
+            if inspect(run).expired_attributes:
+                await self.repository.refresh(run)
 
         async def checkpoint(result: EvaluationQuestionResult) -> None:
             await require_lease()
+            await reload_if_expired()
             await self.repository.save_question_result(
                 run,
                 question_id=result.case.question_id,
@@ -343,7 +354,7 @@ class EvaluationApplicationService:
                 row.question_id: question_result_from_json(
                     cases_by_id[row.question_id], row.result_json
                 )
-                for row in await self.repository.list_question_results(run.id)
+                for row in await self.repository.list_question_results(run_id)
                 if row.status == "completed" and row.question_id in cases_by_id
             }
             result = await runner.run(
@@ -369,9 +380,10 @@ class EvaluationApplicationService:
                     "execution": asdict(options),
                 },
             )
-            output_dir = self.artifact_root / str(run.id)
+            await reload_if_expired()
+            output_dir = self.artifact_root / str(run_id)
             artifacts = write_evaluation_reports(result, output_dir)
-            await self._record_lineage(run.id, result)
+            await self._record_lineage(run_id, result)
             aggregate = asdict(result.aggregate)
             average_latency = mean(question.sample.latency_ms for question in result.questions)
             await require_lease()
@@ -391,7 +403,7 @@ class EvaluationApplicationService:
             run.heartbeat_at = _utc_now()
             await self.repository.commit()
         except BaseException as exc:
-            await self._end_execution(run, token, exc)
+            await self._end_execution(run_id, token, exc)
             raise
         return run
 
@@ -509,7 +521,7 @@ class EvaluationApplicationService:
         }
         return canonical_fingerprint(measured)
 
-    async def _end_execution(self, run: EvaluationRun, token: str, exc: BaseException) -> None:
+    async def _end_execution(self, run_id: int, token: str, exc: BaseException) -> None:
         """Record why an execution stopped, only if it still owns the run.
 
         Interruptions (cancellation, worker shutdown, Celery soft time limit)
@@ -518,11 +530,11 @@ class EvaluationApplicationService:
         must not be overwritten.
         """
 
-        # Read before the rollback: rolling back expires ``run``, and loading an
-        # expired attribute here would need implicit IO (MissingGreenlet). The
-        # Phase 1 version read ``run.id`` after the rollback, so a failure in
-        # the middle of a transaction left the run "running" without a trace.
-        run_id = run.id
+        # Takes the id, not the run: the caller's run may already be expired
+        # (a rolled-back case or the rollback below), and loading an expired
+        # attribute here would need implicit IO (MissingGreenlet). The Phase 1
+        # version read ``run.id`` after the rollback, so a failure in the
+        # middle of a transaction left the run "running" without a trace.
         try:
             await self.repository.rollback()
             if isinstance(exc, EvaluationLeaseLostError):
