@@ -649,7 +649,10 @@ def verify_spans(
                     }
                 )
                 continue
-            if document.text[span.start : span.end] != span.quote:
+            excerpt = document.text[span.start : span.end]
+            if (span.quote is not None and excerpt != span.quote) or (
+                span.quote_sha256 is not None and sha256_text(excerpt) != span.quote_sha256
+            ):
                 problems.append(
                     {
                         "item_id": item.item_id,
@@ -659,6 +662,44 @@ def verify_spans(
                     }
                 )
     return problems
+
+
+def redact_spans(items: Sequence[BenchmarkItem]) -> list[BenchmarkItem]:
+    """Copies of ``items`` whose evidence spans carry hashes, not quotes."""
+
+    return [
+        (
+            item.model_copy(
+                update={"evidence_spans": [span.redacted() for span in item.evidence_spans]}
+            )
+            if item.evidence_spans
+            else item
+        )
+        for item in items
+    ]
+
+
+def hydrate_spans(
+    items: Sequence[BenchmarkItem], documents: Mapping[str, SourceDocument]
+) -> list[BenchmarkItem]:
+    """Restore span quotes from the (hash-checked) corpus; fails on any mismatch."""
+
+    problems = verify_spans(items, documents)
+    if problems:
+        raise ValueError(f"evidence spans do not match the corpus: {problems[:5]}")
+    hydrated = []
+    for item in items:
+        if not item.evidence_spans:
+            hydrated.append(item)
+            continue
+        spans = [
+            span.model_copy(
+                update={"quote": documents[span.document_id].text[span.start : span.end]}
+            )
+            for span in item.evidence_spans
+        ]
+        hydrated.append(item.model_copy(update={"evidence_spans": spans}))
+    return hydrated
 
 
 def locate_span(document: SourceDocument, quote: str) -> tuple[int, int]:

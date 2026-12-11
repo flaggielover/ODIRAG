@@ -38,15 +38,19 @@ from app.benchmark.corpus import (
     RedistributionStatus,
     SourceDocument,
     corpus_version,
+    hydrate_spans,
     load_external_corpus,
     metadata_to_jsonl,
+    redact_spans,
     register_document,
     release_blockers,
     sensitive_pattern_hits,
     texts_to_jsonl,
+    verify_spans,
 )
 from app.benchmark.schema import (
     BenchmarkItem,
+    EvidenceSpan,
     Split,
     items_to_jsonl,
     load_items,
@@ -569,3 +573,25 @@ def test_checks_use_every_document_date_and_the_registry_family() -> None:
     messages = {e["message"] for e in report["errors"]}
     assert "item document_family disagrees with the registry" in messages
     assert "document family spans multiple splits" in messages
+
+
+def test_spans_pinned_by_hash_verify_and_hydrate_from_the_corpus() -> None:
+    document = _doc("d-1")
+    span = EvidenceSpan(document_id="d-1", start=4, end=10, quote=document.text[4:10])
+    item = _cand("h", ["d-1"], evidence_spans=[span.model_dump()])
+    (redacted,) = redact_spans([item])
+    assert redacted.evidence_spans is not None
+    (pinned,) = redacted.evidence_spans
+    assert pinned.quote is None and pinned.quote_sha256 == sha256_text(document.text[4:10])
+    assert verify_spans([redacted], {"d-1": document}) == []
+    (hydrated,) = hydrate_spans([redacted], {"d-1": document})
+    assert hydrated.evidence_spans is not None
+    assert hydrated.evidence_spans[0].quote == document.text[4:10]
+    drifted = _doc("d-1", text="第一条 补贴最高三十万元。")
+    assert verify_spans([redacted], {"d-1": drifted})[0]["problem"] == "quote_mismatch"
+    with pytest.raises(ValueError, match="do not match the corpus"):
+        hydrate_spans([redacted], {"d-1": drifted})
+    with pytest.raises(ValidationError, match="needs a quote or a quote_sha256"):
+        EvidenceSpan(document_id="d-1", start=0, end=2)
+    with pytest.raises(ValidationError, match="does not match quote_sha256"):
+        EvidenceSpan(document_id="d-1", start=0, end=2, quote="补贴", quote_sha256="0" * 64)

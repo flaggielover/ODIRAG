@@ -121,9 +121,13 @@ class EvidenceSpan(BaseModel):
     """A character span of a registered source document that supports the answer.
 
     ``start``/``end`` index the document text exactly as registered in the
-    corpus (``app.benchmark.corpus``); ``quote`` must equal ``text[start:end]``,
-    which ``verify_spans`` checks, so a span silently drifting after a corpus
-    change is detected instead of misattributed.
+    corpus (``app.benchmark.corpus``). The span is pinned by ``quote`` (must
+    equal ``text[start:end]``), by ``quote_sha256`` (the sha256 of that text),
+    or by both; ``verify_spans`` checks whichever is present, so a span
+    silently drifting after a corpus change is detected instead of
+    misattributed. Sets published while their corpus text is an external
+    input carry only ``quote_sha256`` (B6-01); ``hydrate_spans`` restores the
+    quote from the hash-checked corpus.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -131,15 +135,29 @@ class EvidenceSpan(BaseModel):
     document_id: str = Field(min_length=1, max_length=128)
     start: int = Field(ge=0)
     end: int = Field(gt=0)
-    quote: str = Field(min_length=1, max_length=2000)
+    quote: str | None = Field(default=None, min_length=1, max_length=2000)
+    quote_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
     @model_validator(mode="after")
     def _ordered(self) -> EvidenceSpan:
         if self.end <= self.start:
             raise ValueError("evidence span end must be after start")
-        if self.end - self.start != len(self.quote):
-            raise ValueError("evidence span length must equal the quote length")
+        if self.quote is None and self.quote_sha256 is None:
+            raise ValueError("evidence span needs a quote or a quote_sha256")
+        if self.quote is not None:
+            if self.end - self.start != len(self.quote):
+                raise ValueError("evidence span length must equal the quote length")
+            if self.quote_sha256 is not None and sha256_text(self.quote) != self.quote_sha256:
+                raise ValueError("evidence span quote does not match quote_sha256")
         return self
+
+    def redacted(self) -> EvidenceSpan:
+        """The same span pinned by hash only (no verbatim text)."""
+
+        digest = self.quote_sha256 or sha256_text(self.quote or "")
+        return EvidenceSpan(
+            document_id=self.document_id, start=self.start, end=self.end, quote_sha256=digest
+        )
 
 
 class ItemStatus(StrEnum):
