@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import os
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 import pytest
@@ -11,12 +13,53 @@ from fastapi import FastAPI
 from app.config import Settings
 from app.main import create_app
 
+# Optional: run the suite against a real PostgreSQL server instead of in-memory
+# SQLite. Set ODIRAG_TEST_POSTGRES_URL to an admin connection URL (for example
+# postgresql://postgres:postgres@127.0.0.1:5432/postgres); every test then gets
+# its own freshly created database, dropped at the end of the session. Unset,
+# nothing changes. See scripts/dev/pg_integration.sh.
+_POSTGRES_ADMIN_URL = os.environ.get("ODIRAG_TEST_POSTGRES_URL", "").strip()
+_created_databases: list[str] = []
+
+
+def _admin_dsn() -> str:
+    return _POSTGRES_ADMIN_URL.replace("postgresql+asyncpg://", "postgresql://", 1)
+
+
+def _test_database_url() -> str:
+    if not _POSTGRES_ADMIN_URL:
+        return "sqlite+aiosqlite:///:memory:"
+    import psycopg
+    from psycopg import sql
+
+    name = f"odirag_test_{uuid.uuid4().hex[:16]}"
+    with psycopg.connect(_admin_dsn(), autocommit=True) as connection:
+        connection.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
+    _created_databases.append(name)
+    parts = urlsplit(_admin_dsn())
+    return urlunsplit(("postgresql+asyncpg", parts.netloc, f"/{name}", "", ""))
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _drop_postgres_test_databases() -> Iterator[None]:
+    yield
+    if not _POSTGRES_ADMIN_URL or not _created_databases:
+        return
+    import psycopg
+    from psycopg import sql
+
+    with psycopg.connect(_admin_dsn(), autocommit=True) as connection:
+        for name in _created_databases:
+            connection.execute(
+                sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(name))
+            )
+
 
 @pytest.fixture
 def test_settings() -> Settings:
     return Settings(
         environment="test",
-        database_url="sqlite+aiosqlite:///:memory:",
+        database_url=_test_database_url(),
         redis_url="redis://127.0.0.1:1/0",
         qdrant_url="http://127.0.0.1:1",
         dependency_timeout_seconds=0.1,

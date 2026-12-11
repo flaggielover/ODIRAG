@@ -404,8 +404,11 @@ class EvaluationApplicationService:
         run = await self.repository.get_run(run_id)
         if run is None:
             raise LookupError(f"evaluation run {run_id} not found")
-        if run.status not in RESUMABLE_STATUSES:
-            raise ValueError(f"evaluation run in status {run.status!r} cannot be resumed")
+        # No status pre-check: a status read here can be stale by the time the
+        # run is claimed (found on PostgreSQL, where a second worker read
+        # "running" and failed with a generic error). The atomic claim in
+        # execute() is the only decision; it also admits a "running" run whose
+        # worker died (stale heartbeat).
         return await self.execute(run, options=options)
 
     async def mark_stale_runs_interrupted(self, *, stale_before: datetime) -> list[int]:

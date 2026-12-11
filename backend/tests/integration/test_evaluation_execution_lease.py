@@ -13,6 +13,7 @@ point at which a competing actor acts is injected.
 from __future__ import annotations
 
 import asyncio
+import os
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 
@@ -239,3 +240,38 @@ async def test_case_timeout_must_fit_inside_the_stale_window(
         service._check_options(
             EvaluationExecutionOptions(case_timeout_seconds=window / 4, max_attempts=2)
         )
+
+
+@pytest.mark.skipif(
+    not os.environ.get("ODIRAG_TEST_POSTGRES_URL"),
+    reason="needs PostgreSQL: with in-memory SQLite, cancelling mid-session drops the database",
+)
+async def test_cancelling_the_worker_task_leaves_the_run_resumable(
+    app: FastAPI,
+    client: httpx.AsyncClient,
+    auth_headers: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    questions = _questions(await _index_documents(app, client, auth_headers))
+    run_id = await _queued_run(app, questions, "lease-task-cancel")
+    entered = asyncio.Event()
+
+    async def hang(self, case, retrieval):  # type: ignore[no-untyped-def]
+        entered.set()
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(evaluation_module._ChatEvaluationAdapter, "chat", hang)
+
+    async def worker() -> None:
+        async with app.state.database.session_factory() as session:
+            service = build_evaluation_service(session, app.state.settings, app.state.runtime)
+            await service.resume(run_id)
+
+    task = asyncio.create_task(worker())
+    await asyncio.wait_for(entered.wait(), timeout=10)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    stored = await _load(app, run_id)
+    assert stored.status == "interrupted"
+    assert stored.error_summary is not None and stored.error_summary.startswith("CancelledError")

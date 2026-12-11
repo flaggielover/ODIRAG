@@ -1,0 +1,68 @@
+name: PostgreSQL integration
+
+# Runs the backend suite and a migration round trip against a real PostgreSQL
+# 16 (the version production uses) instead of in-memory SQLite. Separate from
+# ci.yml so a failure here is visible on its own and does not hide the
+# existing checks. Uses no secrets: the throwaway database password is public.
+on:
+  pull_request:
+    paths:
+      - "backend/**"
+      - ".github/workflows/postgres-integration.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pg-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  postgres:
+    name: Backend on PostgreSQL 16
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        # postgres:16-alpine, pinned by digest (same tag as deploy/production/compose.yml)
+        image: postgres@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6
+        env:
+          POSTGRES_USER: odirag_ci
+          POSTGRES_PASSWORD: odirag_ci_throwaway
+          POSTGRES_DB: odirag_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U odirag_ci -d odirag_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      ODIRAG_TEST_POSTGRES_URL: postgresql://odirag_ci:odirag_ci_throwaway@127.0.0.1:5432/odirag_ci
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            backend/pyproject.toml
+            backend/requirements-dev.lock
+
+      - name: Install backend and development tools
+        run: |
+          python -m pip install --only-binary=:all: --require-hashes --requirement requirements-dev.lock
+          python -m pip install --no-build-isolation --no-deps -e .
+
+      - name: Migration round trip on PostgreSQL
+        run: ../scripts/dev/pg_integration.sh migrations
+
+      - name: Test suite on PostgreSQL
+        run: ../scripts/dev/pg_integration.sh tests
