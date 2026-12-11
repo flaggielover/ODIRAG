@@ -75,7 +75,6 @@ _ORG_SUFFIX = (
 _ORG = rf"[{CJK}（）()]{{2,30}}?{_ORG_SUFFIX}"
 _ORG_NOTE = r"(?:[（(][^（）()]{1,12}[）)])?"  # a bracketed alias after a body name
 _ORG_LIST = rf"{_ORG}{_ORG_NOTE}(?:\s*[、和与及]?\s*{_ORG}{_ORG_NOTE}){{0,24}}"
-_SPACED_ORG = rf"(?:[{CJK}（）()] ?){{2,30}}?{_ORG_SUFFIX}"
 _EFFECTIVE = re.compile(
     rf"(?:(?:自|于|将于|从)\s*{date_pattern('a', iso=True)}\s*(?:起)?"
     rf"|{date_pattern('b', iso=True)}\s*起)"
@@ -86,9 +85,7 @@ _EFFECTIVE_ON_ISSUE = re.compile(r"自(?:印发|发布|公布)之日起(?:施行
 _VALIDITY = re.compile(r"有效期(?:为)?\s*(?P<n>\d{1,2}|[一二两三四五六七八九十])\s*年")
 _VALID_UNTIL = re.compile(rf"有效期(?:至|到)\s*{DATE}")
 _PAGE_PUBLISHED = re.compile(rf"发布时间[：:]\s*{ISO}")
-_SIGNATURE = re.compile(
-    rf"(?P<issuers>(?:{_SPACED_ORG}\s*){{1,24}})\s*{DATE}(?=\s*(?:$|[{CJK}《]|（))"
-)
+_SIGNATURE_DATE = re.compile(rf"{DATE}(?=\s*(?:$|[{CJK}《]|（))")
 _NARRATIVE_ISSUE = re.compile(
     rf"{DATE}\s*[，,]?\s*(?P<issuer>{_ORG_LIST})?\s*"
     rf"(?:等[\d一二三四五六七八九十]+(?:个)?部门(?:[（(][^）)]{{0,6}}[）)])?)?"
@@ -98,14 +95,9 @@ _ISSUER_VERB = re.compile(
     rf"(?P<issuer>{_ORG_LIST})(?:[^，。《》]{{0,24}}?)"
     rf"(?:联合)?(?:印发|制定|出台|修订|颁布|发布)了?(?:[^。《]{{0,6}})《(?P<t>[^《》]{{2,80}})》"
 )
-_HEADER_ISSUER = re.compile(
-    rf"(?P<issuers>(?:{_SPACED_ORG}\s*[、]?\s*){{1,24}}?)\s*关于(?:联合)?印发\s*《(?P<t>[^《》]{{2,80}})》"
-)
+_HEADER_NOTICE = re.compile(r"关于(?:联合)?印发\s*《(?P<t>[^《》]{2,80})》")
 _INTRODUCER = re.compile(r"(?:制定|印发|出台|颁布|发布|修订)了?[^。《]{0,24}$")
-_LEAD_ISSUER = re.compile(
-    rf"^\s*(?P<issuers>(?:{_SPACED_ORG}\s*、?\s*){{1,24}}?)\s*"
-    rf"(?:等[\d一二三四五六七八九十]+(?:个)?部门)?关于"
-)
+_LEAD_NOTICE = re.compile(r"(?:等[\d一二三四五六七八九十]+(?:个)?部门)?关于")
 _SUBJECT_NOTICE = re.compile(
     r"(?:关于印发\s*|(?:制定|编制|起草|修订)了?)《(?P<t>[^《》]{2,80})》(?:的通知|[，,]?\s*现(?:予|将其)?印发)"
     r"|《(?P<t2>[^《》]{2,80})》[^。《]{0,20}?现(?:予|将其)?印发给你们"
@@ -206,6 +198,28 @@ def _issuers(raw: str) -> list[str]:
     ]
 
 
+def _issuer_prefix(text: str, end: int) -> tuple[int, list[str]] | None:
+    """Issuing bodies written right before ``end`` (a 关于印发 header or a signature date).
+
+    Takes the longest run of whitespace- or 、-separated tokens before ``end``
+    that parses completely as body names; returns its start offset and names.
+    """
+
+    window_start = max(0, end - 240)
+    segment = re.split(r"[。：:；;！？，,》）)\]】\n]", text[window_start:end])[-1]
+    offset = end - len(segment)
+    boundaries = [0] + [m.end() for m in re.finditer(r"[\s、]+", segment)]
+    for boundary in boundaries:
+        tail = segment[boundary:].strip()
+        if not tail:
+            return None
+        names = _issuers(tail)
+        compact = _JOINER.sub("", re.sub(r"[\s、]", "", tail))
+        if names and "".join(names) == compact:
+            return offset + boundary, names
+    return None
+
+
 def _level(issuer: str) -> str | None:
     if _PROVINCIAL.search(issuer):
         return "provincial"
@@ -261,20 +275,28 @@ class PolicyFactExtractor:
                 put("document_number", header.group(0), evidence(header), "header_number")
 
         # issuers and issue date
-        for match in _HEADER_ISSUER.finditer(text[:600]):
+        for match in _HEADER_NOTICE.finditer(text[:600]):
             if normalize_title(match.group("t")) in mentions:
-                if issuers := _issuers(match.group("issuers")):
-                    put("issuers", issuers, evidence(match), "notice_header_issuer")
+                if found := _issuer_prefix(text, match.start()):
+                    begin, issuers = found
+                    put("issuers", issuers, evidence(match, begin), "notice_header_issuer")
                 break
-        if (match := _LEAD_ISSUER.search(text)) and (issuers := _issuers(match.group("issuers"))):
-            put("issuers", issuers, evidence(match), "lead_header_issuer")
-        signatures = list(_SIGNATURE.finditer(text))
+        if (match := _LEAD_NOTICE.search(text, 0, 240)) and (
+            found := _issuer_prefix(text, match.start())
+        ):
+            begin, issuers = found
+            if not text[:begin].strip():  # the text opens with "X关于…"
+                put("issuers", issuers, evidence(match, begin), "lead_header_issuer")
+        signatures = [
+            (found, match)
+            for match in _SIGNATURE_DATE.finditer(text)
+            if (found := _issuer_prefix(text, match.start())) is not None
+        ]
         if signatures and kind != "interpretation":
-            last = signatures[-1]
-            issuers = _issuers(last.group("issuers"))
-            if issuers and (issued := _date(last)) is not None:
-                put("issued_on", issued, evidence(last), "signature_date")
-                put("issuers", issuers, evidence(last), "signature_issuer")
+            (begin, issuers), last = signatures[-1]
+            if (issued := _date(last)) is not None:
+                put("issued_on", issued, evidence(last, begin), "signature_date")
+                put("issuers", issuers, evidence(last, begin), "signature_issuer")
         for match in _NARRATIVE_ISSUE.finditer(text):
             if normalize_title(match.group("t")) in mentions and (issued := _date(match)):
                 put("issued_on", issued, evidence(match), "narrative_issue_date")
