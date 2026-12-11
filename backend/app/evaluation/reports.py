@@ -87,6 +87,28 @@ def _run_payload(result: EvaluationRunResult) -> dict[str, object]:
     }
 
 
+def document_depth_limit(
+    chunk_depth_limit: int | None, chunk_count: int, document_ids: tuple[str, ...]
+) -> int | None:
+    """Depth to which a document list derived from a chunk list is exact.
+
+    Stages are cut in *chunks*. Documents are ranked by first occurrence, so
+    when the chunk list was cut (it reached its depth limit) only the unique
+    documents seen are known to be the top documents: a document first
+    appearing below the cut would rank after them. Document@K is then
+    measurable only up to that count. A list shorter than its limit was not
+    cut, so the chunk depth still bounds K. (Metric spec 2.1.0; 2.0.0 used
+    the chunk depth and scored Document Recall@5 on as few as one document.)
+    """
+
+    if chunk_depth_limit is None:
+        return None
+    unique_documents = len(dict.fromkeys(item for item in document_ids if item))
+    if chunk_count >= chunk_depth_limit:
+        return min(chunk_depth_limit, unique_documents)
+    return chunk_depth_limit
+
+
 def question_record(result: EvaluationQuestionResult) -> QuestionRecord:
     """Metric spec 2 view of one evaluated question."""
 
@@ -100,14 +122,14 @@ def question_record(result: EvaluationQuestionResult) -> QuestionRecord:
                 continue
             depth = payload.get("depth_limit")
             depth_limit = int(depth) if isinstance(depth, int | float) else None
+            chunk_ids = tuple(str(i) for i in payload.get("chunk_ids") or ())
+            document_ids = tuple(str(i) for i in payload.get("document_ids") or ())
             stages[str(name)] = {
-                Level.CHUNK: RankedList(
-                    str(name), tuple(str(i) for i in payload.get("chunk_ids") or ()), depth_limit
-                ),
+                Level.CHUNK: RankedList(str(name), chunk_ids, depth_limit),
                 Level.DOCUMENT: RankedList(
                     str(name),
-                    tuple(str(i) for i in payload.get("document_ids") or ()),
-                    depth_limit,
+                    document_ids,
+                    document_depth_limit(depth_limit, len(chunk_ids), document_ids),
                 ),
             }
     else:

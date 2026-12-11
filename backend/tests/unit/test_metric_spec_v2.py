@@ -316,3 +316,49 @@ def test_effect_sizes_by_hand() -> None:
     # d = 1,0,1,1: mean 0.75, sample variance ((3 * 0.0625) + 0.5625) / 3 = 0.25 -> dz 1.5
     assert cohens_dz([0, 0, 0, 0], [1, 0, 1, 1]) == pytest.approx(1.5)
     assert cohens_dz([0, 0], [1, 1]) is None
+
+
+# --------------------------------------------------------------------------- #
+# Spec 2.1.0: document lists derived from a cut chunk list
+# --------------------------------------------------------------------------- #
+def test_document_depth_is_the_unique_document_count_when_the_chunk_list_was_cut() -> None:
+    from app.evaluation.reports import document_depth_limit
+
+    # Final context cut at 5 chunks: c1(d1) c2(d1) c3(d2) c4(d1) c5(d2).
+    # Only d1, d2 are known to be the top-2 documents; a d3 could have been
+    # the 6th chunk. So Document@K is exact for K <= 2 only.
+    assert document_depth_limit(5, 5, ("d1", "d2")) == 2
+    # Not cut (3 chunks returned of 5 allowed): the system found no more.
+    assert document_depth_limit(5, 3, ("d1", "d2")) == 5
+    assert document_depth_limit(5, 0, ()) == 5
+    # Uncut stage (no configured limit).
+    assert document_depth_limit(None, 7, ("d1",)) is None
+    # Never above the chunk depth.
+    assert document_depth_limit(3, 3, ("d1", "d2", "d3")) == 3
+
+
+def test_cut_document_list_reports_recall_beyond_seen_documents_as_undefined() -> None:
+    from app.evaluation.reports import document_depth_limit
+
+    documents = ("d1", "d2")
+    record = QuestionRecord(
+        question_id="q",
+        should_refuse=False,
+        refused=False,
+        relevant={Level.DOCUMENT: frozenset({"d1", "d3"})},
+        stages={
+            "final": {
+                Level.DOCUMENT: RankedList(
+                    "final", documents, document_depth_limit(5, 5, documents)
+                )
+            }
+        },
+    )
+    result = evaluate_question(record, ks=(1, 3, 5))
+    # d1 at rank 1 of relevant {d1, d3}: recall@1 = 1/2.
+    assert result["values"]["final.document.recall@1"] == 0.5
+    # Spec 2.0.0 reported recall@5 = 0.5 here although d3 may rank 3rd.
+    assert result["values"]["final.document.recall@3"] is None
+    assert result["values"]["final.document.recall@5"] is None
+    assert result["undefined"]["final.document.recall@5"] == "k_beyond_stage_depth"
+    assert METRIC_SPEC_VERSION == "2.1.0"

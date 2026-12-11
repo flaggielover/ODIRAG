@@ -15,6 +15,11 @@ and stored-report compatibility, now labelled metric spec 1):
   metrics now de-duplicate first (first occurrence wins).
 * Undefined values are ``None`` with an explicit reason, never 1.0 or 0.0.
 
+2.1.0: a document list derived from a chunk list that was cut at its depth
+is exact only down to the number of unique documents seen
+(``reports.document_depth_limit``); 2.0.0 applied the chunk depth and could
+report Document Recall@5 from as few as one document.
+
 Sample rules (each value is ``None`` when undefined; aggregates report the
 mean over defined values *and* the denominator):
 
@@ -41,7 +46,7 @@ from enum import StrEnum
 from statistics import mean
 from typing import Any
 
-METRIC_SPEC_VERSION = "2.0.0"
+METRIC_SPEC_VERSION = "2.1.0"
 DEFAULT_KS = (1, 3, 5, 10, 20)
 
 

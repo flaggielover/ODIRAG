@@ -25,7 +25,7 @@ async def test_report_carries_stage_aware_metrics_and_clustered_comparison(
 
     final_depth = first.top_k
     block = report["metrics_v2"]
-    assert block["metric_spec_version"] == "2.0.0"
+    assert block["metric_spec_version"] == "2.1.0"
     answer_id = next(q["question_id"] for q in questions if not q.get("should_refuse"))
     refusal_id = next(q["question_id"] for q in questions if q.get("should_refuse"))
     answer = block["questions"][answer_id]
@@ -46,6 +46,17 @@ async def test_report_carries_stage_aware_metrics_and_clustered_comparison(
     assert stages["final"]["depth_limit"] == final_depth
     assert stages["fusion"]["depth_limit"] < 20
     assert len(stages["fusion"]["chunk_ids"]) <= stages["fusion"]["depth_limit"]
+    # Document@K on the final context is measurable only as deep as it is
+    # exact: when the chunk list was cut, up to the documents actually seen.
+    # (This small corpus does not fill the final context, so the cut case is
+    # covered by tests/unit/test_metric_spec_v2.py.)
+    final = stages["final"]
+    documents_seen = len(final["document_ids"])
+    cut = len(final["chunk_ids"]) >= final["depth_limit"]
+    exact_depth = min(final_depth, documents_seen) if cut else final_depth
+    for k in (1, 3, 5, 10, 20):
+        undefined = answer["undefined"].get(f"final.document.recall@{k}")
+        assert (undefined == "k_beyond_stage_depth") == (k > exact_depth)
 
     paired = comparison["paired_v2"]
     assert paired["available"] is True
