@@ -62,7 +62,9 @@ def mcnemar_exact(only_a: int, only_b: int) -> float:
     if discordant == 0:
         return 1.0
     smaller = min(only_a, only_b)
-    tail = sum(math.comb(discordant, k) for k in range(smaller + 1)) / float(2**discordant)
+    # Integer true division: exact operands, one correctly rounded result.
+    # float(2**n) overflowed from n = 1024 discordant pairs.
+    tail = sum(math.comb(discordant, k) for k in range(smaller + 1)) / 2**discordant
     return float(min(1.0, 2 * tail))
 
 
