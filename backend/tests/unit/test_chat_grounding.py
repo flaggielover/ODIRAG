@@ -406,9 +406,30 @@ async def test_direct_llm_failure_is_counted_before_trace_persistence() -> None:
     query = next(iter(vector_store._points.values())).content
 
     with pytest.raises(ProviderUnavailableError, match="request_timeout"):
-        await service.answer(query)
+        await service.answer(query, request_id="req-123")
 
-    assert service.repository.trace is None
+    # Behaviour change (Phase 1, P2-2): the request used to leave no trace at
+    # all. It now persists an error trace that pinpoints the failing stage and
+    # carries only sanitized identifiers (no exception message).
+    trace = service.repository.trace
+    assert trace is not None
+    assert trace.outcome == "error"
+    assert trace.refusal is False
+    assert trace.answer is None
+    assert trace.failure_stage == "generation"
+    assert trace.failure_category == "runtime_exception"
+    assert trace.failure_reason == "ProviderUnavailableError:timeout"
+    assert trace.request_id == "req-123"
+    assert trace.stage_status_json["generation"] == {
+        "status": "error",
+        "reason": "timeout",
+        "error_type": "ProviderUnavailableError",
+        "error_category": "timeout",
+        "provider": "direct_llm",
+    }
+    assert trace.stage_status_json["evidence_gate"]["status"] == "ok"
+    assert trace.final_context_json
+    assert "request_timeout" not in repr(trace.stage_status_json)
     assert ("stub_llm", "generate_answer", "error", "timeout") in (recorder.provider_events)
     assert ("direct_llm", "error", "timeout") in recorder.stage_events
     assert ("end_to_end", "error", "timeout") in recorder.stage_events

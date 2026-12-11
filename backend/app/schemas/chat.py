@@ -72,3 +72,24 @@ class QueryTraceResponse(BaseModel):
     token_usage_json: dict[str, Any]
     cost: Decimal
     created_at: datetime
+    outcome: str | None = None
+    failure_stage: str | None = None
+    failure_category: str | None = None
+    failure_reason: str | None = None
+    request_id: str | None = None
+    stage_status_json: dict[str, Any] = Field(default_factory=dict)
+
+
+class TraceFailureBucket(BaseModel):
+    failure_category: str | None
+    failure_stage: str | None = None
+    failure_reason: str | None = None
+    count: int
+
+
+class TraceFailureSummaryResponse(BaseModel):
+    total: int
+    since: datetime | None
+    by_outcome: dict[str, int]
+    by_category: list[TraceFailureBucket]
+    top_reasons: list[TraceFailureBucket]

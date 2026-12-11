@@ -186,3 +186,45 @@ async def test_reindex_and_search_debug_use_real_shared_indexes(
     assert refusal.json()["refusal_reasons"]
     assert refusal.json()["citations"] == []
     assert refusal.json()["evidence_sufficiency"]["sufficient"] is False
+
+    # Phase 1 (P2-2): traces carry outcome, failure classification, stage
+    # status and the request id, and can be aggregated by failure reason.
+    answered_trace = (
+        await client.get(f"/api/chat/traces/{chat_body['trace_id']}", headers=auth_headers)
+    ).json()
+    assert answered_trace["outcome"] == "answered"
+    assert answered_trace["failure_category"] is None
+    assert answered_trace["stage_status_json"]["retrieval"]["status"] == "ok"
+    assert answered_trace["stage_status_json"]["evidence_gate"]["status"] == "ok"
+
+    traced_refusal = await client.post(
+        "/api/chat",
+        headers={**auth_headers, "X-Request-ID": "phase1-refusal-request"},
+        json={"query": "火星天气如何？"},
+    )
+    refusal_trace = (
+        await client.get(
+            f"/api/chat/traces/{traced_refusal.json()['trace_id']}", headers=auth_headers
+        )
+    ).json()
+    assert refusal_trace["outcome"] == "refused"
+    assert refusal_trace["failure_stage"] == "evidence_gate"
+    assert refusal_trace["failure_category"] in {"insufficient_evidence", "retrieval_empty"}
+    assert refusal_trace["failure_reason"] == traced_refusal.json()["refusal_reasons"][0]
+    assert refusal_trace["request_id"] == "phase1-refusal-request"
+
+    refused_only = await client.get(
+        "/api/chat/traces", headers=auth_headers, params={"outcome": "refused"}
+    )
+    assert refused_only.status_code == 200
+    assert refused_only.json()
+    assert {item["outcome"] for item in refused_only.json()} == {"refused"}
+
+    summary = await client.get("/api/chat/traces/failure-summary", headers=auth_headers)
+    assert summary.status_code == 200
+    summary_body = summary.json()
+    assert summary_body["by_outcome"]["answered"] >= 2
+    assert summary_body["by_outcome"]["refused"] >= 2
+    assert summary_body["total"] == sum(summary_body["by_outcome"].values())
+    assert {bucket["failure_stage"] for bucket in summary_body["by_category"]} >= {"evidence_gate"}
+    assert summary_body["top_reasons"][0]["count"] >= 2

@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 
 from app.config import Settings
 from app.dependencies import (
@@ -13,6 +14,7 @@ from app.dependencies import (
 )
 from app.errors import AppError, NotFoundError
 from app.rag import GroundingService
+from app.rag.outcome import FailureCategory, Outcome
 from app.repositories.chat import ChatRepository
 from app.repositories.observability import ObservabilityRepository
 from app.router import QueryRouter, QueryType
@@ -23,6 +25,7 @@ from app.schemas.chat import (
     CitationResponse,
     EvidenceSufficiencyResponse,
     QueryTraceResponse,
+    TraceFailureSummaryResponse,
 )
 from app.schemas.observability import AnswerLineageResponse
 from app.services.chat import ChatAnswer, ChatService
@@ -67,11 +70,17 @@ LineageServiceDependency = Annotated[LineageService, Depends(get_lineage_service
 @router.post("", response_model=ChatResponse)
 async def chat(
     payload: ChatRequest,
+    request: Request,
     _user: CurrentUser,
     service: ChatServiceDependency,
 ) -> ChatResponse:
+    request_id = getattr(request.state, "request_id", None)
     try:
-        result = await service.answer(payload.query, explicit_filters=payload.filters)
+        result = await service.answer(
+            payload.query,
+            explicit_filters=payload.filters,
+            request_id=str(request_id)[:64] if request_id is not None else None,
+        )
     except ValueError as exc:
         raise AppError("INVALID_CHAT_REQUEST", str(exc), status_code=422) from exc
     return _response(result)
@@ -84,13 +93,27 @@ async def chat_traces(
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
     query_type: Annotated[QueryType | None, Query()] = None,
     refusal: Annotated[bool | None, Query()] = None,
+    outcome: Annotated[Outcome | None, Query()] = None,
+    failure_category: Annotated[FailureCategory | None, Query()] = None,
 ) -> list[QueryTraceResponse]:
     traces = await service.list_traces(
         limit=limit,
         query_type=query_type.value if query_type is not None else None,
         refusal=refusal,
+        outcome=outcome.value if outcome is not None else None,
+        failure_category=failure_category.value if failure_category is not None else None,
     )
     return [QueryTraceResponse.model_validate(trace) for trace in traces]
+
+
+@router.get("/traces/failure-summary", response_model=TraceFailureSummaryResponse)
+async def chat_trace_failure_summary(
+    _user: CurrentUser,
+    service: ChatServiceDependency,
+    since: Annotated[datetime | None, Query()] = None,
+) -> TraceFailureSummaryResponse:
+    summary = await service.failure_summary(since=since)
+    return TraceFailureSummaryResponse(since=since, **summary)
 
 
 @router.get("/traces/{trace_id}", response_model=QueryTraceResponse)

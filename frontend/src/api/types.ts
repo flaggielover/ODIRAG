@@ -565,6 +565,12 @@ export interface QueryTrace {
   token_usage_json: Record<string, unknown>
   cost: string | number
   created_at: string
+  outcome?: 'answered' | 'refused' | 'error' | null
+  failure_stage?: string | null
+  failure_category?: string | null
+  failure_reason?: string | null
+  request_id?: string | null
+  stage_status_json?: Record<string, Record<string, unknown>>
 }
 
 export interface CitationLineage {
