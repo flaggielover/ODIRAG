@@ -179,7 +179,7 @@ class PolicyKnowledgeBase:
           (:func:`document_number_mentions`) whose normalised key equals the
           subject's. An ``ambiguous`` mention never scores here.
         * ``title`` (1.0): the full 《title》 occurs in the question.
-        * ``fuzzy``: character-bigram overlap between question and subject.
+        * ``fuzzy``: character-bigram overlap between question and subject, capped at 0.99.
 
         A score is returned so callers can abstain on weak links.
         """
@@ -212,7 +212,7 @@ class PolicyKnowledgeBase:
                 match = LinkMatch(subject_title, 1.0, "title")
             else:
                 subject = bigrams(subject_title)
-                score = len(subject & asked) / len(subject) if subject else 0.0
+                score = min(0.99, len(subject & asked) / len(subject)) if subject else 0.0
                 match = LinkMatch(subject_title, score, "fuzzy")
             held = best.get(subject_title)
             if held is None or (match.score, rank[match.source]) > (
@@ -445,8 +445,16 @@ class PolicyKnowledgeBase:
         premises: tuple[Evidence, ...] = ()
         basis = FactStatus.STATED
         when = relation.effective_from
-        if when is None and (effective := source_record.get("effective_on")) is not None:
-            when, premises, basis = effective.value, effective.evidence, effective.status
+        if (
+            when is None
+            and source_record.get("effective_on_conflict") is None
+            and (effective := source_record.get("effective_on")) is not None
+        ):
+            when, premises, basis = (
+                effective.value,
+                effective.evidence,
+                effective.status,
+            )
         if when is None:
             notes.append(
                 f"{name}声明废止本文件，但未载明废止或施行日期，无法判断截至该日是否已废止"
@@ -473,6 +481,38 @@ class PolicyKnowledgeBase:
         effective = record.get("effective_on")
         expires = record.get("expires_on")
         window = record.get("validity_window")
+        effect_conflict = record.get("effective_on_conflict")
+        period_conflict = record.get("validity_period_conflict")
+        expiry_conflict = record.get("expires_on_conflict")
+        if effect_conflict is None and effective is not None and as_of < effective.value:
+            return StatusAssessment(
+                record.subject,
+                as_of,
+                TemporalStatus.NOT_YET_EFFECTIVE,
+                effective.status,
+                effective.evidence,
+                tuple(notes),
+            )
+        conflicts = tuple(
+            fact for fact in (effect_conflict, period_conflict, expiry_conflict) if fact
+        )
+        if conflicts:
+            if effect_conflict is not None:
+                notes.append(
+                    f"本文件的施行条款给出不同日期，未选取：{'、'.join(effect_conflict.value)}"
+                )
+            if period_conflict is not None:
+                notes.append("本文件载有互相冲突的有效期，无法判断是否仍在有效期内")
+            if expiry_conflict is not None:
+                notes.append("本文件载有互相冲突的到期日，无法确定到期日")
+            return StatusAssessment(
+                record.subject,
+                as_of,
+                TemporalStatus.UNKNOWN,
+                FactStatus.UNKNOWN,
+                _unique(tuple(ev for fact in conflicts for ev in fact.evidence)),
+                tuple(notes),
+            )
         if effective is None:
             for name, wording in (
                 ("proposed_effective_on", "仅载明拟施行日期（草案或拟议），尚未确定施行"),
@@ -482,8 +522,6 @@ class PolicyKnowledgeBase:
                     notes.append(f"{wording}：{fact.value.isoformat()}")
             if record.get("effective_rule") is not None:
                 notes.append("文件规定自印发/发布/公布之日起施行，但未载明该日期")
-            if (conflict := record.get("effective_on_conflict")) is not None:
-                notes.append(f"本文件的施行条款给出不同日期，未选取：{'、'.join(conflict.value)}")
             evidence = () if expires is None else expires.evidence
             if expires is not None and as_of > expires.value:
                 return StatusAssessment(
@@ -501,15 +539,6 @@ class PolicyKnowledgeBase:
                 FactStatus.UNKNOWN,
                 evidence,
                 (*notes, "原文未载明施行日期"),
-            )
-        if as_of < effective.value:
-            return StatusAssessment(
-                record.subject,
-                as_of,
-                TemporalStatus.NOT_YET_EFFECTIVE,
-                effective.status,
-                effective.evidence,
-                tuple(notes),
             )
         if expires is not None:
             if as_of > expires.value:
@@ -629,4 +658,15 @@ def _merge(records: list[PolicyRecord]) -> PolicyRecord:
             ):
                 merged.facts[name] = fact
         merged.relations.extend(record.relations)
+    for conflict, suppressed in (
+        ("effective_on_conflict", ("effective_on", "validity_window")),
+        ("expires_on_conflict", ("expires_on", "validity_window")),
+        (
+            "validity_period_conflict",
+            ("validity_period", "validity_years", "validity_window"),
+        ),
+    ):
+        if conflict in merged.facts:
+            for field_name in suppressed:
+                merged.facts.pop(field_name, None)
     return merged

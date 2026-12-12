@@ -51,6 +51,34 @@ def _kb(*numbers: str) -> PolicyKnowledgeBase:
 TITLES = {SHORT: "国家预算办法", LONG: "四川预算办法"}
 
 
+@pytest.mark.parametrize("separator", ["—", ".", "．", " – "])
+def test_a_possible_issuer_connector_never_exact_links_the_suffix(
+    separator: str,
+) -> None:
+    query = f"川{separator}{SHORT}"
+    (mention,) = document_number_mentions(query)
+    assert (mention.status, mention.key) == ("ambiguous", None)
+    (link,) = _kb(SHORT).link_matches(query)
+    assert link.source != "document_number" and link.score < 1.0
+
+
+def test_title_and_fuzzy_links_keep_their_own_provenance() -> None:
+    kb = _kb(SHORT)
+    assert document_number_mentions("预算管理如何办理？") == []
+    assert kb.link_matches(f"请查阅：{SHORT}")[0].source == "document_number"
+    assert kb.link_matches(f"《国家预算办法》：川—{SHORT}")[0].source == "title"
+    fuzzy = kb.link_matches("国家预算办法是否适用？")[0]
+    assert fuzzy.source == "fuzzy" and 0 < fuzzy.score < 1
+
+
+def test_a_standard_suffix_also_needs_a_visible_left_boundary() -> None:
+    standard = "DB51/T 2987-2022"
+    (standalone,) = document_number_mentions(standard)
+    (attached,) = document_number_mentions("川—" + standard)
+    assert standalone.status == "exact"
+    assert (attached.status, attached.key) == ("ambiguous", None)
+
+
 # ------------------------------------------------------------- the parser alone
 @pytest.mark.parametrize(
     ("question", "key"),

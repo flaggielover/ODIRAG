@@ -233,15 +233,14 @@ def test_the_issue_event_of_a_repealed_number_is_not_the_subjects() -> None:
 
 
 def test_same_title_with_a_number_is_undecidable_without_the_subjects_number() -> None:
-    # Documented limit: with no number of its own, the text cannot tell whether
-    # 《甲办法》(乙规...) is the subject; the disagreement is reported, no date chosen.
+    # The numbered clause cannot change the independently stated date.
     body = (
         "2025年1月5日，某某厅印发了《甲办法》。本办法自2025年2月10日起施行。"
         "《甲办法》（乙规〔2019〕9号）自印发之日起施行。"
     )
     record = _unnumbered(body)
-    assert record.get("effective_on") is None
-    assert record.get("effective_on_conflict") is not None
+    assert record.value("effective_on") == date(2025, 2, 10)
+    assert record.get("effective_on_conflict") is None
 
 
 def test_expiry_statements_of_the_subject_that_disagree_set_no_end() -> None:
@@ -249,3 +248,77 @@ def test_expiry_statements_of_the_subject_that_disagree_set_no_end() -> None:
     record = _record("new", _document(body))
     assert record.get("expires_on") is None and record.get("validity_window") is None
     assert record.get("expires_on_conflict") is not None
+
+
+def test_an_unquoted_foreign_antecedent_cannot_date_the_policy_or_its_repeal() -> None:
+    repeal = f"《甲办法》（{OLD}）同时废止。"
+    for foreign in ("原办法", "附件"):
+        anaphor = "该办法" if foreign == "原办法" else "该附件"
+        body = f"{foreign}已经另行印发。{anaphor}自2024年1月1日起施行。{repeal}"
+        record = _record("new", _document(body))
+        assert record.get("effective_on") is None
+        status = PolicyKnowledgeBase([record, _old()]).status_as_of(
+            "甲办法", date(2024, 6, 1), number=OLD
+        )
+        assert status.status is TemporalStatus.REPEAL_UNRESOLVED
+
+    body = "本办法自2025年2月10日起施行。原办法已经另行印发。该办法有效期至2025年6月30日。"
+    assert _record("new", _document(body)).get("expires_on") is None
+
+
+def test_a_numbered_namesake_cannot_date_an_unnumbered_subject() -> None:
+    for citation in (
+        "（乙规〔2019〕9号）",
+        "（乙规〔2019〕9号，以下简称历史办法）",
+        "\n乙规〔2019〕9号\n",
+    ):
+        body = f"2024年1月1日，某某厅印发了《甲办法》{citation}。本办法自印发之日起施行。"
+        record = _unnumbered(body)
+        assert all(
+            record.get(field) is None for field in ("document_number", "issued_on", "effective_on")
+        )
+        status = PolicyKnowledgeBase([record]).status_as_of("甲办法", date(2027, 1, 1))
+        assert status.status is TemporalStatus.UNKNOWN
+
+
+def test_conflicting_validity_periods_reach_as_of_regardless_of_order_or_fallbacks() -> None:
+    prefix = "本办法自2025年2月10日起施行。"
+    durations = ("本办法有效期为1年。", "本办法有效期为5年。")
+    for body in (
+        "".join(durations),
+        "".join(durations[::-1]),
+        "".join(durations) + "本办法有效期至2030年2月9日。",
+    ):
+        text = _document(prefix + body)
+        record = _record("new", text)
+        conflict = record.get("validity_period_conflict")
+        assert conflict is not None
+        assert len(conflict.evidence) == 2
+        assert all(text[e.start : e.end] == e.quote for e in conflict.evidence)
+        assert record.get("validity_window") is None
+        kb = PolicyKnowledgeBase([record])
+        status = kb.status_as_of("甲办法", date(2027, 1, 1), number=NEW)
+        assert status.status is TemporalStatus.UNKNOWN
+        assert all(e in status.evidence for e in conflict.evidence)
+        assert (
+            kb.status_as_of("甲办法", date(2025, 1, 1), number=NEW).status
+            is TemporalStatus.NOT_YET_EFFECTIVE
+        )
+        assert "甲办法" in kb.filter_as_of(date(2027, 1, 1))[TemporalStatus.UNKNOWN]
+
+        copy = _record("copy", _document(prefix + durations[0]))
+        kb = PolicyKnowledgeBase([copy, record])
+        assert (
+            kb.status_as_of("甲办法", date(2027, 1, 1), number=NEW).status is TemporalStatus.UNKNOWN
+        )
+        assert kb.merged("甲办法", number=NEW).get("validity_window") is None  # type: ignore[union-attr]
+
+
+def test_equivalent_periods_normalize_and_preserve_a_validity_window() -> None:
+    body = "自2025年2月10日起施行。有效期为一年半。有效期为18个月。"
+    record = _record("new", _document(body))
+    assert record.value("validity_period") == {"years": 1, "months": 6}
+    period = record.get("validity_period")
+    assert period is not None and len(period.evidence) == 2
+    assert record.get("validity_period_conflict") is None
+    assert record.value("validity_window")["nominal_end"] == date(2026, 8, 9)

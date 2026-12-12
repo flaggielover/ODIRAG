@@ -100,7 +100,7 @@ def same_document_number(left: object, right: object) -> bool:
 #   of the text, the end of the previous mention, clause punctuation or an
 #   opening bracket/quote, or whitespace with only such a boundary or modifier
 #   words before it. Anything else directly before the run - another ideograph
-#   across a space ("川 财预"), a Latin letter or digit, an interpunct, hyphen,
+#   across a space ("川 财预"), a Latin letter or digit, a dot, dash,
 #   closing bracket or invisible character - might belong to the issuer, so
 #   the mention is ``ambiguous``.
 # * A one-character modifier or conjunction directly before the issuer (原, 即,
@@ -147,7 +147,8 @@ _MAX_ISSUER = {"bracket": 8, "order": 16}
 # can be part of an issuer, so none of them is ever an issuer boundary.
 _CJK = re.compile("[\u3007\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0003134f]")
 # Characters the issuer may start right after (after full-width folding).
-_HARD_EDGE = frozenset(",.;:!?([{<\"'。、；：《〈「『【〔“‘\u2014\u2015\u2026")
+# Dots and dashes can join parts of an identifier, even when spaced.
+_HARD_EDGE = frozenset(",;:!?([{<\"'。、；：《〈「『【〔“‘")
 _GAP = " \u3000"
 _MENTION_BODY = re.compile(
     r"(?P<bracket>[〔\[【(\ufe5d][ \u3000]*[0-9]{4}[ \u3000]*[〕\]】)\ufe5e]"
@@ -253,12 +254,21 @@ def document_number_mentions(text: str) -> list[NumberMention]:
     for body in _MENTION_BODY.finditer(folded):
         kind = body.lastgroup or "bracket"
         if kind == "standard":
-            raw = text[body.start() : body.end()]
+            start, end = body.span()
+            raw = text[start:end]
+            has_edge = _clean_edge(folded, start, floor)
             mentions.append(
-                NumberMention(body.start(), body.end(), raw, "", "exact",
-                              normalize_document_number(raw))
-            )  # fmt: skip
-            floor = body.end()
+                NumberMention(
+                    start,
+                    end,
+                    raw,
+                    "",
+                    "exact" if has_edge else "ambiguous",
+                    normalize_document_number(raw) if has_edge else None,
+                    (None if has_edge else "the character before the standard may belong to it"),
+                )
+            )
+            floor = end
             previous_issuer = None
             continue
         issuer_end = body.start()
