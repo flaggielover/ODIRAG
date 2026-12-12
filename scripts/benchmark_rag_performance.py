@@ -19,6 +19,10 @@ from urllib.parse import urlsplit
 import httpx
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "backend"))
+
+from app.benchmark.withheld import readable_source  # noqa: E402
+
 DEFAULT_DATASET = ROOT / "data" / "evaluation" / "phase_ab_benchmark.json"
 
 
@@ -96,7 +100,13 @@ def _load_cases(path: Path) -> list[dict[str, Any]]:
         source_name = payload.get("source_dataset")
         if not isinstance(source_name, str) or not source_name:
             raise ValueError("benchmark dataset source_dataset is missing")
-        source_path = (path.parent / source_name).resolve()
+        # The source draft's excerpt text may be withheld from the repository; only the
+        # question, refusal flag, category and difficulty are read here, none of them withheld.
+        source_path = readable_source(
+            (path.parent / source_name).resolve(),
+            ROOT,
+            needed_fields=("question", "should_refuse", "category", "difficulty"),
+        )
         source_payload = json.loads(source_path.read_text(encoding="utf-8"))
         source_cases = source_payload.get("cases")
         if not isinstance(source_cases, list):

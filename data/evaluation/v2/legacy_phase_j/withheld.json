@@ -1,0 +1,44 @@
+{
+  "registry_version": "withheld-text-registry-v1",
+  "description": "Committed evaluation files whose excerpt text is withheld from the repository. The originals are unchanged and restorable byte for byte (scripts/governance/withheld_text.py); see docs/governance/DATA_GOVERNANCE.md.",
+  "status": {
+    "redistribution_basis": "not_confirmed",
+    "legal_review": "not_done",
+    "reason": "excerpts of government web pages (normative documents, interpretations, interviews, news); a page being publicly reachable is not a redistribution permission"
+  },
+  "artifacts": [
+    {
+      "name": "phase_j_draft",
+      "original_path": "data/evaluation/phase_j_draft.json",
+      "original_sha256": "4cd1a2f853a2b021778ed4591fc16973c3f3dd52e82fdfa1f26cb50121af5969",
+      "original_commit": "e3bac841830b1ab25c6fa7fbbdbdc3e0b325efe2",
+      "withheld_path": "data/evaluation/v2/legacy_phase_j/phase_j_draft.withheld.json",
+      "withheld_sha256": "e4057db02af78f367e989eb091e090fdd5c874ef8da3712c01089b802eaf2952",
+      "texts_path": "data/external/withheld/legacy_phase_j/phase_j_draft.texts.jsonl",
+      "fields": [
+        "expected_answer"
+      ],
+      "keep_sha256": [
+        "cf310bfd6eaf89cfcf84f7985b50871be9f473b69fff585aff9ee00bdbeed757"
+      ],
+      "keep_reason": "the refusal answer is project-written text, not an excerpt",
+      "values_withheld": 90,
+      "content_note": "each withheld value is the first indexed chunk of one source document; 3 of them name individuals appearing in an official capacity"
+    },
+    {
+      "name": "legacy_phase_j_items",
+      "original_path": "data/evaluation/v2/legacy_phase_j/items.jsonl",
+      "original_sha256": "dd265dac0780f9bb6ef3064c31fe797e5024db52963cc45bb33971f5d3fcc12e",
+      "original_commit": "e3bac841830b1ab25c6fa7fbbdbdc3e0b325efe2",
+      "withheld_path": "data/evaluation/v2/legacy_phase_j/items.withheld.jsonl",
+      "withheld_sha256": "3b4706e24ce519fea5c572131f8a0de563b5836c1c6819bf9fcd251e322ae4d9",
+      "texts_path": "data/external/withheld/legacy_phase_j/items.texts.jsonl",
+      "fields": [
+        "expected_answer_points"
+      ],
+      "keep_sha256": [],
+      "values_withheld": 90,
+      "content_note": "Benchmark V2 import of phase_j_draft.json; expected_answer_points carry the same excerpts"
+    }
+  ]
+}
