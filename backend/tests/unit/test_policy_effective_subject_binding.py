@@ -51,6 +51,19 @@ FOREIGN = {
     "validity": "《乙办法》有效期为5年。",
     "issue event": "2024年1月1日，某某厅印发了《乙办法》。",
     "release event": "2024年3月3日，某某厅发布了《乙办法》。",
+    # found by the independent review (round 7)
+    "clause after a line break": "《乙办法》\n自印发之日起施行。",
+    "former version": "原《甲办法》自印发之日起施行。",
+    "same title, other number": "《甲办法》（乙规〔2019〕9号）自印发之日起施行。",
+    "anaphor across sentences": "某某厅另行制定《乙办法》。该办法自印发之日起施行。",
+    "attachment": "附件自印发之日起施行。",
+    "one-character title": "《乙》自印发之日起施行。",
+    "explicit date, anaphor": "《乙办法》另行印发，该办法自2026年1月1日起施行。",
+    "explicit date after a line break": "《乙办法》\n自2026年1月1日起施行。",
+    "expiry after a line break": "《乙办法》\n有效期至2027年12月31日。",
+    "validity, anaphor": "《乙办法》另行印发，该办法有效期为5年。",
+    "issue event, other number": "2024年1月1日，某某厅印发了《甲办法》（乙规〔2019〕9号）。",
+    "issue event of the repealed version": f"2020年4月20日，某某厅印发了《甲办法》（{OLD}）。",
 }
 
 
@@ -144,6 +157,8 @@ def test_proposed_and_conditional_clauses_stay_without_a_date(clause: str, modal
         # two on-issue clauses whose events carry different dates
         "2025年2月10日，某某厅印发了《甲办法》。2025年2月20日，某某厅发布了《甲办法》。"
         "本办法自印发之日起施行。本办法自发布之日起施行。",
+        # two explicit dates (the first one used to win silently)
+        "本办法自2025年3月1日起施行。本办法自2025年5月1日起施行。",
     ],
 )
 def test_disagreeing_own_statements_choose_no_date(body: str) -> None:
@@ -171,3 +186,66 @@ def test_the_signature_date_never_dates_an_on_issue_clause() -> None:
     record = _record("new", _document("本办法自印发之日起施行。"))
     assert record.get("effective_on") is None
     assert record.value("effective_rule") == "自印发之日起施行"
+
+
+# ------------------------------------- after the independent review (round 7)
+def test_a_proposed_date_does_not_hide_a_later_definite_one() -> None:
+    body = "本办法拟自2025年1月1日起施行。本办法自2025年3月1日起施行。"
+    record = _record("new", _document(f"{body}《甲办法》（{OLD}）同时废止。"))
+    assert record.value("effective_on") == date(2025, 3, 1)
+    assert record.get("proposed_effective_on") is None
+
+
+def test_an_anaphor_that_points_at_the_subject_still_binds() -> None:
+    body = "2025年1月5日，某某厅印发了《甲办法》。该办法自2025年2月10日起施行。"
+    assert _record("new", _document(body)).value("effective_on") == date(2025, 2, 10)
+    body = "附件：《乙办法》\n本办法自2025年2月10日起施行。"  # 本 is always the subject
+    assert _record("new", _document(body)).value("effective_on") == date(2025, 2, 10)
+
+
+def _unnumbered(body: str) -> PolicyRecord:
+    """A policy whose own 文号 is not stated anywhere."""
+
+    return _record(
+        "new", f"某某厅关于印发《甲办法》的通知\n各单位：\n{body}\n某某厅\n2025年2月10日"
+    )
+
+
+def test_issue_events_of_the_subject_that_disagree_date_nothing() -> None:
+    body = (
+        "2024年1月1日，某某厅印发了《甲办法》（乙规〔2019〕9号）。"
+        "2025年1月5日，某某厅印发了《甲办法》。本办法自印发之日起施行。"
+    )
+    record = _unnumbered(body)
+    assert record.get("issued_on") is None and record.get("effective_on") is None
+    conflict = record.get("issued_on_conflict")
+    assert conflict is not None and conflict.value == ["2024-01-01", "2025-01-05"]
+
+
+def test_the_issue_event_of_a_repealed_number_is_not_the_subjects() -> None:
+    body = (
+        f"2020年4月20日，某某厅印发了《甲办法》（{OLD}）。本办法自印发之日起施行。"
+        f"《甲办法》（{OLD}）同时废止。"
+    )
+    record = _unnumbered(body)
+    assert record.get("issued_on") is None and record.get("effective_on") is None
+    assert record.value("effective_rule") == "自印发之日起施行"
+
+
+def test_same_title_with_a_number_is_undecidable_without_the_subjects_number() -> None:
+    # Documented limit: with no number of its own, the text cannot tell whether
+    # 《甲办法》(乙规...) is the subject; the disagreement is reported, no date chosen.
+    body = (
+        "2025年1月5日，某某厅印发了《甲办法》。本办法自2025年2月10日起施行。"
+        "《甲办法》（乙规〔2019〕9号）自印发之日起施行。"
+    )
+    record = _unnumbered(body)
+    assert record.get("effective_on") is None
+    assert record.get("effective_on_conflict") is not None
+
+
+def test_expiry_statements_of_the_subject_that_disagree_set_no_end() -> None:
+    body = "本办法自2025年2月10日起施行，有效期至2027年12月31日。本办法有效期至2028年12月31日。"
+    record = _record("new", _document(body))
+    assert record.get("expires_on") is None and record.get("validity_window") is None
+    assert record.get("expires_on_conflict") is not None

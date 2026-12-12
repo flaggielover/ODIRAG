@@ -146,6 +146,16 @@ _CLAUSE_NOISE = re.compile(
     r"第[一二三四五六七八九十百零〇\d]+条|\s+|[“”\"'（）()]|(?:将|并|且|均|统一|正式|拟|计划|预计|于|暂定)+$"
 )
 _BRACKETED = re.compile(r"[（(][^（）()]{0,40}[）)]")
+# Round 7 (review): binding a clause to its subject.
+# any 《…》, one character or more: a short title is still another document's
+_ANY_TITLE = re.compile(r"《(?P<t>[^《》]{1,80})》")
+# a qualifier before a title that names a former or repealed version of it
+_FORMER_BEFORE = re.compile(r"(?:原|旧|原来的?|修订前的?|(?:已|被)?废止的)\s*$")
+# a clause naming its topic only by an anaphor: the referent is the nearest title
+_ANAPHOR = re.compile(r"^(?:该|此|上述|前述|上列|所述|这一|这个|这份)")
+# a clause about an attachment speaks about that attachment, not the subject
+_ATTACHMENT = re.compile(r"^附件")
+_BRACKET_NUMBER = re.compile(r"^\s*[（(](?P<n>[^（）()]{1,40})[）)]")
 _SCOPE_EXCLUDED = re.compile(
     r"(?:不|不再)适用于(?P<x>[^。；;，,]{2,40})"
     r"|(?P<y>[^。；;，,：:《》\s]{2,30}?)不适用本(?:办法|规定|细则|方案|标准|意见|条例|通知)"
@@ -496,19 +506,88 @@ class PolicyFactExtractor:
                     name, value, FactStatus.STATED, (ev,), rule, note, attributes or {}
                 )
 
+        def settle(
+            name: str,
+            found: list[tuple[date, Evidence, str, dict[str, object]]],
+            note: str | None = None,
+        ) -> None:
+            """One value from all of the subject's statements of ``name``, or none.
+
+            Agreeing statements give the value (with the first one's evidence);
+            statements that disagree give ``{name}_conflict`` and no value, so no
+            date is silently picked (round 7).
+            """
+
+            values = {value for value, _, _, _ in found}
+            if len(values) == 1:
+                value, ev, rule, attributes = found[0]
+                put(name, value, ev, rule, note, attributes)
+            elif len(values) > 1:
+                record.facts[f"{name}_conflict"] = PolicyFact(
+                    f"{name}_conflict",
+                    sorted(value.isoformat() for value in values),
+                    FactStatus.UNKNOWN,
+                    tuple(ev for _, ev, _, _ in found),
+                    "statements_disagree",
+                    f"the subject's own statements of {name} give different dates; none is chosen",
+                )
+
         def sentence_start(position: int) -> int:
             return max(text.rfind(mark, 0, position) for mark in "。；！？\n") + 1
 
-        def clause_verdict(segment: str) -> bool | None:
-            """Whose statement a clause prefix introduces: subject, other, or undecided."""
+        def hard_sentence_start(position: int) -> int:
+            # A line break alone does not end a sentence: "《乙办法》\n自…起施行"
+            # is one statement about 乙办法 (round 7).
+            return max(text.rfind(mark, 0, position) for mark in "。；！？") + 1
 
-            titles = list(_TITLE.finditer(segment))
-            if titles:
-                if normalize_title(titles[-1].group("t")) not in mentions:
+        repealed_numbers = {
+            key
+            for found in _REPEAL.finditer(text)
+            if (paren := _NUMBER.search(found.group("paren") or ""))
+            and (key := document_number_key(paren.group(0)))
+        }
+
+        def names_subject(before: str, title: re.Match[str], after: str) -> bool:
+            """A 《title》 in context names the subject itself, not another document.
+
+            The title must be one of the subject's names; a qualifier before it
+            (原, 旧, 修订前的) names another version; a bracketed 文号 after it must
+            not be one this text repeals, nor differ from the subject's own number.
+            """
+
+            if normalize_title(title.group("t")) not in mentions:
+                return False
+            if _FORMER_BEFORE.search(before):
+                return False
+            if bracket := _BRACKET_NUMBER.match(after):
+                found = _NUMBER.search(bracket.group("n"))
+                key = document_number_key(found.group(0)) if found else None
+                own = document_number_key(record.value("document_number"))  # read when used
+                if key is not None and (
+                    key in repealed_numbers or (own is not None and key != own)
+                ):
                     return False
-                segment = segment[titles[-1].end() :]
+            return True
+
+        def clause_verdict(segment: str) -> bool | str | None:
+            """Whose statement a clause prefix introduces.
+
+            True (the subject), False (another document or version), "anaphor"
+            (该办法, 上述文件: decided by the nearest title before it) or None.
+            """
+
+            titles = list(_ANY_TITLE.finditer(segment))
+            if titles:
+                last = titles[-1]
+                if not names_subject(segment[: last.start()], last, segment[last.end() :]):
+                    return False
+                segment = segment[last.end() :]
             rest = _BRACKETED.sub("", segment)
             rest = _CLAUSE_NOISE.sub("", _CLAUSE_NOISE.sub("", rest))
+            if _ATTACHMENT.match(rest):
+                return False
+            if not titles and _ANAPHOR.match(rest):
+                return "anaphor"
             if _EXPLICIT_SELF.search(rest) or _SELF_START.match(rest):
                 return True
             if rest and _SELF_REFERENCE.match(rest):
@@ -517,27 +596,42 @@ class PolicyFactExtractor:
                 return False
             return True if titles else None
 
+        def referent_is_subject(position: int) -> bool:
+            """The nearest title before ``position`` (this or the previous sentence)."""
+
+            start = hard_sentence_start(position)
+            floor = hard_sentence_start(start - 1) if start > 0 else 0
+            titles = list(_ANY_TITLE.finditer(text, floor, position))
+            if not titles:
+                return True
+            last = titles[-1]
+            return names_subject(text[floor : last.start()], last, text[last.end() : position])
+
         def about_subject(position: int) -> bool:
             """The clause ending at ``position`` speaks about the subject.
 
-            Clauses run between commas and colons. The nearest clause that names
-            a topic decides: the last 《title》 in it must be the subject, and what
-            follows the title (or the clause, without one) may be a
-            self-reference (本办法, 该规定, 修订后的办法), an article number, a
-            bracketed 文号 or nothing - "相关配套细则", "修订前的办法", "原…"
-            are other documents or versions. A sentence without any topic is
-            read as the subject's.
+            Clauses run between commas, colons and line breaks within a sentence
+            (a line break alone does not end one). The nearest clause that names
+            a topic decides: the last 《title》 in it must name the subject (see
+            ``names_subject``), and what follows the title (or the clause,
+            without one) may be a self-reference (本办法, 修订后的办法), an
+            article number, a bracketed 文号 or nothing - "相关配套细则",
+            "修订前的办法", "原…", "附件" are other documents or versions. An
+            anaphor (该办法, 上述文件) stands for the nearest title before it. A
+            sentence without any topic is read as the subject's.
             """
 
-            start = sentence_start(position)
+            start = hard_sentence_start(position)
             cuts = [start] + [
-                found + 1 for found in range(start, position) if text[found] in "，,：:"
+                found + 1 for found in range(start, position) if text[found] in "，,：:\n"
             ]
             ends = [*cuts[1:], position]
             for begin, end in zip(reversed(cuts), reversed(ends), strict=True):
-                verdict = clause_verdict(text[begin:end].rstrip("，,：:"))
+                verdict = clause_verdict(text[begin:end].rstrip("，,：:\n"))
+                if verdict == "anaphor":
+                    return referent_is_subject(begin)
                 if verdict is not None:
-                    return verdict
+                    return bool(verdict)
             return True
 
         def modality(position: int) -> tuple[EffectModality, str | None]:
@@ -590,18 +684,22 @@ class PolicyFactExtractor:
                     {"event": "成文"},
                 )
                 put("issuers", issuers, evidence(last, begin), "signature_issuer")
+        events: dict[str, list[tuple[date, Evidence, str, dict[str, object]]]] = {}
         for match in _NARRATIVE_ISSUE.finditer(text):
-            if normalize_title(match.group("t")) in mentions and (issued := _date(match)):
+            named = _ANY_TITLE.search(text, match.start("t") - 1)
+            if named is None or not names_subject(
+                text[match.start() : named.start()], named, text[named.end() : named.end() + 60]
+            ):
+                continue  # another document's, or another version's, event (round 7)
+            if issued := _date(match):
                 verb = match.group("verb")
-                put(
-                    _EVENT_FIELD[verb],
-                    issued,
-                    evidence(match),
-                    "narrative_issue_date",
-                    attributes={"event": verb},
+                events.setdefault(_EVENT_FIELD[verb], []).append(
+                    (issued, evidence(match), "narrative_issue_date", {"event": verb})
                 )
                 if match.group("issuer"):
                     put("issuers", _issuers(match.group("issuer")), evidence(match), "narrative")
+        for field, statements in events.items():
+            settle(field, statements)
         for match in _ISSUER_VERB.finditer(text):
             if normalize_title(match.group("t")) in mentions:
                 issuers = _issuers(match.group("issuer"))
@@ -618,20 +716,32 @@ class PolicyFactExtractor:
             )
 
         # effect: definite, proposed or conditional
+        # Every explicit statement is read (round 7): definite ones must agree, and a
+        # proposed or conditional one never hides a later definite one.
+        explicit: dict[EffectModality, list[tuple[date, Evidence, str, dict[str, object]]]] = {}
         for match in _EFFECTIVE.finditer(text):
             if about_subject(match.start()) and (effective := _date(match)) is not None:
                 verb = match.group("verb") or match.group("label")
                 mode, condition = modality(match.end())
-                name = {
-                    EffectModality.DEFINITE: "effective_on",
-                    EffectModality.PROPOSED: "proposed_effective_on",
-                    EffectModality.CONDITIONAL: "conditional_effective_on",
-                }[mode]
                 attributes: dict[str, object] = {"modality": mode.value, "verb": verb}
                 if condition:
                     attributes["condition"] = condition
-                put(name, effective, evidence(match), f"effective_{verb}", attributes=attributes)
-                break
+                explicit.setdefault(mode, []).append(
+                    (effective, evidence(match), f"effective_{verb}", attributes)
+                )
+        definite = explicit.get(EffectModality.DEFINITE, [])
+        if len({value for value, _, _, _ in definite}) == 1:
+            value, ev, rule, attributes = definite[0]
+            put("effective_on", value, ev, rule, attributes=attributes)
+        elif not definite:
+            for mode, name in (
+                (EffectModality.PROPOSED, "proposed_effective_on"),
+                (EffectModality.CONDITIONAL, "conditional_effective_on"),
+            ):
+                if candidates := explicit.get(mode):
+                    value, ev, rule, attributes = candidates[0]
+                    put(name, value, ev, rule, attributes=attributes)
+                    break
         # 自印发/发布/公布之日起施行 (round 7). Every such clause is read, and its
         # subject is decided before any fact is written: a clause of another
         # document is skipped entirely and the search goes on. Only the subject's
@@ -665,12 +775,19 @@ class PolicyFactExtractor:
                 continue
             derived.append((event_fact.value, (evidence(match), *event_fact.evidence), event))
         stated = record.get("effective_on")
-        dates = {value for value, _, _ in derived} | ({stated.value} if stated else set())
+        dates = (
+            {value for value, _, _ in derived}
+            | ({stated.value} if stated else set())
+            | {value for value, _, _, _ in definite}
+        )
         if len(dates) > 1:
             record.facts.pop("effective_on", None)
             premises = tuple(
                 item
-                for group in ([*(stated.evidence if stated else ())], *(ev for _, ev, _ in derived))
+                for group in (
+                    [*(ev for _, ev, _, _ in definite)],
+                    *(ev for _, ev, _ in derived),
+                )
                 for item in group
             )
             record.facts["effective_on_conflict"] = PolicyFact(
@@ -723,13 +840,22 @@ class PolicyFactExtractor:
             if months == 0:
                 put("validity_years", years, evidence(match), "validity_years")
             break
-        for match in _VALID_UNTIL.finditer(text):
-            if about_subject(match.start()) and (until := _date(match)):
-                put("expires_on", until, evidence(match), "valid_until")
-                break
+        settle(
+            "expires_on",
+            [
+                (until, evidence(match), "valid_until", {})
+                for match in _VALID_UNTIL.finditer(text)
+                if about_subject(match.start()) and (until := _date(match))
+            ],
+        )
         effective_fact = record.get("effective_on")
         period_fact = record.get("validity_period")
-        if "expires_on" not in record.facts and effective_fact and period_fact:
+        if (
+            "expires_on" not in record.facts
+            and "expires_on_conflict" not in record.facts
+            and effective_fact
+            and period_fact
+        ):
             years, months = period_fact.value["years"], period_fact.value["months"]
             record.facts["validity_window"] = PolicyFact(
                 "validity_window",
