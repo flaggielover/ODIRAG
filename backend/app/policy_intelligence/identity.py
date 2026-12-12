@@ -11,18 +11,69 @@ grouped into *identities*; two records belong to different identities when
 A record that carries neither (an interpretation page, a text without header)
 joins the identity only when the title has exactly one; otherwise it stays
 *ambiguous* and is not merged, compared or linked to any of them.
+
+文号 are compared through :func:`normalize_document_number` (round 6): the same
+number written with full-width characters, extra spaces or another bracket around
+the year is one number; the raw string is kept for display and evidence.
 """
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
 from app.policy_intelligence.models import PolicyRecord
 
 NATIONAL = "全国"
 
+# Full-width ASCII forms (U+FF01..U+FF5E) to their ASCII counterparts:
+# digits, Latin letters, slash, hyphen and the round and square brackets.
+_HALF_WIDTH = str.maketrans({chr(code): chr(code - 0xFEE0) for code in range(0xFF01, 0xFF5F)})
+# A bracket pair around a four-digit year. Only this position is rewritten; any
+# other bracket in the string is left as it is.
+_YEAR_BRACKETS = re.compile(r"[〔\[【(]\s*([0-9]{4})\s*[〕\]】)]")
+
+
+def normalize_document_number(value: str) -> str:
+    """The comparison form of a 文号; conservative by design.
+
+    Only differences that do not change which document is meant are removed:
+
+    * full-width digits, letters and ASCII punctuation become half-width;
+    * all whitespace (including the ideographic space) is dropped;
+    * the bracket around the year - tortoise-shell (U+3014/U+3015), square,
+      lenticular (U+3010/U+3011), round, and the full-width forms - becomes the
+      tortoise-shell pair.
+
+    The issuer abbreviation, the year, the serial number, the order number
+    (令第N号) and the standard code (DB51/T N-YYYY) are kept character for
+    character, so numbers of different years, serials, issuers or regions stay
+    different. Leading zeros, traditional characters and other spellings are not
+    folded. The raw value remains the one shown and cited.
+    """
+
+    text = re.sub(r"\s+", "", value.translate(_HALF_WIDTH))
+    return _YEAR_BRACKETS.sub(r"〔\1〕", text)
+
+
+def document_number_key(value: object) -> str | None:
+    """:func:`normalize_document_number` of a string; ``None`` for anything else."""
+
+    return normalize_document_number(value) if isinstance(value, str) and value.strip() else None
+
+
+def same_document_number(left: object, right: object) -> bool:
+    """Both are 文号 and they name the same document."""
+
+    key = document_number_key(left)
+    return key is not None and key == document_number_key(right)
+
 
 def _number(record: PolicyRecord) -> str | None:
+    return document_number_key(record.value("document_number"))
+
+
+def _raw_number(record: PolicyRecord) -> str | None:
     value = record.value("document_number")
     return value if isinstance(value, str) else None
 
@@ -50,7 +101,13 @@ class Identity:
 
     @property
     def number(self) -> str | None:
-        return next((n for record in self.records if (n := _number(record))), None)
+        """The 文号 as first written by a member (for display and queries)."""
+
+        return next((n for record in self.records if (n := _raw_number(record))), None)
+
+    @property
+    def number_key(self) -> str | None:
+        return document_number_key(self.number)
 
     @property
     def jurisdiction(self) -> str | None:
@@ -61,9 +118,10 @@ class Identity:
         return "、".join(parts) if parts else "无文号、无地区"
 
     def matches(self, *, number: str | None, jurisdiction: str | None) -> bool:
-        if number is not None and self.number is not None and self.number != number:
+        key = document_number_key(number)
+        if key is not None and self.number_key is not None and self.number_key != key:
             return False
-        if number is not None and self.number is None:
+        if key is not None and self.number_key is None:
             return False
         return jurisdiction is None or self.jurisdiction in {None, jurisdiction}
 

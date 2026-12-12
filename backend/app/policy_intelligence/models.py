@@ -140,6 +140,10 @@ class PolicyRelation:
     # P9-02/03-R: a same-titled target is kept as another version only when the 文号
     # tell them apart; when they cannot, the identity is unresolved, never guessed.
     target_identity: TargetIdentity = TargetIdentity.NAMED
+    # Round 6: further statements of this same relation in the same document (same
+    # kind, target, normalised 文号, identity, parts, modality, date and condition).
+    # They are evidence for the one relation, not separate relations.
+    corroborating: tuple[Evidence, ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
         identity = (
@@ -147,8 +151,14 @@ class PolicyRelation:
             if self.target_identity is TargetIdentity.NAMED
             else {"target_identity": self.target_identity.value}
         )
+        corroborating = (
+            {"corroborating": [item.as_dict() for item in self.corroborating]}
+            if self.corroborating
+            else {}
+        )
         return {
             **identity,
+            **corroborating,
             "kind": self.kind.value,
             "source_title": self.source_title,
             "target_title": self.target_title,

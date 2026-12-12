@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from app.policy_intelligence.extraction import normalize_title
-from app.policy_intelligence.identity import cluster
+from app.policy_intelligence.identity import cluster, normalize_document_number
 from app.policy_intelligence.models import Evidence, FactStatus, PolicyFact, PolicyRecord
 
 # document metadata; none of it is a provision a precedence clause could govern
@@ -66,6 +66,12 @@ class FactConflict:
                 for item in self.precedence_considered
             ],
         }
+
+
+def _number_comparable(value: Any) -> Any:
+    """文号 are one value when they normalise alike (round 6)."""
+
+    return normalize_document_number(value) if isinstance(value, str) else _comparable(value)
 
 
 def _comparable(value: Any) -> Any:
@@ -120,13 +126,14 @@ def detect_conflicts(records: list[PolicyRecord]) -> list[FactConflict]:
             ]
             for field_name in COMPARED_FIELDS:
                 facts = [fact for record in group if (fact := record.get(field_name)) is not None]
-                values = {_comparable(fact.value) for fact in facts}
+                comparable = _number_comparable if field_name == "document_number" else _comparable
+                values = {comparable(fact.value) for fact in facts}
                 if len(values) < 2:
                     continue
                 stated = [fact for fact in facts if fact.status is FactStatus.STATED]
                 kind = (
                     "stated_vs_stated"
-                    if len({_comparable(fact.value) for fact in stated}) > 1
+                    if len({comparable(fact.value) for fact in stated}) > 1
                     else "stated_vs_derived"
                 )
                 considered = tuple(

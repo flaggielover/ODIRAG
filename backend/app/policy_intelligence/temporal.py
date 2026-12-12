@@ -29,7 +29,14 @@ from enum import StrEnum
 from typing import Any
 
 from app.policy_intelligence.extraction import DOCUMENT_NUMBER, jurisdiction, normalize_title
-from app.policy_intelligence.identity import NATIONAL, Identity, cluster
+from app.policy_intelligence.identity import (
+    NATIONAL,
+    Identity,
+    cluster,
+    document_number_key,
+    normalize_document_number,
+    same_document_number,
+)
 from app.policy_intelligence.models import (
     EffectModality,
     Evidence,
@@ -139,7 +146,8 @@ class PolicyKnowledgeBase:
         return [
             record
             for record in self.records
-            if normalize_title(record.subject) == key or record.value("document_number") == key
+            if normalize_title(record.subject) == key
+            or same_document_number(record.value("document_number"), title)
         ]
 
     def identities(self, title: str) -> tuple[list[Identity], list[PolicyRecord]]:
@@ -160,6 +168,7 @@ class PolicyKnowledgeBase:
             return {text[i : i + 2] for i in range(len(text) - 1)}
 
         asked = bigrams(question)
+        asked_numbers = normalize_document_number(question)
         # subjects of the corpus and policies only mentioned in relations
         named: list[tuple[str, str | None]] = [
             (record.subject, record.value("document_number")) for record in self.records
@@ -171,7 +180,8 @@ class PolicyKnowledgeBase:
         )
         scores: dict[str, float] = {}
         for subject_title, number in named:
-            if (number and number in question) or f"《{subject_title}》" in question:
+            number_key = document_number_key(number)
+            if (number_key and number_key in asked_numbers) or f"《{subject_title}》" in question:
                 score = 1.0
             else:
                 subject = bigrams(subject_title)
@@ -234,6 +244,7 @@ class PolicyKnowledgeBase:
 
         key = normalize_title(record.subject)
         number = record.value("document_number")
+        number_key = document_number_key(number)
         region = record.value("jurisdiction")
         found: list[tuple[PolicyRecord, PolicyRelation]] = []
         refused: list[str] = []
@@ -246,20 +257,17 @@ class PolicyKnowledgeBase:
                     relation.target_identity is TargetIdentity.DISTINCT_VERSION
                     or (
                         relation.target_identity is TargetIdentity.UNRESOLVED
-                        and other.value("document_number") is not None
+                        and document_number_key(other.value("document_number")) is not None
                     )
                 ):
                     continue
-                if number is not None and relation.target_number == number:
+                target_key = document_number_key(relation.target_number)
+                if number_key is not None and target_key == number_key:
                     found.append((other, relation))
                     continue
                 if normalize_title(relation.target_title) != key:
                     continue
-                if (
-                    number is not None
-                    and relation.target_number is not None
-                    and relation.target_number != number
-                ):
+                if number_key is not None and target_key is not None and target_key != number_key:
                     refused.append(
                         f"《{other.subject}》提及同名文件，但文号为{relation.target_number}，"
                         f"与本文件{number}不同，未关联"

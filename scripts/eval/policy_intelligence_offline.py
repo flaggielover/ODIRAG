@@ -88,6 +88,7 @@ from app.policy_intelligence import (
     identity_groups,
     parse_as_of,
 )
+from app.policy_intelligence.identity import same_document_number
 from app.policy_intelligence.regression import check_case
 
 REPO = Path(__file__).resolve().parents[2]
@@ -340,7 +341,7 @@ def relation(doc: str, kind: RelationKind, number: str | None, title_part: str):
     def check(ctx: Context) -> tuple[bool, str]:
         for item in ctx.by_doc[doc].relations:
             if item.kind is kind and title_part in item.target_title:
-                ok = number is None or item.target_number == number
+                ok = number is None or same_document_number(item.target_number, number)
                 return ok, f"{item.kind.value} 《{item.target_title}》 {item.target_number}"
         return False, f"no {kind.value} relation"
 

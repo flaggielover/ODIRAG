@@ -45,6 +45,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from datetime import date
 
+from app.policy_intelligence.identity import document_number_key
 from app.policy_intelligence.models import (
     EffectModality,
     Evidence,
@@ -81,8 +82,15 @@ _ALIAS = re.compile(
     r"《(?P<t>[^《》]{2,80})》\s*[（(]"
     r"(?P<paren>[^（）()]{0,80}?以下(?:简称|统称)[^（）()]{0,30})[）)]"
 )
+# A 文号 as written. Besides the tortoise-shell brackets (U+3014/U+3015) the year
+# may stand in square, lenticular (U+3010/U+3011) or round brackets or their
+# full-width forms, with a space here and there; ``identity.normalize_document_number`` folds
+# these variants for comparison, the raw text is kept (round 6).
+_GAP = r"[ \u3000]?"
 _NUMBER = re.compile(
-    rf"[{CJK}]{{1,12}}〔\d{{4}}〕\d+号|[{CJK}]{{2,14}}令第\d+号|DB\d+/T\s?\d+-\d{{4}}"
+    rf"[{CJK}]{{1,12}}{_GAP}[〔\[［【(（]{_GAP}\d{{4}}{_GAP}[〕\]］】)）]{_GAP}\d+{_GAP}号"
+    rf"|[{CJK}]{{2,14}}令第{_GAP}\d+{_GAP}号"
+    r"|[DＤ][BＢ]\d+[/／][TＴ]\s?\d+[-－]\d{4}"
 )
 DOCUMENT_NUMBER = _NUMBER
 _JOINER = re.compile(r"(?<=[会厅室局府行心院部委署司办）)])(?:和|会同|联合|牵头)")
@@ -283,6 +291,31 @@ def normalize_title(title: str) -> str:
     return text.replace("(", "（").replace(")", "）").replace("—", "-").replace("－", "-")
 
 
+def relation_key(relation: PolicyRelation) -> tuple[object, ...]:
+    """What makes two statements in one document the same relation (round 6).
+
+    Kind, normalised target title, normalised target 文号, target identity, the
+    repealed parts, modality, scope, effective date, condition and version. Two
+    statements differing in any of these are two relations (another version,
+    another article, another condition); statements equal in all are one relation
+    with several pieces of evidence.
+    """
+
+    parts = re.sub(r"\s+", "", relation.parts) if relation.parts else None
+    return (
+        relation.kind,
+        normalize_title(relation.target_title),
+        document_number_key(relation.target_number),
+        relation.target_identity,
+        parts,
+        relation.modality,
+        relation.scope,
+        relation.effective_from,
+        relation.condition,
+        relation.target_version,
+    )
+
+
 _CN_VALUE = {ch: (0 if ch in "〇零" else "一二三四五六七八九".index(ch) + 1) for ch in _CN_DIGIT}
 
 
@@ -360,9 +393,10 @@ def jurisdiction(issuers: list[str], number: str | None) -> str | None:
         for prefix, region in _PROVINCES.items():
             if name.startswith(prefix):
                 return region
-    if number:
+    key = document_number_key(number)
+    if key:
         for prefix, region in sorted(_NUMBER_PREFIX.items(), key=lambda kv: -len(kv[0])):
-            if number.startswith(prefix):
+            if key.startswith(prefix):
                 return region
     if issuers and _NATIONAL.search(issuers[0]):
         return "全国"
@@ -830,7 +864,13 @@ class PolicyFactExtractor:
                 target_version=(version.group("v") or version.group("w")) if version else None,
             )
 
-        seen: set[tuple[str, str, str]] = set()
+        # Round 6: the identity of a target is decided first; only a relation that is
+        # actually kept enters the de-duplication index, keyed on everything that
+        # makes it a different statement. A dropped self-reference therefore cannot
+        # hide a later repeal of another version, and two versions of one title stay
+        # two relations. A repeated statement adds its evidence to the kept relation.
+        kept: dict[tuple[object, ...], int] = {}
+        own_number = document_number_key(record.value("document_number"))
         patterns = (
             (RelationKind.REPEALS, _REPEAL),
             (RelationKind.BASED_ON, _BASED_ON),
@@ -840,31 +880,27 @@ class PolicyFactExtractor:
         for kind, pattern in patterns:
             for match in pattern.finditer(text):
                 target = match.group("t")
-                parts = (match.groupdict().get("parts") or "").strip()
-                key = (kind.value, normalize_title(target), parts)
-                if key in seen:
-                    continue
-                seen.add(key)
+                target_number = number(match.groupdict().get("paren"))
                 identity = TargetIdentity.NAMED
-                if normalize_title(target) in mentions:
-                    # P9-02/03-R: compare 文号 before calling a same-titled target the
-                    # subject itself. Different numbers: an earlier (or other) version.
-                    # A number on one side only: cannot be told apart; a repeal is kept
-                    # as unresolved, never applied to either version by guess.
-                    own_number = record.value("document_number")
-                    target_number = number(match.groupdict().get("paren"))
-                    if own_number is not None and target_number is not None:
+                same_title = normalize_title(target) in mentions
+                if same_title:
+                    # P9-02/03-R: compare 文号 (normalised) before calling a same-titled
+                    # target the subject itself. Different numbers: an earlier (or
+                    # other) version. A number on one side only: cannot be told apart;
+                    # a repeal is kept as unresolved, never applied to either by guess.
+                    target_key = document_number_key(target_number)
+                    if own_number is not None and target_key is not None:
                         identity = (
                             TargetIdentity.DISTINCT_VERSION
-                            if target_number != own_number
+                            if target_key != own_number
                             else TargetIdentity.NAMED
                         )
                     elif kind is RelationKind.REPEALS and (
-                        own_number or target_number or match.group(0).startswith("原")
+                        own_number or target_key or match.group(0).startswith("原")
                     ):
                         # "原《T》" names a former version explicitly, but not which one
                         identity = TargetIdentity.UNRESOLVED
-                if normalize_title(target) in mentions and identity is TargetIdentity.NAMED:
+                if same_title and identity is TargetIdentity.NAMED:
                     if kind is RelationKind.REVISES and "revised_version" not in record.facts:
                         record.facts["revised_version"] = PolicyFact(
                             "revised_version",
@@ -877,15 +913,25 @@ class PolicyFactExtractor:
                         )
                     continue  # a policy does not repeal or rest on itself
                 if kind is RelationKind.REPEALS:
-                    record.relations.append(replace(repeal(match), target_identity=identity))
-                    continue
-                record.relations.append(
-                    PolicyRelation(
+                    relation = replace(repeal(match), target_identity=identity)
+                else:
+                    relation = PolicyRelation(
                         kind,
                         record.subject,
                         target,
-                        number(match.groupdict().get("paren")),
+                        target_number,
                         evidence(match),
                         target_identity=identity,
                     )
-                )
+                key = relation_key(relation)
+                if key in kept:
+                    index = kept[key]
+                    first = record.relations[index]
+                    spans = {first.evidence, *first.corroborating}
+                    if relation.evidence not in spans:
+                        record.relations[index] = replace(
+                            first, corroborating=(*first.corroborating, relation.evidence)
+                        )
+                    continue
+                kept[key] = len(record.relations)
+                record.relations.append(relation)
