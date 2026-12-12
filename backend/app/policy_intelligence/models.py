@@ -9,11 +9,18 @@ Every fact carries its status:
 
 Nothing is ever upgraded from derived to stated, and legal effect, priority or
 repeal are never inferred from dates, issuer rank or newer versions alone.
+
+``attributes`` qualify a fact without changing its value: the event a date
+belongs to (印发 / 发布 / 公布 / 成文), the modality of an effect statement
+(definite / proposed / conditional) and its condition, the raw wording of a
+period ("三年六个月"), the counting convention of a derived window.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
+from dataclasses import field as _field
 from datetime import date
 from enum import StrEnum
 from typing import Any
@@ -49,17 +56,42 @@ class PolicyFact:
     evidence: tuple[Evidence, ...]
     rule: str
     note: str | None = None
+    attributes: Mapping[str, Any] = _field(default_factory=dict)
 
     def as_dict(self) -> dict[str, Any]:
-        value = self.value.isoformat() if isinstance(self.value, date) else self.value
         return {
             "field": self.field,
-            "value": value,
+            "value": _plain(self.value),
             "status": self.status.value,
             "rule": self.rule,
             "note": self.note,
+            "attributes": {key: _plain(value) for key, value in self.attributes.items()},
             "evidence": [item.as_dict() for item in self.evidence],
         }
+
+
+def _plain(value: Any) -> Any:
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, Mapping):
+        return {key: _plain(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain(item) for item in value]
+    return value
+
+
+class EffectModality(StrEnum):
+    """How an effect (施行) or repeal statement is worded."""
+
+    DEFINITE = "definite"  # 自DATE起施行 / 《A》同时废止
+    PROPOSED = "proposed"  # 拟自… / 征求意见稿 / 草案
+    CONDITIONAL = "conditional"  # 经…批准后 / 待…后 / 如…
+    REPORTED = "reported"  # an interpretation or report says it happened; not the act itself
+
+
+class RepealScope(StrEnum):
+    WHOLE = "whole"
+    PARTIAL = "partial"  # 第五条 / 中与本办法不一致的规定 / 有关规定
 
 
 class RelationKind(StrEnum):
@@ -71,11 +103,29 @@ class RelationKind(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class PolicyRelation:
+    """A statement in one policy about another.
+
+    For ``REPEALS`` the statement is modelled, not just its target: who makes it
+    (``issuers`` of the source), what exactly (``target_number``,
+    ``target_version``, ``scope``/``parts``), from when (``effective_from`` when the
+    repeal names its own date, else the source's effective date), under which
+    ``condition`` and with which ``transition`` clauses, and whether the text is the
+    repealing act or a report of it (``modality``). Nothing is resolved here.
+    """
+
     kind: RelationKind
     source_title: str  # the policy making the statement
     target_title: str
     target_number: str | None
     evidence: Evidence
+    modality: EffectModality = EffectModality.DEFINITE
+    scope: RepealScope = RepealScope.WHOLE
+    parts: str | None = None
+    effective_from: date | None = None
+    condition: str | None = None
+    transition: tuple[Evidence, ...] = ()
+    issuers: tuple[str, ...] = ()
+    target_version: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -83,6 +133,16 @@ class PolicyRelation:
             "source_title": self.source_title,
             "target_title": self.target_title,
             "target_number": self.target_number,
+            "target_version": self.target_version,
+            "modality": self.modality.value,
+            "scope": self.scope.value,
+            "parts": self.parts,
+            "effective_from": (
+                None if self.effective_from is None else self.effective_from.isoformat()
+            ),
+            "condition": self.condition,
+            "transition": [item.as_dict() for item in self.transition],
+            "issuers": list(self.issuers),
             "evidence": self.evidence.as_dict(),
         }
 

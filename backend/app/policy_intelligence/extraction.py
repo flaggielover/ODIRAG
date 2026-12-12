@@ -2,24 +2,37 @@
 
 ``PolicyFactExtractor.extract`` reads one document (a notice, a normative
 document or an interpretation page) and returns a :class:`PolicyRecord` for
-its *subject policy*:
+its *subject policy* (``policy-facts-v2``):
 
 subject          the policy the text is about: the 《title》 introduced with
                  "以下简称", else the 《title》 in the page title, else the title
 document_number  文号 bound to the subject (header of a notice, or 《subject》 + 文号 in brackets)
 issuers          header "X关于…的通知", signature "X 2025年6月13日", or
                  "X印发/制定/出台了《subject》"
-issued_on        signature date or "DATE X颁布/印发《subject》" (stated)
-page_published   the "发布时间" header of a web page - never used as issued_on
-effective_on     "自DATE起施行/实施/执行"; "自印发之日起施行" -> derived from issued_on
-validity_years   "有效期N年"; expires_on stated ("有效期至DATE") or derived
+signed_on        the date of the signature block (成文日期)
+issued_on        "DATE X印发/颁布/出台《subject》" (印发)
+released_on      "DATE X发布《subject》" (发布)
+promulgated_on   "DATE X公布《subject》" (公布)
+page_published   the "发布时间" header of a web page - never used as any of the above
+effective_on     a definite "自DATE起施行/实施/执行" about the subject;
+                 "自印发/发布/公布之日起施行" -> derived only from a stated date of the
+                 *same* event (never from the signature date)
+proposed_effective_on / conditional_effective_on
+                 "拟自…"/drafts and "经…批准后/待…后 自…" - never treated as in effect
+validity_period  "有效期N年M个月" with full units; ``validity_years`` only for whole years
+expires_on       "有效期至DATE" (stated); a window derived from effective date and period
+                 is ``validity_window`` with its counting convention, never an exact date
 admin_level      from the issuers' names (national / provincial / municipal)
+jurisdiction     region named by the issuers or the 文号 prefix (derived)
 interpreter      "由X(负责)解释"
-scope            "适用于X"
-precedence_rule  "与…不一致的 ... 以X为准" (the only basis for resolving a conflict)
-relations        repeals ("《A》同时废止"), based_on ("在《A》…基础上"), revises,
-                 legal_basis ("根据/依据《A》")
+scope            "适用于X"; ``scope_exclusions`` from "不适用于X" / "X不适用本办法" / "X除外"
+precedence_rule  "与…不一致的 ... 以X为准" (governs provisions, never metadata)
+relations        repeals (modelled: modality act/reported/conditional, whole/partial,
+                 own date, condition, transition clauses), based_on, revises, legal_basis
 
+A date, period or scope is bound to the subject only when its clause is about the
+subject: the nearest 《title》 is the subject, or the clause opens with 本办法 / 该办法
+or with nothing; "相关配套细则…", "修订前的办法…" or "原…" are someone else's.
 Only statements are extracted; nothing is guessed. A field that the text does
 not state is simply absent (``unknown``).
 """
@@ -29,15 +42,18 @@ from __future__ import annotations
 import calendar
 import re
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import date
 
 from app.policy_intelligence.models import (
+    EffectModality,
     Evidence,
     FactStatus,
     PolicyFact,
     PolicyRecord,
     PolicyRelation,
     RelationKind,
+    RepealScope,
 )
 
 CJK = "一-鿿"
@@ -81,15 +97,135 @@ _EFFECTIVE = re.compile(
     r"\s*(?:正式)?(?:开始)?(?P<verb>施行|实施|执行|生效|试行)"
     rf"|(?P<label>施行|实施|生效)(?:日期|时间)\s*(?:为|是|：|:)\s*{date_pattern('c', iso=True)}"
 )
-_EFFECTIVE_ON_ISSUE = re.compile(r"自(?:印发|发布|公布)之日起(?:施行|实施|执行|生效)")
-_VALIDITY = re.compile(r"有效期(?:为)?\s*(?P<n>\d{1,2}|[一二两三四五六七八九十])\s*年")
+_EFFECTIVE_ON_ISSUE = re.compile(r"自(?P<event>印发|发布|公布)之日起(?:施行|实施|执行|生效)")
+_EVENT_FIELD = {
+    "印发": "issued_on",
+    "颁布": "issued_on",
+    "出台": "issued_on",
+    "发布": "released_on",
+    "公布": "promulgated_on",
+}
+# effect modality: cues in the clause before an effect or repeal statement
+_PROPOSED_CUE = re.compile(r"拟|计划于|预计|暂定")
+_DRAFT = re.compile(r"征求意见稿|草案|送审稿|讨论稿")
+_CONDITION_CUE = re.compile(
+    r"(?P<c>经[^。；，,]{1,30}?(?:批准|同意|审定|审议通过|备案)后"
+    r"|待[^。；]{1,40}?后|(?:如|若|一旦)[^。；，,]{1,30}|满足[^。；]{1,30}?(?:后|时)"
+    r"|在[^。；]{1,30}?(?:条件下|前提下))"
+)
+_SELF_REFERENCE = re.compile(
+    r"^(?:本|该|此|这一|新|修订后的|新修订的)?(?:实施)?"
+    r"(?:办法|规定|细则|通知|方案|标准|意见|条例|决定|公告|指南|措施|规范|制度|计划|规划|准则"
+    r"|规则|文件|政策|规程|目录|清单)?$"
+)
+# "…的通知 本办法自…": an explicit 本/该/此 reference closing the clause prefix
+_EXPLICIT_SELF = re.compile(
+    r"(?:^|的通知|的决定|的公告|如下|全文)(?:本|该|此)(?:实施)?(?:办法|规定|细则|通知|方案|标准|意见"
+    r"|条例|决定|公告|指南|措施|规范|制度|计划|规划|准则|规则|文件|政策|规程|目录|清单)$"
+)
+_SELF_START = re.compile(
+    r"^(?:本|该|此)(?:实施)?(?:办法|规定|细则|通知|方案|标准|意见|条例|决定|公告|指南|措施|规范"
+    r"|制度|计划|规划|准则|规则|文件|政策|规程|目录|清单)"
+)
+# a clause opening with another document or version: 相关配套细则, 修订前的办法, 原办法
+_OTHER_DOCUMENT = re.compile(
+    rf"^[{CJK}]{{0,10}}?(?:办法|规定|细则|通知|方案|标准|意见|条例|决定|公告|指南|措施|规范"
+    r"|制度|规则|文件|政策|规程)"
+)
+_CLAUSE_NOISE = re.compile(
+    r"第[一二三四五六七八九十百零〇\d]+条|\s+|[“”\"'（）()]|(?:将|并|且|均|统一|正式|拟|计划|预计|于|暂定)+$"
+)
+_BRACKETED = re.compile(r"[（(][^（）()]{0,40}[）)]")
+_SCOPE_EXCLUDED = re.compile(
+    r"(?:不|不再)适用于(?P<x>[^。；;，,]{2,40})"
+    r"|(?P<y>[^。；;，,：:《》\s]{2,30}?)不适用本(?:办法|规定|细则|方案|标准|意见|条例|通知)"
+    r"|(?:[，,]\s*)(?:但|其中)?(?P<z>[^但。；;，,]{2,30}?)除外"
+)
+_PROVINCES = {
+    "北京": "北京",
+    "天津": "天津",
+    "上海": "上海",
+    "重庆": "重庆",
+    "河北": "河北",
+    "山西": "山西",
+    "辽宁": "辽宁",
+    "吉林": "吉林",
+    "黑龙江": "黑龙江",
+    "江苏": "江苏",
+    "浙江": "浙江",
+    "安徽": "安徽",
+    "福建": "福建",
+    "江西": "江西",
+    "山东": "山东",
+    "河南": "河南",
+    "湖北": "湖北",
+    "湖南": "湖南",
+    "广东": "广东",
+    "海南": "海南",
+    "四川": "四川",
+    "贵州": "贵州",
+    "云南": "云南",
+    "陕西": "陕西",
+    "甘肃": "甘肃",
+    "青海": "青海",
+    "内蒙古": "内蒙古",
+    "广西": "广西",
+    "西藏": "西藏",
+    "宁夏": "宁夏",
+    "新疆": "新疆",
+    "成都": "四川",
+}
+_NUMBER_PREFIX = {
+    "川": "四川",
+    "渝": "重庆",
+    "黔": "贵州",
+    "滇": "云南",
+    "云": "云南",
+    "粤": "广东",
+    "京": "北京",
+    "沪": "上海",
+    "津": "天津",
+    "冀": "河北",
+    "晋": "山西",
+    "辽": "辽宁",
+    "吉": "吉林",
+    "黑": "黑龙江",
+    "苏": "江苏",
+    "浙": "浙江",
+    "皖": "安徽",
+    "闽": "福建",
+    "赣": "江西",
+    "鲁": "山东",
+    "豫": "河南",
+    "鄂": "湖北",
+    "湘": "湖南",
+    "琼": "海南",
+    "陕": "陕西",
+    "甘": "甘肃",
+    "青": "青海",
+    "蒙": "内蒙古",
+    "桂": "广西",
+    "藏": "西藏",
+    "宁": "宁夏",
+    "新": "新疆",
+    "DB51": "四川",
+    "DB50": "重庆",
+}
+_VERSION = re.compile(
+    r"[（(](?P<v>试行|暂行|征求意见稿|\d{4}年(?:修订)?版|修订版|\d{4}年本)[）)]|(?P<w>暂行)"
+)
+_NUM = r"\d{1,3}|[一二两三四五六七八九十]{1,3}"
+_VALIDITY = re.compile(
+    rf"有效期(?:为|是)?\s*(?:(?P<y>{_NUM})\s*年(?P<half>半)?)?\s*(?:零)?"
+    rf"(?:(?P<m>{_NUM})\s*个(?:月)?)?"
+)
 _VALID_UNTIL = re.compile(rf"有效期(?:至|到)\s*{DATE}")
 _PAGE_PUBLISHED = re.compile(rf"发布时间[：:]\s*{ISO}")
 _SIGNATURE_DATE = re.compile(rf"{DATE}(?=\s*(?:$|[{CJK}《]|（))")
 _NARRATIVE_ISSUE = re.compile(
     rf"{DATE}\s*[，,]?\s*(?P<issuer>{_ORG_LIST})?\s*"
     rf"(?:等[\d一二三四五六七八九十]+(?:个)?部门(?:[（(][^）)]{{0,6}}[）)])?)?"
-    rf"(?:联合|正式)?(?:公告)?(?:颁布|印发|发布|出台)了?[^。《]{{0,24}}《(?P<t>[^《》]{{2,80}})》"
+    rf"(?:联合|正式)?(?:公告)?(?P<verb>颁布|印发|发布|出台|公布)了?[^。《]{{0,24}}《(?P<t>[^《》]{{2,80}})》"
 )
 _ISSUER_VERB = re.compile(
     rf"(?P<issuer>{_ORG_LIST})(?:[^，。《》]{{0,24}}?)"
@@ -103,13 +239,24 @@ _SUBJECT_NOTICE = re.compile(
     r"|《(?P<t2>[^《》]{2,80})》[^。《]{0,20}?现(?:予|将其)?印发给你们"
 )
 _INTERPRETER = re.compile(rf"由(?P<x>{_ORG})(?:负责)?(?:归口和|归口)?解释|(?P<y>{_ORG})负责解释")
-_SCOPE = re.compile(r"适用于(?P<x>[^。；;]{2,60})")
+_SCOPE = re.compile(r"(?<![不再])适用于(?P<x>[^。；;]{2,60})")
 _PRECEDENCE = re.compile(
     r"(?:与|同)(?P<other>[^。]{0,40}?)(?:规定)?不一致的[^。]{0,10}?以(?P<winner>[^。，,]{2,40}?)为准"
 )
+_PARTS = (
+    r"第[一二三四五六七八九十百零〇\d]+[条款项](?:[、和及至]第?[一二三四五六七八九十百零〇\d]+[条款项])*"
+    r"|中[^。；《》]{0,40}?(?:的规定|的条款|的内容|有关规定|相关规定)|(?:的)?(?:有关|相关)(?:规定|条款)"
+)
 _REPEAL = re.compile(
     r"(?:原)?《(?P<t>[^《》]{2,80})》\s*(?:[（(](?P<paren>[^（）()]{0,80})[）)])?\s*"
-    r"(?:同时|即行|自行|一并)?(?:废止|失效|停止执行)"
+    rf"(?P<parts>{_PARTS})?\s*(?:(?:已经?)?(?:自|从|于){date_pattern('r')}起?\s*)?"
+    r"(?:同时|即行|自行|一并|相应)?(?:予以)?(?P<verb>废止|失效|停止执行)"
+)
+_REPEAL_DATE_BEFORE = re.compile(rf"(?:自|从|于){date_pattern('p')}起?\s*[，,]?\s*(?:原)?$")
+_INTERPRETATION = re.compile(r"解读|答记者问|问答")
+_REPORT_CUE = re.compile(r"已于|已经|已被|据悉|日前|此前已|业已")
+_TRANSITION = re.compile(
+    r"仍(?:按|依照|按照|适用|执行)|继续(?:执行|适用|有效)|过渡期|此前已[^。]{0,30}?的"
 )
 _BASED_ON = re.compile(
     r"在[^。]{0,24}?《(?P<t>[^《》]{2,80})》\s*(?:[（(](?P<paren>[^（）()]{0,80})[）)])?"
@@ -121,6 +268,7 @@ _BASIS = re.compile(
     r"\s*(?:[（(](?P<paren>[^（）()]{0,80})[）)])?"
 )
 _CN_DIGITS = dict(zip("一二两三四五六七八九", (1, 2, 2, 3, 4, 5, 6, 7, 8, 9), strict=True))
+_CN_DIGITS["零"] = 0
 _PROVINCIAL = re.compile(r"省|自治区|^(?:北京|上海|天津|重庆)市|^[^部]{2,8}厅$|四川|兵团")
 _MUNICIPAL = re.compile(r"(?<!城)市(?!场)|州(?:人民)?政府|成都")
 _NATIONAL = re.compile(
@@ -164,12 +312,59 @@ def _date(match: re.Match[str]) -> date | None:
 
 
 def add_years_minus_one_day(start: date, years: int) -> date:
-    """Last day of a validity of ``years`` years starting on ``start``."""
+    """``start`` plus ``years`` years minus one day (one counting convention)."""
 
-    year = start.year + years
-    day = min(start.day, calendar.monthrange(year, start.month)[1])
-    end = date(year, start.month, day)
-    return date.fromordinal(end.toordinal() - 1)
+    return add_period_minus_one_day(start, years, 0)
+
+
+def add_period(start: date, years: int, months: int) -> date:
+    """``start`` moved by ``years`` years and ``months`` months (day clipped to month end)."""
+
+    total = start.month - 1 + months + 12 * years
+    year, month = start.year + total // 12, total % 12 + 1
+    return date(year, month, min(start.day, calendar.monthrange(year, month)[1]))
+
+
+def add_period_minus_one_day(start: date, years: int, months: int) -> date:
+    """Nominal last day of a period that counts the start day (start + period - 1 day).
+
+    This is one counting convention, not a rule stated by the documents; callers
+    must treat dates near it as uncertain (see ``temporal.VALIDITY_MARGIN_DAYS``).
+    """
+
+    return date.fromordinal(add_period(start, years, months).toordinal() - 1)
+
+
+def cn_number(text: str) -> int | None:
+    """1-99 written in Arabic or Chinese numerals (十二, 二十, 两)."""
+
+    if text.isdigit():
+        return int(text)
+    values = {**_CN_DIGITS, "十": 10}
+    if any(ch not in values for ch in text):
+        return None
+    if "十" not in text:
+        return values[text] if len(text) == 1 else None
+    tens, _, ones = text.partition("十")
+    if len(tens) > 1 or len(ones) > 1:
+        return None
+    return (values[tens] if tens else 1) * 10 + (values[ones] if ones else 0)
+
+
+def jurisdiction(issuers: list[str], number: str | None) -> str | None:
+    """Region named by the issuing bodies or the 文号 prefix; national bodies give 全国."""
+
+    for name in issuers:
+        for prefix, region in _PROVINCES.items():
+            if name.startswith(prefix):
+                return region
+    if number:
+        for prefix, region in sorted(_NUMBER_PREFIX.items(), key=lambda kv: -len(kv[0])):
+            if number.startswith(prefix):
+                return region
+    if issuers and _NATIONAL.search(issuers[0]):
+        return "全国"
+    return None
 
 
 def _issuers(raw: str) -> list[str]:
@@ -237,7 +432,7 @@ def _admin_level(issuers: list[str]) -> str | None:
 
 
 class PolicyFactExtractor:
-    name = "policy-facts-v1"
+    name = "policy-facts-v2"
 
     def extract(
         self, document_id: str, text: str, *, title: str = "", kind: str | None = None
@@ -246,21 +441,76 @@ class PolicyFactExtractor:
         subject, aliases = self._subject(text, title)
         record = PolicyRecord(document_id, subject)
         mentions = {normalize_title(subject), *aliases}
+        draft = bool(_DRAFT.search(title or "") or _DRAFT.search(text[:120]))
 
         def evidence(match: re.Match[str], start: int | None = None) -> Evidence:
             begin = match.start() if start is None else start
             return Evidence(document_id, begin, match.end(), text[begin : match.end()])
 
-        def put(name: str, value: object, ev: Evidence, rule: str, note: str | None = None) -> None:
+        def put(
+            name: str,
+            value: object,
+            ev: Evidence,
+            rule: str,
+            note: str | None = None,
+            attributes: dict[str, object] | None = None,
+        ) -> None:
             if name not in record.facts:
-                record.facts[name] = PolicyFact(name, value, FactStatus.STATED, (ev,), rule, note)
+                record.facts[name] = PolicyFact(
+                    name, value, FactStatus.STATED, (ev,), rule, note, attributes or {}
+                )
+
+        def sentence_start(position: int) -> int:
+            return max(text.rfind(mark, 0, position) for mark in "。；！？\n") + 1
+
+        def clause_verdict(segment: str) -> bool | None:
+            """Whose statement a clause prefix introduces: subject, other, or undecided."""
+
+            titles = list(_TITLE.finditer(segment))
+            if titles:
+                if normalize_title(titles[-1].group("t")) not in mentions:
+                    return False
+                segment = segment[titles[-1].end() :]
+            rest = _BRACKETED.sub("", segment)
+            rest = _CLAUSE_NOISE.sub("", _CLAUSE_NOISE.sub("", rest))
+            if _EXPLICIT_SELF.search(rest) or _SELF_START.match(rest):
+                return True
+            if rest and _SELF_REFERENCE.match(rest):
+                return True
+            if _OTHER_DOCUMENT.match(rest):
+                return False
+            return True if titles else None
 
         def about_subject(position: int) -> bool:
-            """The nearest 《title》 before ``position`` in the sentence is the subject."""
+            """The clause ending at ``position`` speaks about the subject.
 
-            sentence_start = max(text.rfind(mark, 0, position) for mark in "。；！？\n") + 1
-            titles = list(_TITLE.finditer(text, sentence_start, position))
-            return not titles or normalize_title(titles[-1].group("t")) in mentions
+            Clauses run between commas and colons. The nearest clause that names
+            a topic decides: the last 《title》 in it must be the subject, and what
+            follows the title (or the clause, without one) may be a
+            self-reference (本办法, 该规定, 修订后的办法), an article number, a
+            bracketed 文号 or nothing - "相关配套细则", "修订前的办法", "原…"
+            are other documents or versions. A sentence without any topic is
+            read as the subject's.
+            """
+
+            start = sentence_start(position)
+            cuts = [start] + [
+                found + 1 for found in range(start, position) if text[found] in "，,：:"
+            ]
+            ends = [*cuts[1:], position]
+            for begin, end in zip(reversed(cuts), reversed(ends), strict=True):
+                verdict = clause_verdict(text[begin:end].rstrip("，,：:"))
+                if verdict is not None:
+                    return verdict
+            return True
+
+        def modality(position: int) -> tuple[EffectModality, str | None]:
+            clause = text[sentence_start(position) : position]
+            if draft or _PROPOSED_CUE.search(clause):
+                return EffectModality.PROPOSED, None
+            if condition := _CONDITION_CUE.search(clause):
+                return EffectModality.CONDITIONAL, condition.group("c")
+            return EffectModality.DEFINITE, None
 
         # 文号
         for match in _ALIAS.finditer(text):
@@ -274,7 +524,7 @@ class PolicyFactExtractor:
             if not before.rstrip().endswith(("（", "(")) and "《" not in before[-3:]:
                 put("document_number", header.group(0), evidence(header), "header_number")
 
-        # issuers and issue date
+        # issuers and dates of the issuing events
         for match in _HEADER_NOTICE.finditer(text[:600]):
             if normalize_title(match.group("t")) in mentions:
                 if found := _issuer_prefix(text, match.start()):
@@ -294,12 +544,26 @@ class PolicyFactExtractor:
         ]
         if signatures and kind != "interpretation":
             (begin, issuers), last = signatures[-1]
-            if (issued := _date(last)) is not None:
-                put("issued_on", issued, evidence(last, begin), "signature_date")
+            if (signed := _date(last)) is not None:
+                put(
+                    "signed_on",
+                    signed,
+                    evidence(last, begin),
+                    "signature_date",
+                    "成文日期 in the signature block; not the 印发, 发布 or 公布 date",
+                    {"event": "成文"},
+                )
                 put("issuers", issuers, evidence(last, begin), "signature_issuer")
         for match in _NARRATIVE_ISSUE.finditer(text):
             if normalize_title(match.group("t")) in mentions and (issued := _date(match)):
-                put("issued_on", issued, evidence(match), "narrative_issue_date")
+                verb = match.group("verb")
+                put(
+                    _EVENT_FIELD[verb],
+                    issued,
+                    evidence(match),
+                    "narrative_issue_date",
+                    attributes={"event": verb},
+                )
                 if match.group("issuer"):
                     put("issuers", _issuers(match.group("issuer")), evidence(match), "narrative")
         for match in _ISSUER_VERB.finditer(text):
@@ -317,46 +581,88 @@ class PolicyFactExtractor:
                 "publication time of the web page, not the issue date of the policy",
             )
 
-        # effective date and validity
+        # effect: definite, proposed or conditional
         for match in _EFFECTIVE.finditer(text):
             if about_subject(match.start()) and (effective := _date(match)) is not None:
                 verb = match.group("verb") or match.group("label")
-                put("effective_on", effective, evidence(match), f"effective_{verb}")
+                mode, condition = modality(match.end())
+                name = {
+                    EffectModality.DEFINITE: "effective_on",
+                    EffectModality.PROPOSED: "proposed_effective_on",
+                    EffectModality.CONDITIONAL: "conditional_effective_on",
+                }[mode]
+                attributes: dict[str, object] = {"modality": mode.value, "verb": verb}
+                if condition:
+                    attributes["condition"] = condition
+                put(name, effective, evidence(match), f"effective_{verb}", attributes=attributes)
                 break
         if "effective_on" not in record.facts and (match := _EFFECTIVE_ON_ISSUE.search(text)):
-            issued_fact = record.get("issued_on")
-            if issued_fact is not None:
+            event = match.group("event")
+            event_fact = record.get(_EVENT_FIELD[event])
+            if about_subject(match.start()) and event_fact is not None:
                 record.facts["effective_on"] = PolicyFact(
                     "effective_on",
-                    issued_fact.value,
+                    event_fact.value,
                     FactStatus.DERIVED,
-                    (evidence(match), *issued_fact.evidence),
-                    "effective_on_issue_date",
-                    "自印发之日起施行: effective date = stated issue date",
+                    (evidence(match), *event_fact.evidence),
+                    "effective_on_event_date",
+                    f"自{event}之日起施行: effective date = the stated {event} date",
+                    {"modality": EffectModality.DEFINITE.value, "event": event},
                 )
             else:
-                put("effective_rule", match.group(0), evidence(match), "effective_on_issue")
+                put(
+                    "effective_rule",
+                    match.group(0),
+                    evidence(match),
+                    "effective_on_event",
+                    f"the {event} date is not stated; the 成文 date is a different event",
+                    {"event": event},
+                )
         for match in _VALIDITY.finditer(text):
-            if about_subject(match.start()):
-                raw = match.group("n")
-                years = int(raw) if raw.isdigit() else _CN_DIGITS.get(raw, 10)
+            raw_years, raw_months = match.group("y"), match.group("m")
+            if not (raw_years or raw_months) or not about_subject(match.start()):
+                continue
+            years = cn_number(raw_years) if raw_years else 0
+            months = cn_number(raw_months) if raw_months else 0
+            if years is None or months is None:
+                continue
+            months += 6 if match.group("half") else 0
+            years, months = years + months // 12, months % 12
+            period = {"years": years, "months": months}
+            put(
+                "validity_period",
+                period,
+                evidence(match),
+                "validity_period",
+                attributes={"raw": match.group(0)},
+            )
+            if months == 0:
                 put("validity_years", years, evidence(match), "validity_years")
+            break
+        for match in _VALID_UNTIL.finditer(text):
+            if about_subject(match.start()) and (until := _date(match)):
+                put("expires_on", until, evidence(match), "valid_until")
                 break
-        if (match := _VALID_UNTIL.search(text)) and (until := _date(match)):
-            put("expires_on", until, evidence(match), "valid_until")
         effective_fact = record.get("effective_on")
-        years_fact = record.get("validity_years")
-        if "expires_on" not in record.facts and effective_fact and years_fact:
-            record.facts["expires_on"] = PolicyFact(
-                "expires_on",
-                add_years_minus_one_day(effective_fact.value, years_fact.value),
+        period_fact = record.get("validity_period")
+        if "expires_on" not in record.facts and effective_fact and period_fact:
+            years, months = period_fact.value["years"], period_fact.value["months"]
+            record.facts["validity_window"] = PolicyFact(
+                "validity_window",
+                {
+                    "from": effective_fact.value,
+                    "years": years,
+                    "months": months,
+                    "nominal_end": add_period_minus_one_day(effective_fact.value, years, months),
+                },
                 FactStatus.DERIVED,
-                effective_fact.evidence + years_fact.evidence,
-                "effective_plus_validity",
-                "推算：生效日加有效期年数减一日；原文未写明到期日",
+                effective_fact.evidence + period_fact.evidence,
+                "effective_plus_period",
+                "推算：生效日加有效期；原文未写明到期日，期间计算规则亦未写明",
+                {"convention": "start day counted (start + period - 1 day); not verified"},
             )
 
-        # level, interpreter, scope
+        # level, jurisdiction, interpreter, scope
         issuers_fact = record.get("issuers")
         if issuers_fact is not None and (level := _admin_level(issuers_fact.value)):
             record.facts["admin_level"] = PolicyFact(
@@ -367,21 +673,59 @@ class PolicyFactExtractor:
                 "issuer_names",
                 "level of the issuing bodies, read from their names",
             )
+        number_fact = record.get("document_number")
+        region = jurisdiction(
+            [] if issuers_fact is None else issuers_fact.value,
+            None if number_fact is None else number_fact.value,
+        )
+        if region is not None:
+            premises = tuple(
+                item
+                for fact in (issuers_fact, number_fact)
+                if fact is not None
+                for item in fact.evidence
+            )
+            record.facts["jurisdiction"] = PolicyFact(
+                "jurisdiction",
+                region,
+                FactStatus.DERIVED,
+                premises,
+                "issuer_or_number_region",
+                "region named by the issuing bodies or the 文号 prefix",
+            )
         if match := _INTERPRETER.search(text):
             put("interpreter", match.group("x") or match.group("y"), evidence(match), "interpreter")
-        if match := _SCOPE.search(text):
-            put("scope", match.group("x").strip(), evidence(match), "applies_to")
+        for match in _SCOPE.finditer(text):
+            if about_subject(match.start()):
+                put("scope", match.group("x").strip(), evidence(match), "applies_to")
+                break
+        excluded = [
+            (match, (match.group("x") or match.group("y") or match.group("z")).strip())
+            for match in _SCOPE_EXCLUDED.finditer(text)
+        ]
+        if excluded:
+            record.facts["scope_exclusions"] = PolicyFact(
+                "scope_exclusions",
+                [value for _, value in excluded],
+                FactStatus.STATED,
+                tuple(evidence(match) for match, _ in excluded),
+                "scope_exclusion",
+                "negated or excepted scope; never part of ``scope``",
+            )
         if match := _PRECEDENCE.search(text):
             put(
                 "precedence_rule",
                 {"other": match.group("other").strip(), "prevails": match.group("winner")},
                 evidence(match),
                 "explicit_precedence",
-                "only an explicit statement like this settles which text prevails",
+                "governs conflicting provisions; it does not settle document metadata",
             )
 
         # relations
-        self._relations(record, text, mentions, evidence)
+        reported = kind == "interpretation" or bool(_INTERPRETATION.search(f"{title}|{text[:60]}"))
+        self._relations(record, text, mentions, evidence, reported=reported, draft=draft)
+        issuers_value = tuple(issuers_fact.value) if issuers_fact is not None else ()
+        record.relations = [replace(item, issuers=issuers_value) for item in record.relations]
         return record
 
     # ------------------------------------------------------------------ #
@@ -428,12 +772,63 @@ class PolicyFactExtractor:
         text: str,
         mentions: set[str],
         evidence: Callable[[re.Match[str]], Evidence],
+        *,
+        reported: bool = False,
+        draft: bool = False,
     ) -> None:
         def number(paren: str | None) -> str | None:
             found = _NUMBER.search(paren or "")
             return found.group(0) if found else None
 
-        seen: set[tuple[str, str]] = set()
+        def sentence_bounds(start: int, end: int) -> tuple[int, int]:
+            begin = max(text.rfind(mark, 0, start) for mark in "。；！？\n") + 1
+            ends = [found for mark in "。；！？\n" if (found := text.find(mark, end)) != -1]
+            return begin, (min(ends) + 1 if ends else len(text))
+
+        def repeal(match: re.Match[str]) -> PolicyRelation:
+            begin, finish = sentence_bounds(match.start(), match.end())
+            before = text[begin : match.start()]
+            clause = text[begin : match.end()]
+            condition = _CONDITION_CUE.search(clause)
+            if reported or _REPORT_CUE.search(clause):
+                modality = EffectModality.REPORTED
+            elif draft or _PROPOSED_CUE.search(before):
+                modality = EffectModality.PROPOSED
+            elif condition:
+                modality = EffectModality.CONDITIONAL
+            else:
+                modality = EffectModality.DEFINITE
+            when = _date(match)
+            if when is None and (prior := _REPEAL_DATE_BEFORE.search(before)):
+                when = _date(prior)
+            # transition clauses: the repeal sentence and the one after it
+            _, following = sentence_bounds(finish, finish)
+            transition = tuple(
+                Evidence(record.document_id, found.start(), found.end(), found.group(0))
+                for found in _TRANSITION.finditer(text, begin, following)
+            )
+            parts = match.group("parts")
+            version = _VERSION.search(match.group("t"))
+            return PolicyRelation(
+                RelationKind.REPEALS,
+                record.subject,
+                match.group("t"),
+                number(match.group("paren")),
+                evidence(match),
+                modality=modality,
+                scope=RepealScope.PARTIAL if parts else RepealScope.WHOLE,
+                parts=parts.strip() if parts else None,
+                effective_from=when,
+                condition=(
+                    condition.group("c")
+                    if modality is EffectModality.CONDITIONAL and condition
+                    else None
+                ),
+                transition=transition,
+                target_version=(version.group("v") or version.group("w")) if version else None,
+            )
+
+        seen: set[tuple[str, str, str]] = set()
         patterns = (
             (RelationKind.REPEALS, _REPEAL),
             (RelationKind.BASED_ON, _BASED_ON),
@@ -443,7 +838,8 @@ class PolicyFactExtractor:
         for kind, pattern in patterns:
             for match in pattern.finditer(text):
                 target = match.group("t")
-                key = (kind.value, normalize_title(target))
+                parts = (match.groupdict().get("parts") or "").strip()
+                key = (kind.value, normalize_title(target), parts)
                 if key in seen:
                     continue
                 seen.add(key)
@@ -459,6 +855,9 @@ class PolicyFactExtractor:
                             " version is repealed only where a repeal is stated",
                         )
                     continue  # a policy does not repeal or rest on itself
+                if kind is RelationKind.REPEALS:
+                    record.relations.append(repeal(match))
+                    continue
                 record.relations.append(
                     PolicyRelation(
                         kind,
