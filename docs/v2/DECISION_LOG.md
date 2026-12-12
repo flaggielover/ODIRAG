@@ -274,3 +274,5 @@
   - 哈希守卫扩展到 Markdown 的整值片段，并用合成测试写明它无法发现嵌入片段。
 - **理由**：一份看似完整、实际用哈希评分的 benchmark 比报错更危险；从历史恢复原文必须是有意的、受控的单独操作。
 - **未做**：没有恢复真实原文，没有扩展不设边界的扫描，没有改写历史。
+
+- 第六轮补充：归档条件集中到 `require_archive_extract_allowed`，由 `archive_extract()` 在函数入口执行，直接调用与 CLI 受同样约束。`CI`、`GITHUB_ACTIONS` 按变量是否存在判断，空值也拒绝。git 另加 `GIT_ALLOW_PROTOCOL=none`。先核对全部 artifact 再写出，被拒绝时不留输出（DATA_GOVERNANCE.md §13）。

@@ -22,9 +22,12 @@ Two separate operations (DG-R):
   It never reads git history and never downloads anything.
 * ``archive-extract`` (a separate, controlled archive operation) writes those texts files from
   the pinned commit in the LOCAL git object store. It needs the full commit id that the
-  registry pins (no default), refuses to run under CI (``CI`` or ``GITHUB_ACTIONS`` set),
-  runs git with remote transports disabled and lazy fetching off, and writes only the texts
-  files, never the originals. ``restore --from-git`` no longer exists.
+  registry pins (no default), refuses to run under CI (``CI`` or ``GITHUB_ACTIONS`` present,
+  whatever the value), runs git with every transport disallowed and lazy fetching off, reads
+  and checks every artifact before writing any, and writes only the texts files, never the
+  originals. ``restore --from-git`` no longer exists. The conditions live in one guard,
+  ``app.benchmark.withheld.require_archive_extract_allowed``, which ``archive_extract`` itself
+  runs, so a direct Python call is held to the same rules as the CLI (round 6).
 
 Usage (repository root)::
 
@@ -51,9 +54,14 @@ import sys
 from pathlib import Path
 
 from app.benchmark.withheld import (
+    GIT_LOCAL_ONLY_CONFIG,
+    GIT_LOCAL_ONLY_ENV,
     WithheldArtifact,
     WithheldTextError,
+    automation_markers,
     load_registry,
+    require_archive_extract_allowed,
+    require_authorized_local_use,
     sha256_text,
     texts_from_jsonl,
     texts_to_jsonl,
@@ -74,12 +82,6 @@ def _write(path: str, text: str) -> None:
     target.write_text(text, encoding="utf-8", newline="")
 
 
-GIT_LOCAL_ONLY = {
-    "GIT_NO_LAZY_FETCH": "1",  # a partial clone must not fetch missing objects
-    "GIT_TERMINAL_PROMPT": "0",
-}
-
-
 def _texts_file(artifact: WithheldArtifact, texts_dir: Path) -> Path:
     return texts_dir / Path(artifact.texts_path).name
 
@@ -88,10 +90,10 @@ def _from_local_history(artifact: WithheldArtifact, commit: str) -> str:
     spec = f"{commit}:{artifact.original_path}"
     try:
         raw = subprocess.run(
-            ["git", "-c", "protocol.allow=never", "-C", str(REPO), "cat-file", "blob", spec],
+            ["git", *GIT_LOCAL_ONLY_CONFIG, "-C", str(REPO), "cat-file", "blob", spec],
             check=True,
             capture_output=True,
-            env={**os.environ, **GIT_LOCAL_ONLY},
+            env={**os.environ, **GIT_LOCAL_ONLY_ENV},
         ).stdout
     except subprocess.CalledProcessError as error:
         raise WithheldTextError(
@@ -101,29 +103,54 @@ def _from_local_history(artifact: WithheldArtifact, commit: str) -> str:
     return raw.decode("utf-8")
 
 
-def archive_extract(artifacts: list[WithheldArtifact], args: argparse.Namespace) -> int:
-    texts_dir = Path(args.texts_dir).expanduser()
+def archive_extract(
+    artifacts: list[WithheldArtifact],
+    *,
+    commit: str,
+    texts_dir: str | Path,
+    authorized_local_use: bool,
+) -> int:
+    """Write the texts files of ``artifacts`` from the registered local commit.
+
+    The guard runs first, inside this function, so a direct Python call is held
+    to the same rules as the CLI. Every artifact is read and checked before any
+    texts file is written: a refusal (missing blob, hash mismatch, stale
+    withheld file) leaves no output behind. The environment checked is always
+    the process environment; there is no parameter to substitute another one.
+    """
+
+    require_archive_extract_allowed(
+        artifacts,
+        commit=commit,
+        authorized_local_use=authorized_local_use,
+        environ=os.environ,
+    )
+    target_dir = Path(texts_dir).expanduser()
+    extracted = []
     for artifact in artifacts:
-        if args.commit != artifact.original_commit:
-            raise WithheldTextError(
-                f"{artifact.name}: --commit must be the pinned commit {artifact.original_commit}"
-            )
-    for artifact in artifacts:
-        original = _from_local_history(artifact, args.commit)
+        original = _from_local_history(artifact, commit)
         withheld_raw, texts = artifact.withhold(original)  # checks the pinned sha256
         if withheld_raw != _read(artifact.withheld_path):
             raise WithheldTextError(f"{artifact.name}: committed withheld file is stale")
-        target = _texts_file(artifact, texts_dir)
+        extracted.append((artifact, texts))
+    for artifact, texts in extracted:
+        target = _texts_file(artifact, target_dir)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(texts_to_jsonl(texts), encoding="utf-8", newline="")
         print(f"{artifact.name}: wrote {len(texts)} texts to {target} (originals not written)")
     return 0
 
 
-def restore(artifacts: list[WithheldArtifact], args: argparse.Namespace) -> int:
-    texts_dir = Path(args.texts_dir).expanduser()
+def restore(
+    artifacts: list[WithheldArtifact],
+    *,
+    texts_dir: str | Path,
+    authorized_local_use: bool,
+) -> int:
+    require_authorized_local_use(authorized_local_use, operation="restore")
+    source_dir = Path(texts_dir).expanduser()
     for artifact in artifacts:
-        source = _texts_file(artifact, texts_dir)
+        source = _texts_file(artifact, source_dir)
         if not source.is_file():
             raise WithheldTextError(f"{artifact.name}: no texts file {source}")
         texts = texts_from_jsonl(source.read_text(encoding="utf-8"))
@@ -182,7 +209,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
     rest = sub.add_parser(
-        "restore", help="write the originals back from an explicit local texts directory"
+        "restore",
+        help="write the originals back from an explicit local texts directory",
     )
     rest.add_argument(
         "--texts-dir",
@@ -213,20 +241,30 @@ def main(argv: list[str] | None = None) -> int:
             f"{args.command} needs --authorized-local-use: the text has no confirmed "
             "redistribution basis and stays local (docs/governance/DATA_GOVERNANCE.md)"
         )
-    if args.command == "archive-extract" and (
-        os.environ.get("CI") or os.environ.get("GITHUB_ACTIONS")
-    ):
-        parser.error("archive-extract never runs under CI or release automation")
+    if args.command == "archive-extract" and automation_markers(os.environ):
+        parser.error(
+            "archive-extract never runs under CI or release automation "
+            f"({', '.join(automation_markers(os.environ))} is set)"
+        )
     artifacts = load_registry(REGISTRY.read_text(encoding="utf-8"))
     if args.only:
         artifacts = [artifact for artifact in artifacts if artifact.name in set(args.only)]
-    command = {
-        "restore": restore,
-        "archive-extract": archive_extract,
-        "withhold": withhold,
-        "verify": verify,
-    }[args.command]
     try:
+        if args.command == "restore":
+            return restore(
+                artifacts,
+                texts_dir=args.texts_dir,
+                authorized_local_use=args.authorized_local_use,
+            )
+        if args.command == "archive-extract":
+            # archive_extract checks every condition again itself.
+            return archive_extract(
+                artifacts,
+                commit=args.commit,
+                texts_dir=args.texts_dir,
+                authorized_local_use=args.authorized_local_use,
+            )
+        command = {"withhold": withhold, "verify": verify}[args.command]
         return command(artifacts, args)
     except WithheldTextError as error:
         print(f"error: {error}", file=sys.stderr)

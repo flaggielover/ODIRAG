@@ -423,8 +423,8 @@ P1–P4 不阻塞不公开未授权数据的工程研发（所有者决定）。
 - `restore --from-git` 已移除；传入时 argparse 报错，并提示改用归档操作。
 - 历史读取改为单独受控的归档操作 `archive-extract`：
   - 必须带 `--authorized-local-use`，`--commit` 必须是登记表钉住的**完整**提交号（不接受缩写，也没有默认值），`--texts-dir` 必须显式给出；
-  - 环境中有 `CI` 或 `GITHUB_ACTIONS` 时拒绝运行，git 根本不会被调用；
-  - git 以 `-c protocol.allow=never` 运行，并设置 `GIT_NO_LAZY_FETCH=1`：只读本地对象库，部分克隆缺少的对象也不会被拉取；
+  - 环境中有 `CI` 或 `GITHUB_ACTIONS` 时拒绝运行，git 根本不会被调用（第六轮起按变量是否存在判断，取值为空也拒绝，见 §13）；
+  - git 以 `-c protocol.allow=never` 运行，并设置 `GIT_NO_LAZY_FETCH=1`（第六轮加 `GIT_ALLOW_PROTOCOL=none`，见 §13）：只读本地对象库，部分克隆缺少的对象也不会被拉取；
   - 只写文本文件，不写原文件；写之前核对原文件哈希，并确认它能重新生成已提交的撤出版。
 - 授权参数只记录“操作者确认获准本地使用”，**不等于**法律授权，也不使文本可再分发。
 - 没有任何默认流程、CI、发布任务或测试调用这两个操作。测试检查了 workflow、Dockerfile、docker-compose、Makefile、shell 脚本和 pyproject。
@@ -443,3 +443,52 @@ P1–P4 不阻塞不公开未授权数据的工程研发（所有者决定）。
 
 - `backend/tests/unit/test_withheld_text.py` 新增或改写 6 个测试：恢复入口全部需要显式参数；归档操作在 CI 中、遇到错误提交时都拒绝，且不调用 git；合成数据的归档到还原逐字节一致；自动化文件中没有恢复调用；`import-legacy` 拒绝撤出版、接受合成原文、元数据读取不受影响；本地评测拒绝占位符答案。另加守卫的 Markdown 支持和边界测试。
 - 在旧代码上运行，其中 5 个失败：缺陷本身，加上旧 CLI 中仍有 `--from-git`。
+
+## 13. 第六轮：归档操作的 CI 禁止约束
+
+### 13.1 问题（在旧 HEAD `560ff44` 上复现）
+
+用临时 git 仓库和合成登记表复现：
+
+| 情形 | 旧行为 |
+|---|---|
+| CLI，无 CI 变量 | 写出文本（合法路径） |
+| CLI，`CI=true` / `CI=false` / `CI=0` | 拒绝 |
+| CLI，`CI=""` 或 `GITHUB_ACTIONS=""` | **写出文本**：`os.environ.get(...)` 的真值判断把空字符串当作“不在 CI” |
+| 直接调用 `archive_extract()`，`CI=true`，未授权 | **写出文本**：CI 检查和授权检查只在 `main()` 里 |
+| 两个 artifact，第二个的 blob 不在本地 | 报错退出，但**第一个文本文件已写出** |
+
+另外，`-c protocol.allow=never` 会被仓库或用户配置中的 `protocol.<name>.allow=always` 覆盖：在部分克隆里实测，只靠它会发生 lazy fetch。旧代码同时设置了 `GIT_NO_LAZY_FETCH=1`，本机 git 2.43 实测会遵守，所以这一点不构成实际绕过，本轮作为纵深防御加固。
+
+### 13.2 不变量
+
+受控归档的必要条件集中在一个可复用的 guard：`app.benchmark.withheld.require_archive_extract_allowed`。真正执行归档的 `archive_extract()` 在**函数入口**调用它，CLI 也走同一个函数，因此 CLI 和直接的 Python 调用受同样的约束。检查顺序如下，全部在调用 git、读取原文、创建输出之前完成：
+
+1. 操作者授权：只有显式的 `True` 才算，字符串 `"yes"`、`1` 等真值都不行；
+2. 不在 CI 或发布自动化中：只要存在 `CI` 或 `GITHUB_ACTIONS` 变量就拒绝，不看取值（`""`、`false`、`0` 同样拒绝）；`archive_extract()` 不接受替代环境参数，始终检查进程环境；
+3. 至少选中一个登记的 artifact；
+4. `commit` 是完整提交号（40 或 64 位十六进制），并且等于每个选中 artifact 登记的 `original_commit`。
+
+执行阶段：
+
+- git 只读本地对象库：`-c protocol.allow=never`，加上环境变量 `GIT_NO_LAZY_FETCH=1`、`GIT_ALLOW_PROTOCOL=none`、`GIT_TERMINAL_PROMPT=0`。`GIT_ALLOW_PROTOCOL` 优先于 git 配置，不会被 `protocol.<name>.allow` 重新放开；
+- 先读取并核对所有 artifact（blob 存在、原文 sha256、能重新生成已提交的撤出版），全部通过后才写文本文件。任一项被拒绝，都不会留下输出；
+- `restore()` 函数入口同样检查显式授权；CLI 行为不变（仍然只接受显式的 `--texts-dir`）。
+
+`import-legacy` 拒绝撤出版、常规 `restore`、哈希守卫等其他机制没有改动。
+
+### 13.3 测试
+
+`backend/tests/unit/test_withheld_archive_guard.py`，31 个用例，只用合成文本和临时 git 仓库：
+
+- 无 CI 变量时，合法的合成归档在 CLI 和直接调用下都成功，再 `restore` 能逐字节还原；
+- `CI`、`GITHUB_ACTIONS` 分别取 `true`、`1`、`""`、`false`、`0`、`no`：CLI 和直接调用都拒绝，git 未被调用，原文未被读取，输出目录未创建；
+- 直接调用未授权（`False`、`None`、`"yes"`、`1`、`"True"`）：拒绝；`restore()` 同样拒绝；
+- 非登记 commit（空串、`HEAD`、缩写、其他完整提交号、大写、`None`）：拒绝，git 未被调用；
+- 选中集合为空：拒绝；
+- 缺失本地 blob：第一个 artifact 可读、第二个缺失时，CLI 和直接调用都报错，不留任何输出；
+- git 调用参数和环境变量中带有上述本地只读设置；
+- 真实的 blobless 部分克隆，且克隆自身配置了 `protocol.file.allow=always`：归档读取失败，对象数不变（没有 fetch），没有输出；
+- guard 先检查授权，再检查环境。
+
+在 `CI=true GITHUB_ACTIONS=true` 环境下运行，这组测试与原有的 withheld 测试同样全部通过（合法路径的测试会先移除这两个变量）。

@@ -21,7 +21,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -243,6 +243,83 @@ class WithheldArtifact:
 def load_registry(text: str) -> list[WithheldArtifact]:
     payload = json.loads(text)
     return [WithheldArtifact.from_json(row) for row in payload["artifacts"]]
+
+
+# --------------------------------------------------------------------------- #
+# Controlled archive extraction (round 6). Every condition an archive read of
+# unreleased text needs, in one place, so the CLI and any direct Python call are
+# held to the same rules. Callers run :func:`require_archive_extract_allowed`
+# before touching git, the original text or the output directory.
+
+# Automation environments the archive operation never runs in. Presence is what
+# counts: an empty string, "false" or "0" is still an automation environment,
+# because a truthiness test on those values is exactly how a guard gets bypassed.
+AUTOMATION_ENV_VARS = ("CI", "GITHUB_ACTIONS")
+_FULL_COMMIT = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
+
+# Git settings for reading the local object store only. GIT_NO_LAZY_FETCH stops a
+# partial clone from fetching a missing object; GIT_ALLOW_PROTOCOL=none disallows
+# every transport and, unlike ``-c protocol.allow=never``, cannot be re-enabled by
+# a ``protocol.<name>.allow`` entry in the user's or the repository's git config.
+GIT_LOCAL_ONLY_ENV = {
+    "GIT_NO_LAZY_FETCH": "1",
+    "GIT_ALLOW_PROTOCOL": "none",
+    "GIT_TERMINAL_PROMPT": "0",
+}
+GIT_LOCAL_ONLY_CONFIG = ("-c", "protocol.allow=never")
+
+
+def automation_markers(environ: Mapping[str, str]) -> list[str]:
+    """The automation variables set in ``environ`` (whatever their value)."""
+
+    return [name for name in AUTOMATION_ENV_VARS if name in environ]
+
+
+def require_authorized_local_use(authorized_local_use: object, *, operation: str) -> None:
+    """Only an explicit ``True`` counts as the operator's statement (not a truthy value)."""
+
+    if authorized_local_use is not True:
+        raise WithheldTextError(
+            f"{operation} needs authorized_local_use=True (--authorized-local-use): the text "
+            "has no confirmed redistribution basis and stays local; the flag records the "
+            "operator's statement only and is not a legal clearance"
+        )
+
+
+def require_archive_extract_allowed(
+    artifacts: Sequence[WithheldArtifact],
+    *,
+    commit: str,
+    authorized_local_use: object,
+    environ: Mapping[str, str],
+) -> None:
+    """Raise unless an archive extraction of ``artifacts`` at ``commit`` may run.
+
+    Checked, in this order, before any git call, read of original text or write:
+
+    * the operator's explicit authorisation;
+    * no CI or release automation (:data:`AUTOMATION_ENV_VARS`, by presence);
+    * at least one registered artifact is selected;
+    * ``commit`` is a full commit id and equals every selected artifact's
+      registered ``original_commit``.
+    """
+
+    require_authorized_local_use(authorized_local_use, operation="archive-extract")
+    markers = automation_markers(environ)
+    if markers:
+        raise WithheldTextError(
+            "archive-extract never runs under CI or release automation "
+            f"({', '.join(markers)} is set)"
+        )
+    if not artifacts:
+        raise WithheldTextError("archive-extract: no registered artifact selected")
+    if not isinstance(commit, str) or not _FULL_COMMIT.fullmatch(commit):
+        raise WithheldTextError("archive-extract needs the full registered commit id")
+    for artifact in artifacts:
+        if commit != artifact.original_commit:
+            raise WithheldTextError(
+                f"{artifact.name}: the commit must be the registered {artifact.original_commit}"
+            )
 
 
 DEFAULT_REGISTRY = "data/evaluation/v2/legacy_phase_j/withheld.json"
