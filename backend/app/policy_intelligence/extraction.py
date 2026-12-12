@@ -632,28 +632,76 @@ class PolicyFactExtractor:
                     attributes["condition"] = condition
                 put(name, effective, evidence(match), f"effective_{verb}", attributes=attributes)
                 break
-        if "effective_on" not in record.facts and (match := _EFFECTIVE_ON_ISSUE.search(text)):
+        # 自印发/发布/公布之日起施行 (round 7). Every such clause is read, and its
+        # subject is decided before any fact is written: a clause of another
+        # document is skipped entirely and the search goes on. Only the subject's
+        # own 印发/发布/公布 event (bound to it through the title) dates a clause;
+        # the 成文 date is a different event. A proposed or conditional clause
+        # never yields a definite date. When the subject's definite statements
+        # give different dates, no effective date is chosen.
+        derived: list[tuple[date, tuple[Evidence, ...], str]] = []
+        undated: re.Match[str] | None = None
+        for match in _EFFECTIVE_ON_ISSUE.finditer(text):
+            if not about_subject(match.start()):
+                continue
             event = match.group("event")
-            event_fact = record.get(_EVENT_FIELD[event])
-            if about_subject(match.start()) and event_fact is not None:
-                record.facts["effective_on"] = PolicyFact(
-                    "effective_on",
-                    event_fact.value,
-                    FactStatus.DERIVED,
-                    (evidence(match), *event_fact.evidence),
-                    "effective_on_event_date",
-                    f"自{event}之日起施行: effective date = the stated {event} date",
-                    {"modality": EffectModality.DEFINITE.value, "event": event},
-                )
-            else:
+            mode, condition = modality(match.end())
+            if mode is not EffectModality.DEFINITE:
+                attributes = {"event": event, "modality": mode.value}
+                if condition:
+                    attributes["condition"] = condition
                 put(
                     "effective_rule",
                     match.group(0),
                     evidence(match),
                     "effective_on_event",
-                    f"the {event} date is not stated; the 成文 date is a different event",
-                    {"event": event},
+                    f"a {mode.value} statement; no definite effective date is derived",
+                    attributes,
                 )
+                continue
+            event_fact = record.get(_EVENT_FIELD[event])
+            if event_fact is None:
+                undated = undated or match
+                continue
+            derived.append((event_fact.value, (evidence(match), *event_fact.evidence), event))
+        stated = record.get("effective_on")
+        dates = {value for value, _, _ in derived} | ({stated.value} if stated else set())
+        if len(dates) > 1:
+            record.facts.pop("effective_on", None)
+            premises = tuple(
+                item
+                for group in ([*(stated.evidence if stated else ())], *(ev for _, ev, _ in derived))
+                for item in group
+            )
+            record.facts["effective_on_conflict"] = PolicyFact(
+                "effective_on_conflict",
+                sorted(value.isoformat() for value in dates),
+                FactStatus.UNKNOWN,
+                premises,
+                "effective_statements_disagree",
+                "the subject's own effect statements give different dates; none is chosen",
+            )
+        elif stated is None and derived:
+            value, premises, event = derived[0]
+            record.facts["effective_on"] = PolicyFact(
+                "effective_on",
+                value,
+                FactStatus.DERIVED,
+                premises,
+                "effective_on_event_date",
+                f"自{event}之日起施行: effective date = the stated {event} date",
+                {"modality": EffectModality.DEFINITE.value, "event": event},
+            )
+        elif stated is None and undated is not None:
+            event = undated.group("event")
+            put(
+                "effective_rule",
+                undated.group(0),
+                evidence(undated),
+                "effective_on_event",
+                f"the {event} date is not stated; the 成文 date is a different event",
+                {"event": event},
+            )
         for match in _VALIDITY.finditer(text):
             raw_years, raw_months = match.group("y"), match.group("m")
             if not (raw_years or raw_months) or not about_subject(match.start()):

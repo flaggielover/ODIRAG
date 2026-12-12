@@ -482,6 +482,8 @@ class PolicyKnowledgeBase:
                     notes.append(f"{wording}：{fact.value.isoformat()}")
             if record.get("effective_rule") is not None:
                 notes.append("文件规定自印发/发布/公布之日起施行，但未载明该日期")
+            if (conflict := record.get("effective_on_conflict")) is not None:
+                notes.append(f"本文件的施行条款给出不同日期，未选取：{'、'.join(conflict.value)}")
             evidence = () if expires is None else expires.evidence
             if expires is not None and as_of > expires.value:
                 return StatusAssessment(
