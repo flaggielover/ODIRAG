@@ -39,6 +39,7 @@ from app.policy_intelligence.models import (
     PolicyRelation,
     RelationKind,
     RepealScope,
+    TargetIdentity,
 )
 
 CORPUS_CAVEAT = "本库未见废止或修改声明；语料并不完整，不能据此断定该文件现行有效"
@@ -216,13 +217,19 @@ class PolicyKnowledgeBase:
         return _merge(identity.records)
 
     def incoming(
-        self, record: PolicyRecord
+        self, record: PolicyRecord, *, members: tuple[PolicyRecord, ...] = ()
     ) -> tuple[list[tuple[PolicyRecord, PolicyRelation]], list[str]]:
         """Relations whose target is ``record``, and why same-titled ones were refused.
 
         A title match is refused when the relation names a different 文号, or the
         regions of the target and of the stating document (or of the relation's
         文号) differ - unless the stating document is national.
+
+        P9-02/03-R: a same-titled repeal made by ``record`` itself or by one of
+        ``members`` (the records merged into it) is about another version when
+        that record has its own 文号, and is skipped. When it has none, the
+        member may itself be the earlier version (the identity could not tell
+        them apart), so an unresolved repeal is kept and stays unresolved.
         """
 
         key = normalize_title(record.subject)
@@ -233,7 +240,16 @@ class PolicyKnowledgeBase:
         for other in self.records:
             if other is record:
                 continue
+            member = any(other is item for item in members)
             for relation in other.relations:
+                if member and (
+                    relation.target_identity is TargetIdentity.DISTINCT_VERSION
+                    or (
+                        relation.target_identity is TargetIdentity.UNRESOLVED
+                        and other.value("document_number") is not None
+                    )
+                ):
+                    continue
                 if number is not None and relation.target_number == number:
                     found.append((other, relation))
                     continue
@@ -295,7 +311,8 @@ class PolicyKnowledgeBase:
                     "jurisdiction", jurisdiction, FactStatus.STATED, (), "query"
                 )
         notes: list[str] = list(notes_found)
-        incoming, refused = self.incoming(record)
+        members = () if identity is None else tuple(identity.records)
+        incoming, refused = self.incoming(record, members=members)
         notes.extend(refused)
         if stub and not incoming:
             return StatusAssessment(
@@ -347,6 +364,17 @@ class PolicyKnowledgeBase:
         """Apply one repeal statement; a status only for an in-force whole repeal."""
 
         name = f"《{source.subject}》"
+        if relation.target_identity is not TargetIdentity.NAMED and (
+            source_number := source.value("document_number")
+        ):
+            name = f"{name}（{source_number}）"  # same title: tell the versions apart
+        if relation.target_identity is TargetIdentity.UNRESOLVED:
+            stated = f"（{relation.target_number}）" if relation.target_number else ""
+            notes.append(
+                f"{name}声明废止同名文件{stated}，但文号不全，无法确认所指是否为本文件，未据此认定"
+            )
+            unresolved.append(relation.evidence)
+            return None
         if relation.scope is RepealScope.PARTIAL:
             notes.append(
                 f"{name}废止本文件的部分内容（{relation.parts}），其余部分的状态按本文件自身判断"

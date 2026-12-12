@@ -94,6 +94,14 @@ class RepealScope(StrEnum):
     PARTIAL = "partial"  # 第五条 / 中与本办法不一致的规定 / 有关规定
 
 
+class TargetIdentity(StrEnum):
+    """How a relation's target relates to the subject when both have the same title."""
+
+    NAMED = "named"  # a differently titled policy, or a same-titled one already told apart
+    DISTINCT_VERSION = "distinct_version"  # same title, different 文号: another version
+    UNRESOLVED = "unresolved"  # same title, 文号 missing on one side: may be the subject itself
+
+
 class RelationKind(StrEnum):
     REPEALS = "repeals"  # 《A》同时废止 - stated repeal
     BASED_ON = "based_on"  # 在《A》基础上制定 - NOT a repeal
@@ -104,6 +112,9 @@ class RelationKind(StrEnum):
 @dataclass(frozen=True, slots=True)
 class PolicyRelation:
     """A statement in one policy about another.
+
+    ``target_identity`` says whether a target with the subject's own title is another
+    version (different 文号) or cannot be told apart from the subject (unresolved).
 
     For ``REPEALS`` the statement is modelled, not just its target: who makes it
     (``issuers`` of the source), what exactly (``target_number``,
@@ -126,9 +137,18 @@ class PolicyRelation:
     transition: tuple[Evidence, ...] = ()
     issuers: tuple[str, ...] = ()
     target_version: str | None = None
+    # P9-02/03-R: a same-titled target is kept as another version only when the 文号
+    # tell them apart; when they cannot, the identity is unresolved, never guessed.
+    target_identity: TargetIdentity = TargetIdentity.NAMED
 
     def as_dict(self) -> dict[str, Any]:
+        identity = (
+            {}
+            if self.target_identity is TargetIdentity.NAMED
+            else {"target_identity": self.target_identity.value}
+        )
         return {
+            **identity,
             "kind": self.kind.value,
             "source_title": self.source_title,
             "target_title": self.target_title,

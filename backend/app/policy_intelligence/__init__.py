@@ -24,6 +24,7 @@ from app.policy_intelligence.models import (
     PolicyRelation,
     RelationKind,
     RepealScope,
+    TargetIdentity,
 )
 from app.policy_intelligence.temporal import (
     Comparison,
@@ -56,6 +57,7 @@ __all__ = [
     "RelationKind",
     "RepealScope",
     "StatusAssessment",
+    "TargetIdentity",
     "TemporalStatus",
     "detect_conflicts",
     "identity_groups",

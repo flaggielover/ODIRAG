@@ -54,6 +54,7 @@ from app.policy_intelligence.models import (
     PolicyRelation,
     RelationKind,
     RepealScope,
+    TargetIdentity,
 )
 
 CJK = "一-鿿"
@@ -844,7 +845,26 @@ class PolicyFactExtractor:
                 if key in seen:
                     continue
                 seen.add(key)
+                identity = TargetIdentity.NAMED
                 if normalize_title(target) in mentions:
+                    # P9-02/03-R: compare 文号 before calling a same-titled target the
+                    # subject itself. Different numbers: an earlier (or other) version.
+                    # A number on one side only: cannot be told apart; a repeal is kept
+                    # as unresolved, never applied to either version by guess.
+                    own_number = record.value("document_number")
+                    target_number = number(match.groupdict().get("paren"))
+                    if own_number is not None and target_number is not None:
+                        identity = (
+                            TargetIdentity.DISTINCT_VERSION
+                            if target_number != own_number
+                            else TargetIdentity.NAMED
+                        )
+                    elif kind is RelationKind.REPEALS and (
+                        own_number or target_number or match.group(0).startswith("原")
+                    ):
+                        # "原《T》" names a former version explicitly, but not which one
+                        identity = TargetIdentity.UNRESOLVED
+                if normalize_title(target) in mentions and identity is TargetIdentity.NAMED:
                     if kind is RelationKind.REVISES and "revised_version" not in record.facts:
                         record.facts["revised_version"] = PolicyFact(
                             "revised_version",
@@ -857,7 +877,7 @@ class PolicyFactExtractor:
                         )
                     continue  # a policy does not repeal or rest on itself
                 if kind is RelationKind.REPEALS:
-                    record.relations.append(repeal(match))
+                    record.relations.append(replace(repeal(match), target_identity=identity))
                     continue
                 record.relations.append(
                     PolicyRelation(
@@ -866,5 +886,6 @@ class PolicyFactExtractor:
                         target,
                         number(match.groupdict().get("paren")),
                         evidence(match),
+                        target_identity=identity,
                     )
                 )
