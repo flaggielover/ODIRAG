@@ -1,0 +1,541 @@
+{
+  "answer_overlap": {
+    "items": 53,
+    "mean": 0.1824423503830321,
+    "median": 0.1388888888888889,
+    "share_above_0_5": 0.05660377358490566
+  },
+  "checks": {
+    "duplicates": {
+      "duplicate_rate": 0.0,
+      "exact_groups": 0,
+      "items_involved": 0,
+      "near_duplicate_pairs": 0,
+      "threshold": 0.85
+    },
+    "independence": {
+      "groups": 27,
+      "largest_group": 6,
+      "singleton_groups": 11
+    },
+    "template_coupling": {
+      "label_purity": null,
+      "phenomenon_purity": null,
+      "refusal_only_templates": 0,
+      "skeleton_count": 61,
+      "templated_item_share": 0.0,
+      "templated_should_refuse_values": [],
+      "templated_skeletons": 0,
+      "top_skeletons": []
+    }
+  },
+  "items": 61,
+  "meta": {
+    "code_version": "021eddf",
+    "corpus_metadata_sha256": "d5a16aa1349657371112b17f070ded8e73d85334e06f9509c5308e162be9101f",
+    "items_file": "data/evaluation/v2/candidate_v1_1/items.jsonl",
+    "items_sha256": "ff9f44540d6e7f36049972d41917837196d9a1a8e0847ba4ab126051a991854f",
+    "report": "v2"
+  },
+  "policy_name_mentions": {
+    "examples_without_marks": [
+      "cand-v1-eproc-basis",
+      "cand-v1-experts-repeal",
+      "cand-v1-erc-start",
+      "cand-v1-erc-asof",
+      "cand-v1-erc-validity-unanswerable"
+    ],
+    "items": 61,
+    "items_with_registered_title": 58,
+    "named_without_book_title_marks": 40,
+    "questions_naming_source_policy": 40,
+    "rule": "core title contained in the question, or a common run of >= 8 chars (whole title when shorter); spaces and quotation/title marks ignored",
+    "share_of_titled": 0.6896551724137931
+  },
+  "shortcut_category": {
+    "caveat": "A weak question-only model that predicts the label shows a shortcut. One that fails does not show that no shortcut exists for stronger models. Accuracy below the majority rate is not evidence against a shortcut either. Wilson intervals are per-item descriptions. Use the cluster bootstrap interval and the group permutation p-value, and read the p-value as exploratory when it is marked so.",
+    "label": "category",
+    "label_counts": {
+      "comparison": 3,
+      "condition": 3,
+      "conflict": 1,
+      "exception": 2,
+      "fact_lookup": 15,
+      "multi_evidence": 3,
+      "subject_identification": 12,
+      "temporal": 14,
+      "unanswerable": 8
+    },
+    "question": {
+      "first_document": {
+        "accuracy": 0.3442622950819672,
+        "accuracy_cluster_bootstrap95": [
+          0.2097,
+          0.4915
+        ],
+        "accuracy_wilson95": [
+          0.2375,
+          0.4695
+        ],
+        "accuracy_wilson95_note": "per-item, assumes independent items (descriptive only)",
+        "classes": 9,
+        "correct": 21,
+        "cv_majority_accuracy": 0.16393442622950818,
+        "distinct_permutations": 200,
+        "folds": 5,
+        "groups": 30,
+        "lift_over_majority": 0.09836065573770492,
+        "majority_rate": 0.2459016393442623,
+        "model": "multinomial naive Bayes, character 1-2-grams, question text only",
+        "n": 61,
+        "p_value": 0.004975124378109453,
+        "p_value_floor": 0.004975124378109453,
+        "p_value_status": "group_permutation",
+        "permutation": "group",
+        "permutations": 200,
+        "test_items_with_label_unseen_in_training": 1
+      },
+      "full_component": {
+        "accuracy": 0.3770491803278688,
+        "accuracy_cluster_bootstrap95": [
+          0.2308,
+          0.5283
+        ],
+        "accuracy_wilson95": [
+          0.2661,
+          0.5025
+        ],
+        "accuracy_wilson95_note": "per-item, assumes independent items (descriptive only)",
+        "classes": 9,
+        "correct": 23,
+        "cv_majority_accuracy": 0.11475409836065574,
+        "distinct_permutations": 200,
+        "folds": 5,
+        "groups": 27,
+        "lift_over_majority": 0.13114754098360654,
+        "majority_rate": 0.2459016393442623,
+        "model": "multinomial naive Bayes, character 1-2-grams, question text only",
+        "n": 61,
+        "p_value": 0.004975124378109453,
+        "p_value_floor": 0.004975124378109453,
+        "p_value_status": "group_permutation",
+        "permutation": "group",
+        "permutations": 200,
+        "test_items_with_label_unseen_in_training": 3
+      },
+      "skeleton_holdout": {
+        "accuracy": 0.45901639344262296,
+        "accuracy_cluster_bootstrap95": [
+          0.3279,
+          0.5902
+        ],
+        "accuracy_wilson95": [
+          0.3401,
+          0.5828
+        ],
+        "accuracy_wilson95_note": "per-item, assumes independent items (descriptive only)",
+        "classes": 9,
+        "correct": 28,
+        "cv_majority_accuracy": 0.14754098360655737,
+        "distinct_permutations": 200,
+        "folds": 5,
+        "groups": 61,
+        "lift_over_majority": 0.21311475409836067,
+        "majority_rate": 0.2459016393442623,
+        "model": "multinomial naive Bayes, character 1-2-grams, question text only",
+        "n": 61,
+        "p_value": 0.004975124378109453,
+        "p_value_floor": 0.004975124378109453,
+        "p_value_status": "group_permutation",
+        "permutation": "group",
+        "permutations": 200,
+        "test_items_with_label_unseen_in_training": 1
+      },
+      "template_holdout": {
+        "accuracy": 0.4262295081967213,
+        "accuracy_cluster_bootstrap95": [
+          0.2951,
+          0.541
+        ],
+        "accuracy_wilson95": [
+          0.3102,
+          0.551
+        ],
+        "accuracy_wilson95_note": "per-item, assumes independent items (descriptive only)",
+        "classes": 9,
+        "correct": 26,
+        "cv_majority_accuracy": 0.11475409836065574,
+        "distinct_permutations": 200,
+        "folds": 5,
+        "groups": 61,
+        "lift_over_majority": 0.180327868852459,
+        "majority_rate": 0.2459016393442623,
+        "model": "multinomial naive Bayes, character 1-2-grams, question text only",
+        "n": 61,
+        "p_value": 0.004975124378109453,
+        "p_value_floor": 0.004975124378109453,
+        "p_value_status": "group_permutation",
+        "permutation": "group",
+        "permutations": 200,
+        "test_items_with_label_unseen_in_training": 1
+      }
+    },
+    "question_titles_masked": {
+      "first_document": {
+        "accuracy": 0.3442622950819672,
+        "accuracy_cluster_bootstrap95": [
+          0.2097,
+          0.4915
+        ],
+        "accuracy_wilson95": [
+          0.2375,
+          0.4695
+        ],
+        "accuracy_wilson95_note": "per-item, assumes independent items (descriptive only)",
+        "classes": 9,
+        "correct": 21,
+        "cv_majority_accuracy": 0.16393442622950818,
+        "distinct_permutations": 200,
+        "folds": 5,
+        "groups": 30,
+        "lift_over_majority": 0.09836065573770492,
+        "majority_rate": 0.2459016393442623,
+        "model": "multinomial naive Bayes, character 1-2-grams, question text only",
+        "n": 61,
+        "p_value": 0.004975124378109453,
+        "p_value_floor": 0.004975124378109453,
+        "p_value_status": "group_permutation",
+        "permutation": "group",
+        "permutations": 200,
+        "test_items_with_label_unseen_in_training": 1
+      },
+      "full_component": {
+        "accuracy": 0.3770491803278688,
+        "accuracy_cluster_bootstrap95": [
+          0.2308,
+          0.5283
+        ],
+        "accuracy_wilson95": [
+          0.2661,
+          0.5025
+        ],
+        "accuracy_wilson95_note": "per-item, assumes independent items (descriptive only)",
+        "classes": 9,
+        "correct": 23,
+        "cv_majority_accuracy": 0.11475409836065574,
+        "distinct_permutations": 200,
+        "folds": 5,
+        "groups": 27,
+        "lift_over_majority": 0.13114754098360654,
+        "majority_rate": 0.2459016393442623,
+        "model": "multinomial naive Bayes, character 1-2-grams, question text only",
+        "n": 61,
+        "p_value": 0.004975124378109453,
+        "p_value_floor": 0.004975124378109453,
+        "p_value_status": "group_permutation",
+        "permutation": "group",
+        "permutations": 200,
+        "test_items_with_label_unseen_in_training": 3
+      },
+      "skeleton_holdout": {
+        "accuracy": 0.45901639344262296,
+        "accuracy_cluster_bootstrap95": [
+          0.3279,
+          0.5902
+        ],
+        "accuracy_wilson95": [
+          0.3401,
+          0.5828
+        ],
+        "accuracy_wilson95_note": "per-item, assumes independent items (descriptive only)",
+        "classes": 9,
+        "correct": 28,
+        "cv_majority_accuracy": 0.14754098360655737,
+        "distinct_permutations": 200,
+        "folds": 5,
+        "groups": 61,
+        "lift_over_majority": 0.21311475409836067,
+        "majority_rate": 0.2459016393442623,
+        "model": "multinomial naive Bayes, character 1-2-grams, question text only",
+        "n": 61,
+        "p_value": 0.004975124378109453,
+        "p_value_floor": 0.004975124378109453,
+        "p_value_status": "group_permutation",
+        "permutation": "group",
+        "permutations": 200,
+        "test_items_with_label_unseen_in_training": 1
+      },
+      "template_holdout": {
+        "accuracy": 0.4262295081967213,
+        "accuracy_cluster_bootstrap95": [
+          0.2951,
+          0.541
+        ],
+        "accuracy_wilson95": [
+          0.3102,
+          0.551
+        ],
+        "accuracy_wilson95_note": "per-item, assumes independent items (descriptive only)",
+        "classes": 9,
+        "correct": 26,
+        "cv_majority_accuracy": 0.11475409836065574,
+        "distinct_permutations": 200,
+        "folds": 5,
+        "groups": 61,
+        "lift_over_majority": 0.180327868852459,
+        "majority_rate": 0.2459016393442623,
+        "model": "multinomial naive Bayes, character 1-2-grams, question text only",
+        "n": 61,
+        "p_value": 0.004975124378109453,
+        "p_value_floor": 0.004975124378109453,
+        "p_value_status": "group_permutation",
+        "permutation": "group",
+        "permutations": 200,
+        "test_items_with_label_unseen_in_training": 1
+      }
+    }
+  },
+  "shortcut_should_refuse": {
+    "caveat": "A weak question-only model that predicts the label shows a shortcut. One that fails does not show that no shortcut exists for stronger models. Accuracy below the majority rate is not evidence against a shortcut either. Wilson intervals are per-item descriptions. Use the cluster bootstrap interval and the group permutation p-value, and read the p-value as exploratory when it is marked so.",
+    "label": "should_refuse",
+    "label_counts": {
+      "False": 53,
+      "True": 8
+    },
+    "question": {
+      "first_document": {
+        "accuracy": 0.5901639344262295,
+        "accuracy_cluster_bootstrap95": [
+          0.4444,
+          0.7273
+        ],
+        "accuracy_wilson95": [
+          0.465,
+          0.7046
+        ],
+        "accuracy_wilson95_note": "per-item, assumes independent items (descriptive only)",
+        "classes": 2,
+        "correct": 36,
+        "cv_majority_accuracy": 0.8688524590163934,
+        "distinct_permutations": 172,
+        "folds": 5,
+        "groups": 30,
+        "lift_over_majority": -0.2786885245901639,
+        "majority_rate": 0.8688524590163934,
+        "model": "multinomial naive Bayes, character 1-2-grams, question text only",
+        "n": 61,
+        "p_value": 0.009950248756218905,
+        "p_value_floor": 0.004975124378109453,
+        "p_value_status": "group_permutation",
+        "permutation": "group",
+        "permutations": 200,
+        "test_items_with_label_unseen_in_training": 0
+      },
+      "full_component": {
+        "accuracy": 0.4918032786885246,
+        "accuracy_cluster_bootstrap95": [
+          0.3625,
+          0.6182
+        ],
+        "accuracy_wilson95": [
+          0.3706,
+          0.614
+        ],
+        "accuracy_wilson95_note": "per-item, assumes independent items (descriptive only)",
+        "classes": 2,
+        "correct": 30,
+        "cv_majority_accuracy": 0.8688524590163934,
+        "distinct_permutations": 142,
+        "folds": 5,
+        "groups": 27,
+        "lift_over_majority": -0.3770491803278688,
+        "majority_rate": 0.8688524590163934,
+        "model": "multinomial naive Bayes, character 1-2-grams, question text only",
+        "n": 61,
+        "p_value": 0.1044776119402985,
+        "p_value_floor": 0.004975124378109453,
+        "p_value_status": "group_permutation",
+        "permutation": "group",
+        "permutations": 200,
+        "test_items_with_label_unseen_in_training": 0
+      },
+      "skeleton_holdout": {
+        "accuracy": 0.5081967213114754,
+        "accuracy_cluster_bootstrap95": [
+          0.377,
+          0.6393
+        ],
+        "accuracy_wilson95": [
+          0.386,
+          0.6294
+        ],
+        "accuracy_wilson95_note": "per-item, assumes independent items (descriptive only)",
+        "classes": 2,
+        "correct": 31,
+        "cv_majority_accuracy": 0.8688524590163934,
+        "distinct_permutations": 200,
+        "folds": 5,
+        "groups": 61,
+        "lift_over_majority": -0.360655737704918,
+        "majority_rate": 0.8688524590163934,
+        "model": "multinomial naive Bayes, character 1-2-grams, question text only",
+        "n": 61,
+        "p_value": 0.8258706467661692,
+        "p_value_floor": 0.004975124378109453,
+        "p_value_status": "group_permutation",
+        "permutation": "group",
+        "permutations": 200,
+        "test_items_with_label_unseen_in_training": 0
+      },
+      "template_holdout": {
+        "accuracy": 0.5245901639344263,
+        "accuracy_cluster_bootstrap95": [
+          0.3934,
+          0.6557
+        ],
+        "accuracy_wilson95": [
+          0.4016,
+          0.6447
+        ],
+        "accuracy_wilson95_note": "per-item, assumes independent items (descriptive only)",
+        "classes": 2,
+        "correct": 32,
+        "cv_majority_accuracy": 0.8688524590163934,
+        "distinct_permutations": 200,
+        "folds": 5,
+        "groups": 61,
+        "lift_over_majority": -0.34426229508196715,
+        "majority_rate": 0.8688524590163934,
+        "model": "multinomial naive Bayes, character 1-2-grams, question text only",
+        "n": 61,
+        "p_value": 0.5970149253731343,
+        "p_value_floor": 0.004975124378109453,
+        "p_value_status": "group_permutation",
+        "permutation": "group",
+        "permutations": 200,
+        "test_items_with_label_unseen_in_training": 0
+      }
+    },
+    "question_titles_masked": {
+      "first_document": {
+        "accuracy": 0.5901639344262295,
+        "accuracy_cluster_bootstrap95": [
+          0.4444,
+          0.7273
+        ],
+        "accuracy_wilson95": [
+          0.465,
+          0.7046
+        ],
+        "accuracy_wilson95_note": "per-item, assumes independent items (descriptive only)",
+        "classes": 2,
+        "correct": 36,
+        "cv_majority_accuracy": 0.8688524590163934,
+        "distinct_permutations": 172,
+        "folds": 5,
+        "groups": 30,
+        "lift_over_majority": -0.2786885245901639,
+        "majority_rate": 0.8688524590163934,
+        "model": "multinomial naive Bayes, character 1-2-grams, question text only",
+        "n": 61,
+        "p_value": 0.009950248756218905,
+        "p_value_floor": 0.004975124378109453,
+        "p_value_status": "group_permutation",
+        "permutation": "group",
+        "permutations": 200,
+        "test_items_with_label_unseen_in_training": 0
+      },
+      "full_component": {
+        "accuracy": 0.4918032786885246,
+        "accuracy_cluster_bootstrap95": [
+          0.3625,
+          0.6182
+        ],
+        "accuracy_wilson95": [
+          0.3706,
+          0.614
+        ],
+        "accuracy_wilson95_note": "per-item, assumes independent items (descriptive only)",
+        "classes": 2,
+        "correct": 30,
+        "cv_majority_accuracy": 0.8688524590163934,
+        "distinct_permutations": 142,
+        "folds": 5,
+        "groups": 27,
+        "lift_over_majority": -0.3770491803278688,
+        "majority_rate": 0.8688524590163934,
+        "model": "multinomial naive Bayes, character 1-2-grams, question text only",
+        "n": 61,
+        "p_value": 0.1044776119402985,
+        "p_value_floor": 0.004975124378109453,
+        "p_value_status": "group_permutation",
+        "permutation": "group",
+        "permutations": 200,
+        "test_items_with_label_unseen_in_training": 0
+      },
+      "skeleton_holdout": {
+        "accuracy": 0.5081967213114754,
+        "accuracy_cluster_bootstrap95": [
+          0.377,
+          0.6393
+        ],
+        "accuracy_wilson95": [
+          0.386,
+          0.6294
+        ],
+        "accuracy_wilson95_note": "per-item, assumes independent items (descriptive only)",
+        "classes": 2,
+        "correct": 31,
+        "cv_majority_accuracy": 0.8688524590163934,
+        "distinct_permutations": 200,
+        "folds": 5,
+        "groups": 61,
+        "lift_over_majority": -0.360655737704918,
+        "majority_rate": 0.8688524590163934,
+        "model": "multinomial naive Bayes, character 1-2-grams, question text only",
+        "n": 61,
+        "p_value": 0.8258706467661692,
+        "p_value_floor": 0.004975124378109453,
+        "p_value_status": "group_permutation",
+        "permutation": "group",
+        "permutations": 200,
+        "test_items_with_label_unseen_in_training": 0
+      },
+      "template_holdout": {
+        "accuracy": 0.5245901639344263,
+        "accuracy_cluster_bootstrap95": [
+          0.3934,
+          0.6557
+        ],
+        "accuracy_wilson95": [
+          0.4016,
+          0.6447
+        ],
+        "accuracy_wilson95_note": "per-item, assumes independent items (descriptive only)",
+        "classes": 2,
+        "correct": 32,
+        "cv_majority_accuracy": 0.8688524590163934,
+        "distinct_permutations": 200,
+        "folds": 5,
+        "groups": 61,
+        "lift_over_majority": -0.34426229508196715,
+        "majority_rate": 0.8688524590163934,
+        "model": "multinomial naive Bayes, character 1-2-grams, question text only",
+        "n": 61,
+        "p_value": 0.5970149253731343,
+        "p_value_floor": 0.004975124378109453,
+        "p_value_status": "group_permutation",
+        "permutation": "group",
+        "permutations": 200,
+        "test_items_with_label_unseen_in_training": 0
+      }
+    }
+  },
+  "should_refuse_items_listing_evidence": [],
+  "title_mentions": {
+    "items": 61,
+    "measures": "presence of a 《 mark, not of the source document's name",
+    "questions_with_book_title": 0,
+    "share": 0.0
+  }
+}

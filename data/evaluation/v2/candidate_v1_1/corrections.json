@@ -1,0 +1,128 @@
+[
+  {
+    "item_id": "cand-v1-eproc-repeal-unstated",
+    "version": "1.1.0",
+    "fields": [
+      "quotes"
+    ],
+    "old": {
+      "quotes": [
+        {
+          "document_prefix": "0cc6fb0a",
+          "quote_sha256": "568bb990b59438459d1d2c256a80c844ef815a2515fdfdce6638fa1de98ddb13"
+        }
+      ]
+    },
+    "new": {
+      "quotes": [
+        {
+          "document_prefix": "0cc6fb0a",
+          "quote_sha256": "568bb990b59438459d1d2c256a80c844ef815a2515fdfdce6638fa1de98ddb13"
+        },
+        {
+          "document_prefix": "0cc6fb0a",
+          "quote_sha256": "db3d13c768756b2fc8faab8cae57dba9059c3bd5cea7ffc19a367036baff4ca7"
+        }
+      ]
+    },
+    "reason": "The answer states the effective date, but the only span covered the history sentence; the effective-date clause is now a span too."
+  },
+  {
+    "item_id": "cand-v1-storage-issuers",
+    "version": "1.1.0",
+    "fields": [
+      "notes",
+      "quotes"
+    ],
+    "old": {
+      "notes": null,
+      "quotes": [
+        {
+          "document_prefix": "6b5c0bf5",
+          "quote_sha256": "3c2bd5c53b320d2c047d83eb67b05031cabc3e227e3a8f65c835e7cf1932b8a7"
+        }
+      ]
+    },
+    "new": {
+      "notes": "Issuing bodies from the notice heading, 现予印发 and the signature block.",
+      "quotes": [
+        {
+          "document_prefix": "6b5c0bf5",
+          "quote_sha256": "2b1c801a79bff8357260c287f07212228ebc47e30c2c9166814ba40663a2e83f"
+        },
+        {
+          "document_prefix": "6b5c0bf5",
+          "quote_sha256": "3c23b449502bc4351e94edb7e30e73084f37bb451f69fa0a9e1b7e4b9ffa323a"
+        },
+        {
+          "document_prefix": "6b5c0bf5",
+          "quote_sha256": "b71bc5dff21f1781e9834f95240390a18f5e7ce559d03cc77659a1578f7f0c76"
+        }
+      ]
+    },
+    "reason": "The old span (研究制定了) supports drafting, not issuing; the question asks who issued (印发) the plan. The heading, 现予印发 and the signature support issuing."
+  },
+  {
+    "item_id": "cand-v1-recycled-count",
+    "version": "1.1.0",
+    "fields": [
+      "answer_points",
+      "notes",
+      "quotes"
+    ],
+    "old": {
+      "answer_points": [
+        "withheld:sha256:29e67692aa6401cccaf768824a7f71b0ce635979c75f2859a97230ab3a66647f",
+        "withheld:sha256:f6b2ef0e3c96e9d0355d506520497d2fa771b3a184735bf69db77cedb2287611"
+      ],
+      "notes": "The count (7) is derived by counting the listed departments.",
+      "quotes": [
+        {
+          "document_prefix": "e1bd4949",
+          "quote_sha256": "ec6d8f67553e8412926edbd180bfaa0f2e746df122b2c8199c0f18c0f5eda8a9"
+        }
+      ]
+    },
+    "new": {
+      "answer_points": [
+        "withheld:sha256:8e17cf43aca404e9d2af441653b43e64dbe519582471abd77e61bedd6b081ea3",
+        "withheld:sha256:f6b2ef0e3c96e9d0355d506520497d2fa771b3a184735bf69db77cedb2287611"
+      ],
+      "notes": "The count is the number of bodies in the signature block. The body text's list ends in 等部门, which does not by itself fix a total.",
+      "quotes": [
+        {
+          "document_prefix": "e1bd4949",
+          "quote_sha256": "eff295536872d32179adec2f4df057f4467102a75db067ee22ed4e17d9bf968c"
+        }
+      ]
+    },
+    "reason": "The 7 was read from a list ending in 等部门 (an open list), which does not support a total; the signature block enumerates the issuing bodies."
+  },
+  {
+    "item_id": "cand-v1-tuition-no-conflict",
+    "version": "1.1.0",
+    "fields": [
+      "notes",
+      "phenomena",
+      "qtype"
+    ],
+    "old": {
+      "notes": "Apparent conflict: a bound and a value within it. Tests conflict false alarms.",
+      "phenomena": [
+        "conflict",
+        "numeric_change"
+      ],
+      "qtype": "conflict"
+    },
+    "new": {
+      "notes": "Comparison of a bound with a value inside it (an apparent, not a real, conflict). Kept out of conflict and extraction/retrieval aggregates.",
+      "phenomena": [
+        "comparison",
+        "numeric_change",
+        "hard_negative"
+      ],
+      "qtype": "comparison"
+    },
+    "reason": "Not a conflict item: answering requires comparing a cap with a value below it. As a conflict item it inflated conflict-type aggregates."
+  }
+]

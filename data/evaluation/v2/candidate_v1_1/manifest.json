@@ -1,0 +1,49 @@
+{
+  "benchmark_id": "odirag-candidate-v1",
+  "changelog": [
+    "1.0.0: initial candidate set (Phase 2 research); items file withdrawn from HEAD (quotes of uncleared corpus text), retrievable at commit 1e341cc, sha256 cce39fd529ea8acf87015ad9b00148fdb5addcc30937dc8cb7486fe10d8584ae.",
+    "1.1.0: B6-05 label corrections (see corrections.json: storage-issuers, recycled-count, eproc-repeal-unstated, tuition-no-conflict).",
+    "1.1.0: published_on is the latest cited document date (unknown if any is undated); 1.0.0 used the earliest (B6-03).",
+    "1.1.0: evidence spans carry quote_sha256 only; quotes are restored from the external corpus with hydrate_spans (B6-01).",
+    "1.1.0 (data governance): expected_answer_points are published as withheld:sha256:<hex> (answer keys taken or adapted from uncleared corpus text); the full items file, sha256 ff9f44540d6e7f36049972d41917837196d9a1a8e0847ba4ab126051a991854f, is rebuilt locally with --answer-points (B6-07)."
+  ],
+  "counts": {
+    "phenomenon": {
+      "comparison": 4,
+      "condition": 4,
+      "conflict": 1,
+      "counterfactual": 2,
+      "entity_substitution": 1,
+      "exception": 2,
+      "explicit_fact": 14,
+      "hard_negative": 7,
+      "list": 10,
+      "multi_evidence": 5,
+      "negation": 4,
+      "numeric_change": 6,
+      "paraphrase": 6,
+      "regional": 5,
+      "subject": 14,
+      "temporal": 26,
+      "unanswerable": 8
+    },
+    "provenance": {
+      "llm_generated": 61
+    },
+    "split": {
+      "dev": 61
+    },
+    "status": {
+      "candidate": 61
+    }
+  },
+  "created_at": "2026-12-12T04:20:36Z",
+  "description": "AI-authored candidate items over excerpts of public government documents. Not human-verified; for annotation and development only.",
+  "item_count": 61,
+  "items_file": "items.jsonl",
+  "items_sha256": "7214c6a302dc7f713524f4c5969b2bf76fe1f000cde4cbb764203d8d0f736229",
+  "parent": "corpus benchmark-corpus-v1:6baacb04dd909aaa469038a8ae18d646e7f9c8e990767d8c06958f40fc5e8d05",
+  "schema_version": "benchmark-v2.1",
+  "status": "CANDIDATE_AI_AUTHORED",
+  "version": "1.1.0"
+}

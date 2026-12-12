@@ -6,7 +6,16 @@ Usage (repo root):
   PYTHONPATH=backend python scripts/eval/benchmark_v2.py check \
       --items data/evaluation/v2/legacy_phase_j/items.jsonl [--manifest .../manifest.json] [--json out.json]
   PYTHONPATH=backend python scripts/eval/benchmark_v2.py split \
-      --items in.jsonl --seed odirag-v2 --out out.jsonl
+      --items in.jsonl --seed odirag-v2 --out out.jsonl \
+      [--isolate-by document_family topic] [--temporal-cutoff YYYY-MM-DD]
+
+benchmark-v2.1 options of ``check``: ``--corpus documents.jsonl`` (a corpus
+carried in full) or ``--corpus-manifest manifest.json`` (committed metadata
+joined with the external, hash-pinned text; see load_external_corpus) verifies
+every evidence span against the registered corpus; ``--isolate-by topic`` and
+``--temporal-cutoff`` declare the isolation the split was built with. ``split``
+takes the same corpus options: with a temporal cutoff, the registry's dates of
+every cited document place an item, and its document families link items.
 
 Annotation workflow (docs/v2/LOCAL_EXPERIMENT_GUIDE.md):
   annotation-packet    --items X --annotator ID --seed S --out packet.json
@@ -24,17 +33,21 @@ import argparse
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
 from app.benchmark import assign_splits, load_items, run_checks
 from app.benchmark.annotation import (
+    AnnotationError,
     adjudication_packet,
     annotation_packet,
     apply_adjudications,
     apply_consensus,
     merge_annotations,
 )
+from app.benchmark.corpus import SourceDocument, load_documents, load_external_corpus
 from app.benchmark.legacy import import_phase_j
 from app.benchmark.schema import BenchmarkManifest, items_to_jsonl, sha256_text
+from app.benchmark.splits import assign_temporal_splits
 
 
 def _import_legacy(args: argparse.Namespace) -> int:
@@ -60,11 +73,29 @@ def _import_legacy(args: argparse.Namespace) -> int:
     return 0
 
 
+def _registry(args: argparse.Namespace) -> dict[str, SourceDocument] | None:
+    if args.corpus and args.corpus_manifest:
+        raise SystemExit("give --corpus or --corpus-manifest, not both")
+    if args.corpus_manifest:
+        documents = load_external_corpus(Path(args.corpus_manifest))
+    elif args.corpus:
+        documents = load_documents(Path(args.corpus).read_text(encoding="utf-8"))
+    else:
+        return None
+    return {document.document_id: document for document in documents}
+
+
 def _check(args: argparse.Namespace) -> int:
     items_path = Path(args.items)
     text = items_path.read_text(encoding="utf-8")
     items = load_items(text)
-    report = run_checks(items).as_dict()
+    documents = _registry(args)
+    report = run_checks(
+        items,
+        isolate_by=args.isolate_by,
+        temporal_cutoff=args.temporal_cutoff,
+        documents=documents,
+    ).as_dict()
     if args.manifest:
         manifest = BenchmarkManifest.model_validate_json(
             Path(args.manifest).read_text(encoding="utf-8")
@@ -95,12 +126,25 @@ def _check(args: argparse.Namespace) -> int:
 
 def _split(args: argparse.Namespace) -> int:
     items = load_items(Path(args.items).read_text(encoding="utf-8"))
-    assigned = assign_splits(items, seed=args.seed)
+    documents = _registry(args)
+    excluded: dict[str, list[str]] = {}
+    if args.temporal_cutoff:
+        assigned, excluded = assign_temporal_splits(
+            items,
+            seed=args.seed,
+            cutoff=args.temporal_cutoff,
+            isolate_by=args.isolate_by,
+            documents=documents,
+        )
+    else:
+        assigned = assign_splits(
+            items, seed=args.seed, isolate_by=args.isolate_by, documents=documents
+        )
     Path(args.out).write_text(items_to_jsonl(assigned), encoding="utf-8")
     counts: dict[str, int] = {}
     for item in assigned:
         counts[item.split.value] = counts.get(item.split.value, 0) + 1
-    print(json.dumps(counts, sort_keys=True))
+    print(json.dumps({"splits": counts, "excluded": excluded}, sort_keys=True))
     return 0
 
 
@@ -121,8 +165,18 @@ def _annotation_packet(args: argparse.Namespace) -> int:
     return 0
 
 
+def _read_packet(path: str) -> dict[str, Any]:
+    try:
+        packet = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (UnicodeError, json.JSONDecodeError) as exc:
+        raise AnnotationError(f"{path}: invalid JSON packet: {exc}") from exc
+    if not isinstance(packet, dict):
+        raise AnnotationError(f"{path}: packet must be a JSON object")
+    return packet
+
+
 def _merge_annotations(args: argparse.Namespace) -> int:
-    packets = [json.loads(Path(path).read_text(encoding="utf-8")) for path in args.packets]
+    packets = [_read_packet(path) for path in args.packets]
     merged = merge_annotations(_read_items(args.items), packets)
     Path(args.out).write_text(items_to_jsonl(merged), encoding="utf-8")
     print(f"merged {len(packets)} packets -> {args.out}")
@@ -137,7 +191,7 @@ def _adjudication_packet(args: argparse.Namespace) -> int:
 
 
 def _apply_adjudications(args: argparse.Namespace) -> int:
-    packet = json.loads(Path(args.packet).read_text(encoding="utf-8"))
+    packet = _read_packet(args.packet)
     final = apply_adjudications(_read_items(args.items), packet)
     Path(args.out).write_text(items_to_jsonl(final), encoding="utf-8")
     print(f"applied adjudications -> {args.out}")
@@ -163,11 +217,19 @@ def main(argv: list[str] | None = None) -> int:
     check.add_argument("--items", required=True)
     check.add_argument("--manifest", default=None)
     check.add_argument("--json", default=None)
+    check.add_argument("--corpus", default=None)
+    check.add_argument("--corpus-manifest", default=None)
+    check.add_argument("--isolate-by", nargs="*", default=[], choices=["document_family", "topic"])
+    check.add_argument("--temporal-cutoff", default=None)
     check.set_defaults(handler=_check)
     split = sub.add_parser("split")
     split.add_argument("--items", required=True)
     split.add_argument("--seed", required=True)
     split.add_argument("--out", required=True)
+    split.add_argument("--isolate-by", nargs="*", default=[], choices=["document_family", "topic"])
+    split.add_argument("--temporal-cutoff", default=None)
+    split.add_argument("--corpus", default=None)
+    split.add_argument("--corpus-manifest", default=None)
     split.set_defaults(handler=_split)
     packet = sub.add_parser("annotation-packet")
     packet.add_argument("--items", required=True)
