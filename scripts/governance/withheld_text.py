@@ -28,7 +28,9 @@ Two separate operations (DG-R):
   originals. ``restore --from-git`` no longer exists. The conditions live in one guard,
   ``app.benchmark.withheld.require_archive_extract_allowed``, which ``archive_extract`` itself
   runs, so a direct Python call is held to the same rules as the CLI (round 6). Only
-  artifacts of the committed registry are accepted.
+  artifacts of the trusted registry are accepted: the reviewed version pinned by
+  ``TRUSTED_REGISTRY`` (commit, blob id, sha256), read from the local object store;
+  archive-extract refuses while the working-tree registry differs from it (round 7).
 
 Usage (repository root)::
 
@@ -58,6 +60,7 @@ from pathlib import Path
 from app.benchmark.withheld import (
     GIT_LOCAL_ONLY_CONFIG,
     GIT_LOCAL_ONLY_ENV,
+    TRUSTED_REGISTRY,
     WithheldArtifact,
     WithheldTextError,
     automation_markers,
@@ -67,6 +70,7 @@ from app.benchmark.withheld import (
     sha256_text,
     texts_from_jsonl,
     texts_to_jsonl,
+    trusted_registry_entries,
     withheld_values,
 )
 
@@ -88,15 +92,53 @@ def _texts_file(artifact: WithheldArtifact, texts_dir: Path) -> Path:
     return texts_dir / Path(artifact.texts_path).name
 
 
+def _git_local(*args: str) -> bytes:
+    """Run git against the local object store only (no lazy fetch, no transport)."""
+
+    return subprocess.run(
+        ["git", *GIT_LOCAL_ONLY_CONFIG, "-C", str(REPO), *args],
+        check=True,
+        capture_output=True,
+        env={**os.environ, **GIT_LOCAL_ONLY_ENV},
+    ).stdout
+
+
+def trusted_registry() -> list[WithheldArtifact]:
+    """The registry entries archive-extract may use, from the trusted anchor (round 7).
+
+    ``TRUSTED_REGISTRY.commit:path`` must name the anchored blob in the local
+    object store, the blob must hash to the anchored id and sha256, and the
+    working-tree registry must be byte-identical to it. Nothing is fetched.
+    """
+
+    anchor = TRUSTED_REGISTRY
+    try:
+        resolved = _git_local("rev-parse", "--verify", "--quiet", f"{anchor.commit}:{anchor.path}")
+        raw = _git_local("cat-file", "blob", anchor.blob)
+    except subprocess.CalledProcessError as error:
+        raise WithheldTextError(
+            "trusted registry: the anchored commit or blob is not in the local object store "
+            "(a shallow or partial clone, or a rewritten history); nothing is fetched"
+        ) from error
+    if resolved.decode().strip() != anchor.blob:
+        raise WithheldTextError(
+            f"trusted registry: {anchor.commit[:12]}:{anchor.path} is not the anchored blob"
+        )
+    entries = trusted_registry_entries(raw, anchor)
+    worktree = REPO / anchor.path
+    if not worktree.is_file() or worktree.read_bytes() != raw:
+        raise WithheldTextError(
+            f"the working-tree registry {anchor.path} differs from the trusted registry; "
+            "archive-extract refuses until the trusted-registry update procedure "
+            "(docs/governance/DATA_GOVERNANCE.md section 14) has been completed"
+        )
+    return entries
+
+
 def _from_local_history(artifact: WithheldArtifact, commit: str) -> str:
     spec = f"{commit}:{artifact.original_path}"
     try:
-        raw = subprocess.run(
-            ["git", *GIT_LOCAL_ONLY_CONFIG, "-C", str(REPO), "cat-file", "blob", spec],
-            check=True,
-            capture_output=True,
-            env={**os.environ, **GIT_LOCAL_ONLY_ENV},
-        ).stdout
+        raw = _git_local("cat-file", "blob", spec)
     except subprocess.CalledProcessError as error:
         raise WithheldTextError(
             f"{artifact.name}: {spec} is not in the local object store (a shallow or partial "
@@ -118,8 +160,9 @@ def archive_extract(
     to the same rules as the CLI. Every artifact is read and checked before any
     texts file is written: a refusal (missing blob, hash mismatch, stale
     withheld file) leaves no output behind. The environment checked is always
-    the process environment and the artifacts must be entries of the committed
-    registry; there is no parameter to substitute either.
+    the process environment and the artifacts must be entries of the trusted
+    registry (:func:`trusted_registry`); there is no parameter to substitute
+    either.
     """
 
     require_archive_extract_allowed(
@@ -127,7 +170,7 @@ def archive_extract(
         commit=commit,
         authorized_local_use=authorized_local_use,
         environ=os.environ,
-        registered=load_registry(REGISTRY.read_text(encoding="utf-8")),
+        registered=trusted_registry,
     )
     target_dir = Path(texts_dir).expanduser()
     extracted = []

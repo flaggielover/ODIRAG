@@ -506,3 +506,63 @@ P1–P4 不阻塞不公开未授权数据的工程研发（所有者决定）。
 guard 的检查顺序变为：授权 → 自动化环境 → 选中集合非空且全部属于登记表 → 完整登记 commit。
 
 验证：测试文件增至 38 个用例。新增和修改的 8 个用例在 `79ce8e9` 上全部失败，修复后全部通过。在 `CI=true GITHUB_ACTIONS=true` 下运行，这组测试与原有 withheld 测试同样全部通过。
+
+## 14. 第七轮：登记表信任锚
+
+### 14.1 问题（在旧 HEAD `adccc65` 上复现）
+
+第六轮要求 `archive_extract` 只接受登记表中的 artifact，但这份登记表就是工作树里的 `data/benchmark/withheld_registry.json`。谁能修改这个文件，谁就能决定可以读取哪份原文。复现脚本用临时 git 仓库和合成文本：在工作树登记表里加一条未经审查的条目 `secret`，让它指向同一提交里的另一个合成文件，然后带授权运行 `archive-extract --only secret`。旧代码返回 0，并写出 `secret.texts.jsonl`。修复后返回 2，报错“the working-tree registry … differs from the trusted registry”，不读取原文，也不写出任何文件。
+
+### 14.2 契约
+
+- **信任锚**：`app.benchmark.withheld.TRUSTED_REGISTRY` 是代码中固定的 `RegistryAnchor`。它记录登记表路径、完整提交号、该提交中登记表的 git blob id，以及内容的 SHA-256。锚只能通过经审查的代码改动更新。调用方没有任何参数、CLI 选项或环境变量可以另指版本：`archive_extract` 的签名不变，`trusted_registry()` 不接受参数。
+- **读取与核对**：`trusted_registry()` 只读本地对象库，使用与归档读取相同的本地只读 git 设置。依次核对：
+  1. `rev-parse {commit}:{path}` 等于锚定的 blob id；
+  2. `cat-file blob` 读出的内容重新计算后，blob id 和 SHA-256 都与锚一致；
+  3. 解析为登记条目；
+  4. 工作树中的登记表必须与受信内容逐字节相同。
+  不是简单比较工作树与当前 HEAD，所以把未经审查的条目提交到新的 commit 也无法通过。
+- **拒绝条件**：工作树登记表被修改、新增了条目（无论是否提交）、被删除或被替换时一律拒绝。错误信息指向本节的更新流程。锚定的 commit 或 blob 不在本地（浅克隆、部分克隆、历史被改写）时同样拒绝，不进行任何 fetch。
+- **检查顺序**：guard 依次检查授权 → 自动化环境 → 选中集合非空 → 完整提交号格式 → 读取受信登记表 → 每个选中 artifact 必须逐字段等于受信条目 → commit 必须等于登记的 `original_commit`。全部检查都在读取任何原文、创建任何输出之前完成。CLI 先按工作树登记表筛选 `--only`，再调用同一个 `archive_extract`，所以两条入口受同一个检查约束。
+- **保留不变**：第五、六轮的显式授权、CI 禁止、git 本地只读、缺失 blob 时报错且不留输出、只接受外部恢复输入等约束都没有改动。本轮没有新增任何自动恢复行为。
+
+### 14.3 受信登记表的更新流程
+
+1. 在一个普通的 PR 中修改登记表，并提交审查；
+2. 审查通过、提交合入后，在**另一个**经审查的代码改动中，把 `TRUSTED_REGISTRY` 的 `commit`、`blob`、`sha256` 更新为该提交中登记表的值。可以用以下命令获取：`git rev-parse <commit>:data/benchmark/withheld_registry.json` 和 `git show <commit>:data/benchmark/withheld_registry.json | sha256sum`；
+3. 在锚更新合入之前，`archive-extract` 会一直拒绝运行。这是预期行为。
+
+测试 `test_the_committed_registry_is_the_anchored_one` 会检查当前锚与仓库中的登记表一致。如果只改了登记表、没有更新锚，或者反过来，CI 会失败。
+
+### 14.4 威胁模型与能力边界
+
+这个机制防止的情形是：正常使用的工具（CLI 和库函数）因为数据登记表被篡改（工作树中修改、追加未批准条目，或在别的提交里替换）而去读取未经批准的原文。它依赖的前提是：执行检查的程序本身是可信的，代码中的锚经过了审查。
+
+它**不能**保证以下情形：
+
+- 能运行任意 Python 代码的人可以直接调用 git、修改模块属性（例如替换 `TRUSTED_REGISTRY`），或改写检查程序本身；
+- 被篡改的工具代码本身。
+
+这两类问题需要靠代码审查、分支保护和访问控制解决，不在本机制的范围之内。测试中通过替换锚来构造临时仓库，正是第一种情形的一个示例。
+
+### 14.5 测试
+
+新增 `backend/tests/unit/test_withheld_trusted_registry.py`（18 个用例），只用合成文本和临时 git 仓库：
+
+- 合法的受信登记表：CLI 和直接调用都成功；
+- 工作树登记表中的 `original_path`、`original_sha256`、`original_commit`、`texts_path`、`withheld_path` 分别被改动；
+- 未提交的新条目；
+- 在后续提交中加入的未批准条目；
+- 工作树登记表被删除；
+- 合法与伪造的 artifact 混合，两种顺序；
+- 锚的 blob、commit、sha256、path 分别失配；
+- 锚指向不含登记表的提交；
+- `git_blob_id` 与 `git hash-object` 一致；
+- 调用方不能另指版本：检查函数签名和 CLI 选项；
+- 真实锚与已提交的登记表一致。
+
+拒绝类用例都同时检查两点：没有读取任何原文（git 参数和文件读取被监视），输出目录没有被创建。
+
+`test_withheld_archive_guard.py` 改为先提交合成登记表并钉住锚。透传检查现在包含读取受信登记表的两次本地 git 调用。部分克隆、缺失 blob 等原有用例保持不变。
+
+在 `adccc65` 上，新测试文件在导入阶段就会失败，因为 `RegistryAnchor` 和 `trusted_registry_entries` 都不存在。行为上的差异由 §14.1 的复现脚本给出。在 `CI=true GITHUB_ACTIONS=true` 下运行，这组测试与原有的 withheld 测试同样全部通过。

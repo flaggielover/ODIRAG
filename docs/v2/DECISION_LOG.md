@@ -276,3 +276,4 @@
 - **未做**：没有恢复真实原文，没有扩展不设边界的扫描，没有改写历史。
 
 - 第六轮补充：归档条件集中到 `require_archive_extract_allowed`，由 `archive_extract()` 在函数入口执行，直接调用与 CLI 受同样约束。`CI`、`GITHUB_ACTIONS` 按变量是否存在判断，空值也拒绝。git 另加 `GIT_ALLOW_PROTOCOL=none`。先核对全部 artifact 再写出，被拒绝时不留输出（DATA_GOVERNANCE.md §13）。独立审查后又补了三处：只接受已提交登记表中的 artifact；`withhold --write-texts` 需要显式授权；暴露扫描的 git 调用只读本地对象库（§13.4）。
+- 第七轮补充：归档只信任代码中固定的登记表锚 `TRUSTED_REGISTRY`。锚记录完整提交号、git blob id 和 SHA-256，从本地对象库读取并核对。工作树登记表只要与受信内容不同就拒绝。调用方不能另指版本。锚只能通过经审查的代码改动更新。威胁模型写明：这个机制防止正常工具信任被篡改的数据登记表，但不能对抗任意代码执行或被篡改的工具本身（DATA_GOVERNANCE.md §14）。

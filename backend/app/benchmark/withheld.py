@@ -292,19 +292,20 @@ def require_archive_extract_allowed(
     commit: str,
     authorized_local_use: object,
     environ: Mapping[str, str],
-    registered: Sequence[WithheldArtifact],
+    registered: Callable[[], Sequence[WithheldArtifact]],
 ) -> None:
     """Raise unless an archive extraction of ``artifacts`` at ``commit`` may run.
 
-    Checked, in this order, before any git call, read of original text or write:
+    Checked, in this order, before any read of original text or write:
 
     * the operator's explicit authorisation;
     * no CI or release automation (:data:`AUTOMATION_ENV_VARS`, by presence);
-    * at least one artifact is selected, and every one is an entry of the
-      committed registry (``registered``), field for field: a caller-built
-      artifact naming another path, commit or hash is refused;
-    * ``commit`` is a full commit id and equals every selected artifact's
-      registered ``original_commit``.
+    * at least one artifact is selected, and ``commit`` is a full commit id;
+    * ``registered()`` - the TRUSTED registry, verified against
+      :data:`TRUSTED_REGISTRY` (round 7); it is only called once the checks
+      above have passed, so a refused call runs no git at all;
+    * every selected artifact is an entry of that registry, field for field;
+    * ``commit`` equals every selected artifact's registered ``original_commit``.
     """
 
     require_authorized_local_use(authorized_local_use, operation="archive-extract")
@@ -316,14 +317,15 @@ def require_archive_extract_allowed(
         )
     if not artifacts:
         raise WithheldTextError("archive-extract: no registered artifact selected")
-    for artifact in artifacts:
-        if artifact not in registered:
-            raise WithheldTextError(
-                f"archive-extract: {getattr(artifact, 'name', artifact)!r} is not an entry of "
-                "the committed withheld registry"
-            )
     if not isinstance(commit, str) or not _FULL_COMMIT.fullmatch(commit):
         raise WithheldTextError("archive-extract needs the full registered commit id")
+    trusted = registered()
+    for artifact in artifacts:
+        if artifact not in trusted:
+            raise WithheldTextError(
+                f"archive-extract: {getattr(artifact, 'name', artifact)!r} is not an entry of "
+                "the trusted withheld registry"
+            )
     for artifact in artifacts:
         if commit != artifact.original_commit:
             raise WithheldTextError(
@@ -332,6 +334,54 @@ def require_archive_extract_allowed(
 
 
 DEFAULT_REGISTRY = "data/evaluation/v2/legacy_phase_j/withheld.json"
+
+
+# --------------------------------------------------------------------------- #
+# Trusted registry (round 7). The registry in the working tree is an ordinary,
+# editable file, so it cannot be what authorises an archive read of unreleased
+# text. The anchor below fixes the reviewed registry by commit, git blob id and
+# content sha256. It is code: changing it is a reviewed change, and no caller,
+# argument or environment variable can substitute another version. The archive
+# operation reads the anchored blob from the local object store, checks both
+# hashes, and refuses while the working-tree registry differs from it.
+#
+# Threat model: this keeps the normal tools from trusting a registry that was
+# edited, extended or replaced (in the working tree or in a later commit). It is
+# no protection against code that is itself modified, or against arbitrary
+# Python run with the user's rights; nothing in this file claims that.
+
+
+@dataclass(frozen=True)
+class RegistryAnchor:
+    path: str  # repository-relative path of the registry
+    commit: str  # full id of the reviewed commit that holds it
+    blob: str  # git object id of the registry file in that commit
+    sha256: str  # sha256 of the registry bytes
+
+
+TRUSTED_REGISTRY = RegistryAnchor(
+    path=DEFAULT_REGISTRY,
+    commit="d5ccb721914955791a8c75516a26f38e8340f26f",
+    blob="b07403626d24b7c16d0cb2b7d7c9c455d09e3a8d",
+    sha256="57048030d254b69731096bd81a3c7767da8575b77ae93dd0d20acaf696005356",
+)
+
+
+def git_blob_id(raw: bytes, *, length: int = 40) -> str:
+    """The git object id of a blob with these bytes (SHA-1, or SHA-256 repositories)."""
+
+    digest = hashlib.sha1 if length == 40 else hashlib.sha256
+    return digest(b"blob %d\x00" % len(raw) + raw).hexdigest()
+
+
+def trusted_registry_entries(raw: bytes, anchor: RegistryAnchor) -> list[WithheldArtifact]:
+    """Parse ``raw`` as the trusted registry, after checking it is the anchored one."""
+
+    if git_blob_id(raw, length=len(anchor.blob)) != anchor.blob:
+        raise WithheldTextError("trusted registry: the blob does not hash to the anchored id")
+    if hashlib.sha256(raw).hexdigest() != anchor.sha256:
+        raise WithheldTextError("trusted registry: the content sha256 is not the anchored one")
+    return load_registry(raw.decode("utf-8"))
 
 
 def readable_source(

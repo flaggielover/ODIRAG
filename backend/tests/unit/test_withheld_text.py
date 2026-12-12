@@ -15,6 +15,7 @@ import pytest
 
 from app.benchmark.withheld import (
     PLACEHOLDER_PREFIX,
+    RegistryAnchor,
     WithheldTextError,
     load_registry,
     restore,
@@ -306,6 +307,17 @@ def test_archive_extract_then_restore_reproduces_a_synthetic_original(
         ),
         encoding="utf-8",
     )
+    # The reviewed registry is committed and pinned as the trust anchor.
+    git("add", "registry.json")
+    git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "r")
+    raw = registry.read_bytes()
+    anchor = RegistryAnchor(
+        path="registry.json",
+        commit=git("rev-parse", "HEAD"),
+        blob=git("rev-parse", "HEAD:registry.json"),
+        sha256=hashlib.sha256(raw).hexdigest(),
+    )
+    monkeypatch.setattr(tool, "TRUSTED_REGISTRY", anchor)
     original.unlink()
     monkeypatch.setattr(tool, "REPO", repo)
     monkeypatch.setattr(tool, "REGISTRY", registry)

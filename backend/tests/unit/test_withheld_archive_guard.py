@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import hashlib
 import importlib.util
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -24,6 +26,7 @@ from app.benchmark.withheld import (
     AUTOMATION_ENV_VARS,
     GIT_LOCAL_ONLY_CONFIG,
     GIT_LOCAL_ONLY_ENV,
+    RegistryAnchor,
     WithheldArtifact,
     WithheldTextError,
     automation_markers,
@@ -86,6 +89,22 @@ def _registry(repo: Path, commit: str, names: list[str]) -> Path:
     return registry
 
 
+def _trust(monkeypatch: pytest.MonkeyPatch, tool: ModuleType, repo: Path) -> RegistryAnchor:
+    """Commit the registry (the reviewed version) and pin it as the trust anchor."""
+
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "r")
+    raw = (repo / "registry.json").read_bytes()
+    anchor = RegistryAnchor(
+        path="registry.json",
+        commit=_git(repo, "rev-parse", "HEAD"),
+        blob=_git(repo, "rev-parse", "HEAD:registry.json"),
+        sha256=hashlib.sha256(raw).hexdigest(),
+    )
+    monkeypatch.setattr(tool, "TRUSTED_REGISTRY", anchor)
+    return anchor
+
+
 @pytest.fixture
 def archive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """A synthetic repository whose pinned commit holds ``data/a.json``."""
@@ -101,10 +120,13 @@ def archive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     tool = _tool()
     monkeypatch.setattr(tool, "REPO", repo)
     monkeypatch.setattr(tool, "REGISTRY", registry)
+    anchor = _trust(monkeypatch, tool, repo)
     return {
         "tool": tool,
         "repo": repo,
         "commit": commit,
+        "anchor": anchor,
+        "registry": registry,
         "artifacts": load_registry(registry.read_text(encoding="utf-8")),
         "out": tmp_path / "texts",
     }
@@ -132,6 +154,32 @@ def _forbid_git_and_reads(monkeypatch: pytest.MonkeyPatch, tool: ModuleType) -> 
 
     monkeypatch.setattr(Path, "read_text", spy)
     return reads
+
+
+def _watch_original_reads(monkeypatch: pytest.MonkeyPatch, tool: ModuleType) -> list[str]:
+    """Allow git, but record every git call or file read that touches an original."""
+
+    touched: list[str] = []
+    real_run = subprocess.run
+
+    def run(argv: list[str], **kwargs: Any) -> Any:
+        if any(
+            str(part).startswith(("data/", "HEAD:data/")) or ":data/" in str(part) for part in argv
+        ):
+            touched.append(" ".join(map(str, argv)))
+        return real_run(argv, **kwargs)
+
+    monkeypatch.setattr(tool.subprocess, "run", run)
+    original = Path.read_text
+
+    def spy(self: Path, *args: Any, **kwargs: Any) -> str:
+        name = self.name
+        if name.endswith(".json") and name not in {"registry.json"} and ".withheld." not in name:
+            touched.append(str(self))
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", spy)
+    return touched
 
 
 def _direct(archive: dict[str, Any], **overrides: Any) -> Any:
@@ -218,7 +266,13 @@ def test_a_direct_call_needs_an_explicit_authorisation(
 def test_only_the_full_registered_commit_is_accepted(
     archive: dict[str, Any], monkeypatch: pytest.MonkeyPatch, commit: Any
 ) -> None:
-    reads = _forbid_git_and_reads(monkeypatch, archive["tool"])
+    well_formed = isinstance(commit, str) and bool(
+        re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", commit)
+    )
+    if well_formed:  # passes the format check: the trusted registry is read, no original
+        reads = _watch_original_reads(monkeypatch, archive["tool"])
+    else:
+        reads = _forbid_git_and_reads(monkeypatch, archive["tool"])
     with pytest.raises(WithheldTextError, match="commit"):
         _direct(archive, commit=commit)
     if commit is not None:
@@ -262,6 +316,7 @@ def test_a_missing_local_blob_leaves_no_output(
     tool = _tool()
     monkeypatch.setattr(tool, "REPO", repo)
     monkeypatch.setattr(tool, "REGISTRY", registry)
+    _trust(monkeypatch, tool, repo)
     out = tmp_path / "texts"
     artifacts = load_registry(registry.read_text(encoding="utf-8"))
     with pytest.raises(WithheldTextError, match="not in the local object store"):
@@ -285,12 +340,15 @@ def test_git_runs_with_every_transport_disallowed(
 
     monkeypatch.setattr(archive["tool"].subprocess, "run", spy)
     assert _direct(archive) == 0
-    ((argv, env),) = calls
-    assert argv[:3] == ["git", "-c", "protocol.allow=never"]
-    assert argv[-3:-1] == ["cat-file", "blob"]
-    for name, value in GIT_LOCAL_ONLY_ENV.items():
-        assert env[name] == value
-    assert env["GIT_ALLOW_PROTOCOL"] == "none" and env["GIT_NO_LAZY_FETCH"] == "1"
+    # the trusted registry (rev-parse, cat-file of its blob), then the original
+    assert len(calls) == 3
+    for argv, env in calls:
+        assert argv[:3] == ["git", "-c", "protocol.allow=never"]
+        for name, value in GIT_LOCAL_ONLY_ENV.items():
+            assert env[name] == value
+    assert calls[0][0][-1] == f"{archive['anchor'].commit}:registry.json"
+    assert calls[1][0][-2:] == ["blob", archive["anchor"].blob]
+    assert calls[2][0][-2:] == ["blob", f"{archive['commit']}:data/a.json"]
 
 
 def test_a_partial_clone_never_fetches_the_missing_original(
@@ -327,13 +385,15 @@ def test_a_partial_clone_never_fetches_the_missing_original(
         counts = dict(line.split(": ") for line in _git(clone, "count-objects", "-v").splitlines())
         return int(counts["count"]) + int(counts["in-pack"])
 
-    before = objects()
     (clone / "data").mkdir()
     registry = _registry(clone, commit, ["a"])
     tool = _tool()
     monkeypatch.setattr(tool, "REPO", clone)
     monkeypatch.setattr(tool, "REGISTRY", registry)
     out = tmp_path / "texts"
+    _git(clone, "reset", "-q")  # a no-checkout clone: start from an empty index
+    _trust(monkeypatch, tool, clone)
+    before = objects()
     artifacts = load_registry(registry.read_text(encoding="utf-8"))
     with pytest.raises(WithheldTextError, match="nothing is fetched"):
         tool.archive_extract(artifacts, commit=commit, texts_dir=out, authorized_local_use=True)
@@ -354,7 +414,7 @@ def test_the_guard_checks_authorisation_before_the_environment() -> None:
         keep_sha256=frozenset(),
         values_withheld=0,
     )
-    allowed = {"commit": "a" * 40, "registered": [artifact]}
+    allowed = {"commit": "a" * 40, "registered": lambda: [artifact]}
     with pytest.raises(WithheldTextError, match="authorized_local_use"):
         require_archive_extract_allowed(
             [artifact], authorized_local_use=False, environ={"CI": ""}, **allowed
@@ -364,10 +424,23 @@ def test_the_guard_checks_authorisation_before_the_environment() -> None:
             [artifact], authorized_local_use=True, environ={"CI": ""}, **allowed
         )
     require_archive_extract_allowed([artifact], authorized_local_use=True, environ={}, **allowed)
-    with pytest.raises(WithheldTextError, match="not an entry of the committed"):
+    with pytest.raises(WithheldTextError, match="not an entry of the trusted"):
         require_archive_extract_allowed(
-            [artifact], commit="a" * 40, authorized_local_use=True, environ={}, registered=[]
+            [artifact], commit="a" * 40, authorized_local_use=True, environ={}, registered=list
         )
+
+    def never() -> list[WithheldArtifact]:
+        raise AssertionError("the registry is read only after the cheap checks")
+
+    for refused in ({"authorized_local_use": False}, {"environ": {"CI": "0"}}, {"commit": "HEAD"}):
+        kwargs: dict[str, Any] = {
+            "commit": "a" * 40,
+            "authorized_local_use": True,
+            "environ": {},
+            "registered": never,
+        } | refused
+        with pytest.raises(WithheldTextError):
+            require_archive_extract_allowed([artifact], **kwargs)
 
 
 # ------------------------------------------- round 6 review: other direct paths
@@ -386,8 +459,8 @@ def test_a_direct_call_accepts_only_artifacts_of_the_committed_registry(
     # A caller-built artifact pinned to the registered commit but naming another
     # file (or anything else) is refused before git, reads or output.
     forged = [dataclasses.replace(archive["artifacts"][0], **change)]
-    reads = _forbid_git_and_reads(monkeypatch, archive["tool"])
-    with pytest.raises(WithheldTextError, match="not an entry of the committed"):
+    reads = _watch_original_reads(monkeypatch, archive["tool"])
+    with pytest.raises(WithheldTextError, match="not an entry of the trusted"):
         archive["tool"].archive_extract(
             forged, commit=archive["commit"], texts_dir=archive["out"], authorized_local_use=True
         )
