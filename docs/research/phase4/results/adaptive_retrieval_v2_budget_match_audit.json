@@ -1,0 +1,1953 @@
+{
+ "audit": "adaptive-retrieval-budget-match-v1",
+ "files": [
+  {
+   "source": {
+    "file": "adaptive_retrieval_v2_inputs-1.0.0.json",
+    "sha256": "803cc4a4d71ab63500e813b800fc6802e4df8be3960b0cb0e13d5b3c112a24e7",
+    "experiment": "adaptive-retrieval-offline-v2",
+    "lineage": {
+     "commit": "de6036f9c9d9616ef222302240a99d08bbb01dba",
+     "dirty": false
+    },
+    "condition": "passage/distractors"
+   },
+   "mcnemar": "exact McNemar on per-query pairs is descriptive only: it treats queries as independent, and queries in a set share documents (see clusters)",
+   "sets": {
+    "candidate_answerable": {
+     "queries": 53,
+     "clusters": 27,
+     "comparisons": [
+      {
+       "strategy": "adaptive_all",
+       "control": "fixed_matched_kc[adaptive_all]",
+       "held_equal": "final k per query; candidate budget approximately (see candidate_budget)",
+       "held_equal_as_recorded": "final k and total candidates per query",
+       "all_queries": {
+        "doc_complete": {
+         "n": 53,
+         "clusters": 27,
+         "only_control": 0,
+         "only_strategy": 1,
+         "mcnemar_exact_p": 1.0,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.0189,
+          "low": 0.0,
+          "high": 0.0556,
+          "iterations": 10000,
+          "clusters": 27
+         }
+        },
+        "chunk_complete": {
+         "n": 53,
+         "clusters": 27,
+         "only_control": 0,
+         "only_strategy": 3,
+         "mcnemar_exact_p": 0.25,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.0566,
+          "low": 0.0,
+          "high": 0.1034,
+          "iterations": 10000,
+          "clusters": 27
+         }
+        }
+       },
+       "candidate_budget": {
+        "match": "approximate (per-channel ceil, at least final k, at most MAX_CANDIDATES)",
+        "queries": 53,
+        "exact": 48,
+        "not_exact": 5,
+        "difference_min": -57,
+        "difference_max": 1,
+        "abs_difference_mean": 2.358,
+        "not_exact_queries": [
+         {
+          "query_id": "cand-v1-smart-factory-levels",
+          "strategy": 240,
+          "control": 183,
+          "difference": -57
+         },
+         {
+          "query_id": "cand-v1-chengyu-market",
+          "strategy": 197,
+          "control": 198,
+          "difference": 1
+         },
+         {
+          "query_id": "cand-v1-air-lineage",
+          "strategy": 297,
+          "control": 298,
+          "difference": 1
+         },
+         {
+          "query_id": "cand-v1-selfbuilt-under-construction",
+          "strategy": 108,
+          "control": 70,
+          "difference": -38
+         },
+         {
+          "query_id": "cand-v1-selfbuilt-use-change",
+          "strategy": 120,
+          "control": 92,
+          "difference": -28
+         }
+        ]
+       },
+       "exact_budget_only": {
+        "queries": 48,
+        "doc_complete": {
+         "n": 48,
+         "clusters": 26,
+         "only_control": 0,
+         "only_strategy": 1,
+         "mcnemar_exact_p": 1.0,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.0208,
+          "low": 0.0,
+          "high": 0.06,
+          "iterations": 10000,
+          "clusters": 26
+         }
+        },
+        "chunk_complete": {
+         "n": 48,
+         "clusters": 26,
+         "only_control": 0,
+         "only_strategy": 3,
+         "mcnemar_exact_p": 0.25,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.0625,
+          "low": 0.0,
+          "high": 0.1129,
+          "iterations": 10000,
+          "clusters": 26
+         }
+        }
+       }
+      },
+      {
+       "strategy": "adaptive_all-iterative",
+       "control": "fixed_matched_kc[adaptive_all-iterative]",
+       "held_equal": "final k per query; candidate budget approximately (see candidate_budget)",
+       "held_equal_as_recorded": "final k and total candidates per query",
+       "all_queries": {
+        "doc_complete": {
+         "n": 53,
+         "clusters": 27,
+         "only_control": 0,
+         "only_strategy": 1,
+         "mcnemar_exact_p": 1.0,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.0189,
+          "low": 0.0,
+          "high": 0.0556,
+          "iterations": 10000,
+          "clusters": 27
+         }
+        },
+        "chunk_complete": {
+         "n": 53,
+         "clusters": 27,
+         "only_control": 0,
+         "only_strategy": 3,
+         "mcnemar_exact_p": 0.25,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.0566,
+          "low": 0.0,
+          "high": 0.1034,
+          "iterations": 10000,
+          "clusters": 27
+         }
+        }
+       },
+       "candidate_budget": {
+        "match": "approximate (per-channel ceil, at least final k, at most MAX_CANDIDATES)",
+        "queries": 53,
+        "exact": 48,
+        "not_exact": 5,
+        "difference_min": -37,
+        "difference_max": 1,
+        "abs_difference_mean": 1.264,
+        "not_exact_queries": [
+         {
+          "query_id": "cand-v1-smart-factory-levels",
+          "strategy": 200,
+          "control": 163,
+          "difference": -37
+         },
+         {
+          "query_id": "cand-v1-chengyu-market",
+          "strategy": 177,
+          "control": 178,
+          "difference": 1
+         },
+         {
+          "query_id": "cand-v1-air-lineage",
+          "strategy": 297,
+          "control": 298,
+          "difference": 1
+         },
+         {
+          "query_id": "cand-v1-selfbuilt-under-construction",
+          "strategy": 72,
+          "control": 52,
+          "difference": -20
+         },
+         {
+          "query_id": "cand-v1-selfbuilt-use-change",
+          "strategy": 80,
+          "control": 72,
+          "difference": -8
+         }
+        ]
+       },
+       "exact_budget_only": {
+        "queries": 48,
+        "doc_complete": {
+         "n": 48,
+         "clusters": 26,
+         "only_control": 0,
+         "only_strategy": 1,
+         "mcnemar_exact_p": 1.0,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.0208,
+          "low": 0.0,
+          "high": 0.06,
+          "iterations": 10000,
+          "clusters": 26
+         }
+        },
+        "chunk_complete": {
+         "n": 48,
+         "clusters": 26,
+         "only_control": 0,
+         "only_strategy": 3,
+         "mcnemar_exact_p": 0.25,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.0625,
+          "low": 0.0,
+          "high": 0.1129,
+          "iterations": 10000,
+          "clusters": 26
+         }
+        }
+       }
+      },
+      {
+       "strategy": "+iterative",
+       "control": "fixed_matched_kc[+iterative]",
+       "held_equal": "final k per query; candidate budget approximately (see candidate_budget)",
+       "held_equal_as_recorded": "final k and total candidates per query",
+       "all_queries": {
+        "doc_complete": {
+         "n": 53,
+         "clusters": 27,
+         "only_control": 0,
+         "only_strategy": 0,
+         "mcnemar_exact_p": 1.0,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.0,
+          "low": 0.0,
+          "high": 0.0,
+          "iterations": 10000,
+          "clusters": 27
+         }
+        },
+        "chunk_complete": {
+         "n": 53,
+         "clusters": 27,
+         "only_control": 0,
+         "only_strategy": 0,
+         "mcnemar_exact_p": 1.0,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.0,
+          "low": 0.0,
+          "high": 0.0,
+          "iterations": 10000,
+          "clusters": 27
+         }
+        }
+       },
+       "candidate_budget": {
+        "match": "approximate (per-channel ceil, at least final k, at most MAX_CANDIDATES)",
+        "queries": 53,
+        "exact": 51,
+        "not_exact": 2,
+        "difference_min": -20,
+        "difference_max": 0,
+        "abs_difference_mean": 0.528,
+        "not_exact_queries": [
+         {
+          "query_id": "cand-v1-selfbuilt-under-construction",
+          "strategy": 72,
+          "control": 52,
+          "difference": -20
+         },
+         {
+          "query_id": "cand-v1-selfbuilt-use-change",
+          "strategy": 80,
+          "control": 72,
+          "difference": -8
+         }
+        ]
+       },
+       "exact_budget_only": {
+        "queries": 51,
+        "doc_complete": {
+         "n": 51,
+         "clusters": 27,
+         "only_control": 0,
+         "only_strategy": 0,
+         "mcnemar_exact_p": 1.0,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.0,
+          "low": 0.0,
+          "high": 0.0,
+          "iterations": 10000,
+          "clusters": 27
+         }
+        },
+        "chunk_complete": {
+         "n": 51,
+         "clusters": 27,
+         "only_control": 0,
+         "only_strategy": 0,
+         "mcnemar_exact_p": 1.0,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.0,
+          "low": 0.0,
+          "high": 0.0,
+          "iterations": 10000,
+          "clusters": 27
+         }
+        }
+       }
+      },
+      {
+       "strategy": "+decomposition",
+       "control": "fixed_matched_kc[+decomposition]",
+       "held_equal": "final k per query; candidate budget approximately (see candidate_budget)",
+       "held_equal_as_recorded": "final k and total candidates",
+       "all_queries": {
+        "doc_complete": {
+         "n": 53,
+         "clusters": 27,
+         "only_control": 0,
+         "only_strategy": 1,
+         "mcnemar_exact_p": 1.0,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.0189,
+          "low": 0.0,
+          "high": 0.0588,
+          "iterations": 10000,
+          "clusters": 27
+         }
+        },
+        "chunk_complete": {
+         "n": 53,
+         "clusters": 27,
+         "only_control": 0,
+         "only_strategy": 0,
+         "mcnemar_exact_p": 1.0,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.0,
+          "low": 0.0,
+          "high": 0.0,
+          "iterations": 10000,
+          "clusters": 27
+         }
+        }
+       },
+       "candidate_budget": {
+        "match": "approximate (per-channel ceil, at least final k, at most MAX_CANDIDATES)",
+        "queries": 53,
+        "exact": 49,
+        "not_exact": 4,
+        "difference_min": -2,
+        "difference_max": 1,
+        "abs_difference_mean": 0.094,
+        "not_exact_queries": [
+         {
+          "query_id": "cand-v1-rnd-vs-aid-compare",
+          "strategy": 113,
+          "control": 114,
+          "difference": 1
+         },
+         {
+          "query_id": "cand-v1-chengyu-market",
+          "strategy": 117,
+          "control": 118,
+          "difference": 1
+         },
+         {
+          "query_id": "cand-v1-air-lineage",
+          "strategy": 117,
+          "control": 118,
+          "difference": 1
+         },
+         {
+          "query_id": "cand-v1-selfbuilt-under-construction",
+          "strategy": 36,
+          "control": 34,
+          "difference": -2
+         }
+        ]
+       },
+       "exact_budget_only": {
+        "queries": 49,
+        "doc_complete": {
+         "n": 49,
+         "clusters": 26,
+         "only_control": 0,
+         "only_strategy": 0,
+         "mcnemar_exact_p": 1.0,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.0,
+          "low": 0.0,
+          "high": 0.0,
+          "iterations": 10000,
+          "clusters": 26
+         }
+        },
+        "chunk_complete": {
+         "n": 49,
+         "clusters": 26,
+         "only_control": 0,
+         "only_strategy": 0,
+         "mcnemar_exact_p": 1.0,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.0,
+          "low": 0.0,
+          "high": 0.0,
+          "iterations": 10000,
+          "clusters": 26
+         }
+        }
+       }
+      }
+     ]
+    },
+    "candidate_unanswerable": {
+     "queries": 8,
+     "clusters": 8,
+     "comparisons": [
+      {
+       "strategy": "adaptive_all",
+       "control": "fixed_matched_kc[adaptive_all]",
+       "held_equal": "final k per query; candidate budget approximately (see candidate_budget)",
+       "held_equal_as_recorded": "final k and total candidates per query",
+       "all_queries": {
+        "doc_complete": {
+         "n": 8,
+         "clusters": 8,
+         "only_control": 0,
+         "only_strategy": 0,
+         "mcnemar_exact_p": 1.0,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.0,
+          "low": 0.0,
+          "high": 0.0,
+          "iterations": 10000,
+          "clusters": 8
+         }
+        },
+        "chunk_complete": null
+       },
+       "candidate_budget": {
+        "match": "approximate (per-channel ceil, at least final k, at most MAX_CANDIDATES)",
+        "queries": 8,
+        "exact": 8,
+        "not_exact": 0,
+        "difference_min": 0,
+        "difference_max": 0,
+        "abs_difference_mean": 0,
+        "not_exact_queries": []
+       },
+       "exact_budget_only": {
+        "queries": 8,
+        "doc_complete": {
+         "n": 8,
+         "clusters": 8,
+         "only_control": 0,
+         "only_strategy": 0,
+         "mcnemar_exact_p": 1.0,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.0,
+          "low": 0.0,
+          "high": 0.0,
+          "iterations": 10000,
+          "clusters": 8
+         }
+        },
+        "chunk_complete": null
+       }
+      },
+      {
+       "strategy": "adaptive_all-iterative",
+       "control": "fixed_matched_kc[adaptive_all-iterative]",
+       "held_equal": "final k per query; candidate budget approximately (see candidate_budget)",
+       "held_equal_as_recorded": "final k and total candidates per query",
+       "all_queries": {
+        "doc_complete": {
+         "n": 8,
+         "clusters": 8,
+         "only_control": 0,
+         "only_strategy": 0,
+         "mcnemar_exact_p": 1.0,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.0,
+          "low": 0.0,
+          "high": 0.0,
+          "iterations": 10000,
+          "clusters": 8
+         }
+        },
+        "chunk_complete": null
+       },
+       "candidate_budget": {
+        "match": "approximate (per-channel ceil, at least final k, at most MAX_CANDIDATES)",
+        "queries": 8,
+        "exact": 8,
+        "not_exact": 0,
+        "difference_min": 0,
+        "difference_max": 0,
+        "abs_difference_mean": 0,
+        "not_exact_queries": []
+       },
+       "exact_budget_only": {
+        "queries": 8,
+        "doc_complete": {
+         "n": 8,
+         "clusters": 8,
+         "only_control": 0,
+         "only_strategy": 0,
+         "mcnemar_exact_p": 1.0,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.0,
+          "low": 0.0,
+          "high": 0.0,
+          "iterations": 10000,
+          "clusters": 8
+         }
+        },
+        "chunk_complete": null
+       }
+      },
+      {
+       "strategy": "+iterative",
+       "control": "fixed_matched_kc[+iterative]",
+       "held_equal": "final k per query; candidate budget approximately (see candidate_budget)",
+       "held_equal_as_recorded": "final k and total candidates per query",
+       "all_queries": {
+        "doc_complete": {
+         "n": 8,
+         "clusters": 8,
+         "only_control": 0,
+         "only_strategy": 0,
+         "mcnemar_exact_p": 1.0,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.0,
+          "low": 0.0,
+          "high": 0.0,
+          "iterations": 10000,
+          "clusters": 8
+         }
+        },
+        "chunk_complete": null
+       },
+       "candidate_budget": {
+        "match": "approximate (per-channel ceil, at least final k, at most MAX_CANDIDATES)",
+        "queries": 8,
+        "exact": 8,
+        "not_exact": 0,
+        "difference_min": 0,
+        "difference_max": 0,
+        "abs_difference_mean": 0,
+        "not_exact_queries": []
+       },
+       "exact_budget_only": {
+        "queries": 8,
+        "doc_complete": {
+         "n": 8,
+         "clusters": 8,
+         "only_control": 0,
+         "only_strategy": 0,
+         "mcnemar_exact_p": 1.0,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.0,
+          "low": 0.0,
+          "high": 0.0,
+          "iterations": 10000,
+          "clusters": 8
+         }
+        },
+        "chunk_complete": null
+       }
+      },
+      {
+       "strategy": "+decomposition",
+       "control": "fixed_matched_kc[+decomposition]",
+       "held_equal": "final k per query; candidate budget approximately (see candidate_budget)",
+       "held_equal_as_recorded": "final k and total candidates",
+       "all_queries": {
+        "doc_complete": {
+         "n": 8,
+         "clusters": 8,
+         "only_control": 0,
+         "only_strategy": 0,
+         "mcnemar_exact_p": 1.0,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.0,
+          "low": 0.0,
+          "high": 0.0,
+          "iterations": 10000,
+          "clusters": 8
+         }
+        },
+        "chunk_complete": null
+       },
+       "candidate_budget": {
+        "match": "approximate (per-channel ceil, at least final k, at most MAX_CANDIDATES)",
+        "queries": 8,
+        "exact": 8,
+        "not_exact": 0,
+        "difference_min": 0,
+        "difference_max": 0,
+        "abs_difference_mean": 0,
+        "not_exact_queries": []
+       },
+       "exact_budget_only": {
+        "queries": 8,
+        "doc_complete": {
+         "n": 8,
+         "clusters": 8,
+         "only_control": 0,
+         "only_strategy": 0,
+         "mcnemar_exact_p": 1.0,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.0,
+          "low": 0.0,
+          "high": 0.0,
+          "iterations": 10000,
+          "clusters": 8
+         }
+        },
+        "chunk_complete": null
+       }
+      }
+     ]
+    },
+    "compound_generated": {
+     "queries": 30,
+     "clusters": 3,
+     "comparisons": [
+      {
+       "strategy": "adaptive_all",
+       "control": "fixed_matched_kc[adaptive_all]",
+       "held_equal": "final k per query; candidate budget approximately (see candidate_budget)",
+       "held_equal_as_recorded": "final k and total candidates per query",
+       "all_queries": {
+        "doc_complete": {
+         "n": 30,
+         "clusters": 3,
+         "only_control": 0,
+         "only_strategy": 2,
+         "mcnemar_exact_p": 0.5,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.0667,
+          "low": 0.0,
+          "high": 1.0,
+          "iterations": 10000,
+          "clusters": 3
+         }
+        },
+        "chunk_complete": {
+         "n": 30,
+         "clusters": 3,
+         "only_control": 1,
+         "only_strategy": 8,
+         "mcnemar_exact_p": 0.039062,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.2333,
+          "low": 0.0,
+          "high": 1.0,
+          "iterations": 10000,
+          "clusters": 3
+         }
+        }
+       },
+       "candidate_budget": {
+        "match": "approximate (per-channel ceil, at least final k, at most MAX_CANDIDATES)",
+        "queries": 30,
+        "exact": 29,
+        "not_exact": 1,
+        "difference_min": 0,
+        "difference_max": 1,
+        "abs_difference_mean": 0.033,
+        "not_exact_queries": [
+         {
+          "query_id": "compound-04",
+          "strategy": 277,
+          "control": 278,
+          "difference": 1
+         }
+        ]
+       },
+       "exact_budget_only": {
+        "queries": 29,
+        "doc_complete": {
+         "n": 29,
+         "clusters": 2,
+         "only_control": 0,
+         "only_strategy": 1,
+         "mcnemar_exact_p": 1.0,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.0345,
+          "low": 0.0,
+          "high": 0.0357,
+          "iterations": 10000,
+          "clusters": 2
+         }
+        },
+        "chunk_complete": {
+         "n": 29,
+         "clusters": 2,
+         "only_control": 1,
+         "only_strategy": 7,
+         "mcnemar_exact_p": 0.070312,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.2069,
+          "low": 0.0,
+          "high": 0.2143,
+          "iterations": 10000,
+          "clusters": 2
+         }
+        }
+       }
+      },
+      {
+       "strategy": "adaptive_all-iterative",
+       "control": "fixed_matched_kc[adaptive_all-iterative]",
+       "held_equal": "final k per query; candidate budget approximately (see candidate_budget)",
+       "held_equal_as_recorded": "final k and total candidates per query",
+       "all_queries": {
+        "doc_complete": {
+         "n": 30,
+         "clusters": 3,
+         "only_control": 0,
+         "only_strategy": 2,
+         "mcnemar_exact_p": 0.5,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.0667,
+          "low": 0.0,
+          "high": 1.0,
+          "iterations": 10000,
+          "clusters": 3
+         }
+        },
+        "chunk_complete": {
+         "n": 30,
+         "clusters": 3,
+         "only_control": 0,
+         "only_strategy": 8,
+         "mcnemar_exact_p": 0.007812,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.2667,
+          "low": 0.0,
+          "high": 1.0,
+          "iterations": 10000,
+          "clusters": 3
+         }
+        }
+       },
+       "candidate_budget": {
+        "match": "approximate (per-channel ceil, at least final k, at most MAX_CANDIDATES)",
+        "queries": 30,
+        "exact": 29,
+        "not_exact": 1,
+        "difference_min": 0,
+        "difference_max": 1,
+        "abs_difference_mean": 0.033,
+        "not_exact_queries": [
+         {
+          "query_id": "compound-04",
+          "strategy": 217,
+          "control": 218,
+          "difference": 1
+         }
+        ]
+       },
+       "exact_budget_only": {
+        "queries": 29,
+        "doc_complete": {
+         "n": 29,
+         "clusters": 2,
+         "only_control": 0,
+         "only_strategy": 1,
+         "mcnemar_exact_p": 1.0,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.0345,
+          "low": 0.0,
+          "high": 0.0357,
+          "iterations": 10000,
+          "clusters": 2
+         }
+        },
+        "chunk_complete": {
+         "n": 29,
+         "clusters": 2,
+         "only_control": 0,
+         "only_strategy": 7,
+         "mcnemar_exact_p": 0.015625,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.2414,
+          "low": 0.0,
+          "high": 0.25,
+          "iterations": 10000,
+          "clusters": 2
+         }
+        }
+       }
+      },
+      {
+       "strategy": "+iterative",
+       "control": "fixed_matched_kc[+iterative]",
+       "held_equal": "final k per query; candidate budget approximately (see candidate_budget)",
+       "held_equal_as_recorded": "final k and total candidates per query",
+       "all_queries": {
+        "doc_complete": {
+         "n": 30,
+         "clusters": 3,
+         "only_control": 0,
+         "only_strategy": 6,
+         "mcnemar_exact_p": 0.03125,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.2,
+          "low": 0.0,
+          "high": 0.2143,
+          "iterations": 10000,
+          "clusters": 3
+         }
+        },
+        "chunk_complete": {
+         "n": 30,
+         "clusters": 3,
+         "only_control": 0,
+         "only_strategy": 6,
+         "mcnemar_exact_p": 0.03125,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.2,
+          "low": 0.0,
+          "high": 0.2143,
+          "iterations": 10000,
+          "clusters": 3
+         }
+        }
+       },
+       "candidate_budget": {
+        "match": "approximate (per-channel ceil, at least final k, at most MAX_CANDIDATES)",
+        "queries": 30,
+        "exact": 30,
+        "not_exact": 0,
+        "difference_min": 0,
+        "difference_max": 0,
+        "abs_difference_mean": 0,
+        "not_exact_queries": []
+       },
+       "exact_budget_only": {
+        "queries": 30,
+        "doc_complete": {
+         "n": 30,
+         "clusters": 3,
+         "only_control": 0,
+         "only_strategy": 6,
+         "mcnemar_exact_p": 0.03125,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.2,
+          "low": 0.0,
+          "high": 0.2143,
+          "iterations": 10000,
+          "clusters": 3
+         }
+        },
+        "chunk_complete": {
+         "n": 30,
+         "clusters": 3,
+         "only_control": 0,
+         "only_strategy": 6,
+         "mcnemar_exact_p": 0.03125,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.2,
+          "low": 0.0,
+          "high": 0.2143,
+          "iterations": 10000,
+          "clusters": 3
+         }
+        }
+       }
+      },
+      {
+       "strategy": "+decomposition",
+       "control": "fixed_matched_kc[+decomposition]",
+       "held_equal": "final k per query; candidate budget approximately (see candidate_budget)",
+       "held_equal_as_recorded": "final k and total candidates",
+       "all_queries": {
+        "doc_complete": {
+         "n": 30,
+         "clusters": 3,
+         "only_control": 0,
+         "only_strategy": 11,
+         "mcnemar_exact_p": 0.000977,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.3667,
+          "low": 0.0,
+          "high": 1.0,
+          "iterations": 10000,
+          "clusters": 3
+         }
+        },
+        "chunk_complete": {
+         "n": 30,
+         "clusters": 3,
+         "only_control": 0,
+         "only_strategy": 9,
+         "mcnemar_exact_p": 0.003906,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.3,
+          "low": 0.0,
+          "high": 1.0,
+          "iterations": 10000,
+          "clusters": 3
+         }
+        }
+       },
+       "candidate_budget": {
+        "match": "approximate (per-channel ceil, at least final k, at most MAX_CANDIDATES)",
+        "queries": 30,
+        "exact": 29,
+        "not_exact": 1,
+        "difference_min": 0,
+        "difference_max": 1,
+        "abs_difference_mean": 0.033,
+        "not_exact_queries": [
+         {
+          "query_id": "compound-04",
+          "strategy": 157,
+          "control": 158,
+          "difference": 1
+         }
+        ]
+       },
+       "exact_budget_only": {
+        "queries": 29,
+        "doc_complete": {
+         "n": 29,
+         "clusters": 2,
+         "only_control": 0,
+         "only_strategy": 10,
+         "mcnemar_exact_p": 0.001953,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.3448,
+          "low": 0.0,
+          "high": 0.3571,
+          "iterations": 10000,
+          "clusters": 2
+         }
+        },
+        "chunk_complete": {
+         "n": 29,
+         "clusters": 2,
+         "only_control": 0,
+         "only_strategy": 8,
+         "mcnemar_exact_p": 0.007812,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.2759,
+          "low": 0.0,
+          "high": 0.2857,
+          "iterations": 10000,
+          "clusters": 2
+         }
+        }
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "source": {
+    "file": "adaptive_retrieval_v2_inputs-1.1.0.json",
+    "sha256": "6fc6cfbef74fed891be9976ced07e5ac9544df1780175d22ae41f054b1fbcefd",
+    "experiment": "adaptive-retrieval-offline-v2",
+    "lineage": {
+     "commit": "de6036f9c9d9616ef222302240a99d08bbb01dba",
+     "dirty": false
+    },
+    "condition": "passage/distractors"
+   },
+   "mcnemar": "exact McNemar on per-query pairs is descriptive only: it treats queries as independent, and queries in a set share documents (see clusters)",
+   "sets": {
+    "candidate_answerable": {
+     "queries": 53,
+     "clusters": 27,
+     "comparisons": [
+      {
+       "strategy": "adaptive_all",
+       "control": "fixed_matched_kc[adaptive_all]",
+       "held_equal": "final k per query; candidate budget approximately (see candidate_budget)",
+       "held_equal_as_recorded": "final k and total candidates per query",
+       "all_queries": {
+        "doc_complete": {
+         "n": 53,
+         "clusters": 27,
+         "only_control": 0,
+         "only_strategy": 1,
+         "mcnemar_exact_p": 1.0,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.0189,
+          "low": 0.0,
+          "high": 0.0556,
+          "iterations": 10000,
+          "clusters": 27
+         }
+        },
+        "chunk_complete": {
+         "n": 53,
+         "clusters": 27,
+         "only_control": 0,
+         "only_strategy": 3,
+         "mcnemar_exact_p": 0.25,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.0566,
+          "low": 0.0,
+          "high": 0.1034,
+          "iterations": 10000,
+          "clusters": 27
+         }
+        }
+       },
+       "candidate_budget": {
+        "match": "approximate (per-channel ceil, at least final k, at most MAX_CANDIDATES)",
+        "queries": 53,
+        "exact": 48,
+        "not_exact": 5,
+        "difference_min": -57,
+        "difference_max": 1,
+        "abs_difference_mean": 2.358,
+        "not_exact_queries": [
+         {
+          "query_id": "cand-v1-smart-factory-levels",
+          "strategy": 240,
+          "control": 183,
+          "difference": -57
+         },
+         {
+          "query_id": "cand-v1-chengyu-market",
+          "strategy": 197,
+          "control": 198,
+          "difference": 1
+         },
+         {
+          "query_id": "cand-v1-air-lineage",
+          "strategy": 297,
+          "control": 298,
+          "difference": 1
+         },
+         {
+          "query_id": "cand-v1-selfbuilt-under-construction",
+          "strategy": 108,
+          "control": 70,
+          "difference": -38
+         },
+         {
+          "query_id": "cand-v1-selfbuilt-use-change",
+          "strategy": 120,
+          "control": 92,
+          "difference": -28
+         }
+        ]
+       },
+       "exact_budget_only": {
+        "queries": 48,
+        "doc_complete": {
+         "n": 48,
+         "clusters": 26,
+         "only_control": 0,
+         "only_strategy": 1,
+         "mcnemar_exact_p": 1.0,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.0208,
+          "low": 0.0,
+          "high": 0.06,
+          "iterations": 10000,
+          "clusters": 26
+         }
+        },
+        "chunk_complete": {
+         "n": 48,
+         "clusters": 26,
+         "only_control": 0,
+         "only_strategy": 3,
+         "mcnemar_exact_p": 0.25,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.0625,
+          "low": 0.0,
+          "high": 0.1129,
+          "iterations": 10000,
+          "clusters": 26
+         }
+        }
+       }
+      },
+      {
+       "strategy": "adaptive_all-iterative",
+       "control": "fixed_matched_kc[adaptive_all-iterative]",
+       "held_equal": "final k per query; candidate budget approximately (see candidate_budget)",
+       "held_equal_as_recorded": "final k and total candidates per query",
+       "all_queries": {
+        "doc_complete": {
+         "n": 53,
+         "clusters": 27,
+         "only_control": 0,
+         "only_strategy": 1,
+         "mcnemar_exact_p": 1.0,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.0189,
+          "low": 0.0,
+          "high": 0.0556,
+          "iterations": 10000,
+          "clusters": 27
+         }
+        },
+        "chunk_complete": {
+         "n": 53,
+         "clusters": 27,
+         "only_control": 0,
+         "only_strategy": 3,
+         "mcnemar_exact_p": 0.25,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.0566,
+          "low": 0.0,
+          "high": 0.1034,
+          "iterations": 10000,
+          "clusters": 27
+         }
+        }
+       },
+       "candidate_budget": {
+        "match": "approximate (per-channel ceil, at least final k, at most MAX_CANDIDATES)",
+        "queries": 53,
+        "exact": 48,
+        "not_exact": 5,
+        "difference_min": -37,
+        "difference_max": 1,
+        "abs_difference_mean": 1.264,
+        "not_exact_queries": [
+         {
+          "query_id": "cand-v1-smart-factory-levels",
+          "strategy": 200,
+          "control": 163,
+          "difference": -37
+         },
+         {
+          "query_id": "cand-v1-chengyu-market",
+          "strategy": 177,
+          "control": 178,
+          "difference": 1
+         },
+         {
+          "query_id": "cand-v1-air-lineage",
+          "strategy": 297,
+          "control": 298,
+          "difference": 1
+         },
+         {
+          "query_id": "cand-v1-selfbuilt-under-construction",
+          "strategy": 72,
+          "control": 52,
+          "difference": -20
+         },
+         {
+          "query_id": "cand-v1-selfbuilt-use-change",
+          "strategy": 80,
+          "control": 72,
+          "difference": -8
+         }
+        ]
+       },
+       "exact_budget_only": {
+        "queries": 48,
+        "doc_complete": {
+         "n": 48,
+         "clusters": 26,
+         "only_control": 0,
+         "only_strategy": 1,
+         "mcnemar_exact_p": 1.0,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.0208,
+          "low": 0.0,
+          "high": 0.06,
+          "iterations": 10000,
+          "clusters": 26
+         }
+        },
+        "chunk_complete": {
+         "n": 48,
+         "clusters": 26,
+         "only_control": 0,
+         "only_strategy": 3,
+         "mcnemar_exact_p": 0.25,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.0625,
+          "low": 0.0,
+          "high": 0.1129,
+          "iterations": 10000,
+          "clusters": 26
+         }
+        }
+       }
+      },
+      {
+       "strategy": "+iterative",
+       "control": "fixed_matched_kc[+iterative]",
+       "held_equal": "final k per query; candidate budget approximately (see candidate_budget)",
+       "held_equal_as_recorded": "final k and total candidates per query",
+       "all_queries": {
+        "doc_complete": {
+         "n": 53,
+         "clusters": 27,
+         "only_control": 0,
+         "only_strategy": 0,
+         "mcnemar_exact_p": 1.0,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.0,
+          "low": 0.0,
+          "high": 0.0,
+          "iterations": 10000,
+          "clusters": 27
+         }
+        },
+        "chunk_complete": {
+         "n": 53,
+         "clusters": 27,
+         "only_control": 0,
+         "only_strategy": 0,
+         "mcnemar_exact_p": 1.0,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.0,
+          "low": 0.0,
+          "high": 0.0,
+          "iterations": 10000,
+          "clusters": 27
+         }
+        }
+       },
+       "candidate_budget": {
+        "match": "approximate (per-channel ceil, at least final k, at most MAX_CANDIDATES)",
+        "queries": 53,
+        "exact": 51,
+        "not_exact": 2,
+        "difference_min": -20,
+        "difference_max": 0,
+        "abs_difference_mean": 0.528,
+        "not_exact_queries": [
+         {
+          "query_id": "cand-v1-selfbuilt-under-construction",
+          "strategy": 72,
+          "control": 52,
+          "difference": -20
+         },
+         {
+          "query_id": "cand-v1-selfbuilt-use-change",
+          "strategy": 80,
+          "control": 72,
+          "difference": -8
+         }
+        ]
+       },
+       "exact_budget_only": {
+        "queries": 51,
+        "doc_complete": {
+         "n": 51,
+         "clusters": 27,
+         "only_control": 0,
+         "only_strategy": 0,
+         "mcnemar_exact_p": 1.0,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.0,
+          "low": 0.0,
+          "high": 0.0,
+          "iterations": 10000,
+          "clusters": 27
+         }
+        },
+        "chunk_complete": {
+         "n": 51,
+         "clusters": 27,
+         "only_control": 0,
+         "only_strategy": 0,
+         "mcnemar_exact_p": 1.0,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.0,
+          "low": 0.0,
+          "high": 0.0,
+          "iterations": 10000,
+          "clusters": 27
+         }
+        }
+       }
+      },
+      {
+       "strategy": "+decomposition",
+       "control": "fixed_matched_kc[+decomposition]",
+       "held_equal": "final k per query; candidate budget approximately (see candidate_budget)",
+       "held_equal_as_recorded": "final k and total candidates",
+       "all_queries": {
+        "doc_complete": {
+         "n": 53,
+         "clusters": 27,
+         "only_control": 0,
+         "only_strategy": 1,
+         "mcnemar_exact_p": 1.0,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.0189,
+          "low": 0.0,
+          "high": 0.0588,
+          "iterations": 10000,
+          "clusters": 27
+         }
+        },
+        "chunk_complete": {
+         "n": 53,
+         "clusters": 27,
+         "only_control": 0,
+         "only_strategy": 0,
+         "mcnemar_exact_p": 1.0,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.0,
+          "low": 0.0,
+          "high": 0.0,
+          "iterations": 10000,
+          "clusters": 27
+         }
+        }
+       },
+       "candidate_budget": {
+        "match": "approximate (per-channel ceil, at least final k, at most MAX_CANDIDATES)",
+        "queries": 53,
+        "exact": 49,
+        "not_exact": 4,
+        "difference_min": -2,
+        "difference_max": 1,
+        "abs_difference_mean": 0.094,
+        "not_exact_queries": [
+         {
+          "query_id": "cand-v1-rnd-vs-aid-compare",
+          "strategy": 113,
+          "control": 114,
+          "difference": 1
+         },
+         {
+          "query_id": "cand-v1-chengyu-market",
+          "strategy": 117,
+          "control": 118,
+          "difference": 1
+         },
+         {
+          "query_id": "cand-v1-air-lineage",
+          "strategy": 117,
+          "control": 118,
+          "difference": 1
+         },
+         {
+          "query_id": "cand-v1-selfbuilt-under-construction",
+          "strategy": 36,
+          "control": 34,
+          "difference": -2
+         }
+        ]
+       },
+       "exact_budget_only": {
+        "queries": 49,
+        "doc_complete": {
+         "n": 49,
+         "clusters": 26,
+         "only_control": 0,
+         "only_strategy": 0,
+         "mcnemar_exact_p": 1.0,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.0,
+          "low": 0.0,
+          "high": 0.0,
+          "iterations": 10000,
+          "clusters": 26
+         }
+        },
+        "chunk_complete": {
+         "n": 49,
+         "clusters": 26,
+         "only_control": 0,
+         "only_strategy": 0,
+         "mcnemar_exact_p": 1.0,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.0,
+          "low": 0.0,
+          "high": 0.0,
+          "iterations": 10000,
+          "clusters": 26
+         }
+        }
+       }
+      }
+     ]
+    },
+    "candidate_unanswerable": {
+     "queries": 8,
+     "clusters": 8,
+     "comparisons": [
+      {
+       "strategy": "adaptive_all",
+       "control": "fixed_matched_kc[adaptive_all]",
+       "held_equal": "final k per query; candidate budget approximately (see candidate_budget)",
+       "held_equal_as_recorded": "final k and total candidates per query",
+       "all_queries": {
+        "doc_complete": {
+         "n": 8,
+         "clusters": 8,
+         "only_control": 0,
+         "only_strategy": 0,
+         "mcnemar_exact_p": 1.0,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.0,
+          "low": 0.0,
+          "high": 0.0,
+          "iterations": 10000,
+          "clusters": 8
+         }
+        },
+        "chunk_complete": null
+       },
+       "candidate_budget": {
+        "match": "approximate (per-channel ceil, at least final k, at most MAX_CANDIDATES)",
+        "queries": 8,
+        "exact": 8,
+        "not_exact": 0,
+        "difference_min": 0,
+        "difference_max": 0,
+        "abs_difference_mean": 0,
+        "not_exact_queries": []
+       },
+       "exact_budget_only": {
+        "queries": 8,
+        "doc_complete": {
+         "n": 8,
+         "clusters": 8,
+         "only_control": 0,
+         "only_strategy": 0,
+         "mcnemar_exact_p": 1.0,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.0,
+          "low": 0.0,
+          "high": 0.0,
+          "iterations": 10000,
+          "clusters": 8
+         }
+        },
+        "chunk_complete": null
+       }
+      },
+      {
+       "strategy": "adaptive_all-iterative",
+       "control": "fixed_matched_kc[adaptive_all-iterative]",
+       "held_equal": "final k per query; candidate budget approximately (see candidate_budget)",
+       "held_equal_as_recorded": "final k and total candidates per query",
+       "all_queries": {
+        "doc_complete": {
+         "n": 8,
+         "clusters": 8,
+         "only_control": 0,
+         "only_strategy": 0,
+         "mcnemar_exact_p": 1.0,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.0,
+          "low": 0.0,
+          "high": 0.0,
+          "iterations": 10000,
+          "clusters": 8
+         }
+        },
+        "chunk_complete": null
+       },
+       "candidate_budget": {
+        "match": "approximate (per-channel ceil, at least final k, at most MAX_CANDIDATES)",
+        "queries": 8,
+        "exact": 8,
+        "not_exact": 0,
+        "difference_min": 0,
+        "difference_max": 0,
+        "abs_difference_mean": 0,
+        "not_exact_queries": []
+       },
+       "exact_budget_only": {
+        "queries": 8,
+        "doc_complete": {
+         "n": 8,
+         "clusters": 8,
+         "only_control": 0,
+         "only_strategy": 0,
+         "mcnemar_exact_p": 1.0,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.0,
+          "low": 0.0,
+          "high": 0.0,
+          "iterations": 10000,
+          "clusters": 8
+         }
+        },
+        "chunk_complete": null
+       }
+      },
+      {
+       "strategy": "+iterative",
+       "control": "fixed_matched_kc[+iterative]",
+       "held_equal": "final k per query; candidate budget approximately (see candidate_budget)",
+       "held_equal_as_recorded": "final k and total candidates per query",
+       "all_queries": {
+        "doc_complete": {
+         "n": 8,
+         "clusters": 8,
+         "only_control": 0,
+         "only_strategy": 0,
+         "mcnemar_exact_p": 1.0,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.0,
+          "low": 0.0,
+          "high": 0.0,
+          "iterations": 10000,
+          "clusters": 8
+         }
+        },
+        "chunk_complete": null
+       },
+       "candidate_budget": {
+        "match": "approximate (per-channel ceil, at least final k, at most MAX_CANDIDATES)",
+        "queries": 8,
+        "exact": 8,
+        "not_exact": 0,
+        "difference_min": 0,
+        "difference_max": 0,
+        "abs_difference_mean": 0,
+        "not_exact_queries": []
+       },
+       "exact_budget_only": {
+        "queries": 8,
+        "doc_complete": {
+         "n": 8,
+         "clusters": 8,
+         "only_control": 0,
+         "only_strategy": 0,
+         "mcnemar_exact_p": 1.0,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.0,
+          "low": 0.0,
+          "high": 0.0,
+          "iterations": 10000,
+          "clusters": 8
+         }
+        },
+        "chunk_complete": null
+       }
+      },
+      {
+       "strategy": "+decomposition",
+       "control": "fixed_matched_kc[+decomposition]",
+       "held_equal": "final k per query; candidate budget approximately (see candidate_budget)",
+       "held_equal_as_recorded": "final k and total candidates",
+       "all_queries": {
+        "doc_complete": {
+         "n": 8,
+         "clusters": 8,
+         "only_control": 0,
+         "only_strategy": 0,
+         "mcnemar_exact_p": 1.0,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.0,
+          "low": 0.0,
+          "high": 0.0,
+          "iterations": 10000,
+          "clusters": 8
+         }
+        },
+        "chunk_complete": null
+       },
+       "candidate_budget": {
+        "match": "approximate (per-channel ceil, at least final k, at most MAX_CANDIDATES)",
+        "queries": 8,
+        "exact": 8,
+        "not_exact": 0,
+        "difference_min": 0,
+        "difference_max": 0,
+        "abs_difference_mean": 0,
+        "not_exact_queries": []
+       },
+       "exact_budget_only": {
+        "queries": 8,
+        "doc_complete": {
+         "n": 8,
+         "clusters": 8,
+         "only_control": 0,
+         "only_strategy": 0,
+         "mcnemar_exact_p": 1.0,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.0,
+          "low": 0.0,
+          "high": 0.0,
+          "iterations": 10000,
+          "clusters": 8
+         }
+        },
+        "chunk_complete": null
+       }
+      }
+     ]
+    },
+    "compound_generated": {
+     "queries": 30,
+     "clusters": 3,
+     "comparisons": [
+      {
+       "strategy": "adaptive_all",
+       "control": "fixed_matched_kc[adaptive_all]",
+       "held_equal": "final k per query; candidate budget approximately (see candidate_budget)",
+       "held_equal_as_recorded": "final k and total candidates per query",
+       "all_queries": {
+        "doc_complete": {
+         "n": 30,
+         "clusters": 3,
+         "only_control": 0,
+         "only_strategy": 2,
+         "mcnemar_exact_p": 0.5,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.0667,
+          "low": 0.0,
+          "high": 1.0,
+          "iterations": 10000,
+          "clusters": 3
+         }
+        },
+        "chunk_complete": {
+         "n": 30,
+         "clusters": 3,
+         "only_control": 1,
+         "only_strategy": 8,
+         "mcnemar_exact_p": 0.039062,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.2333,
+          "low": 0.0,
+          "high": 1.0,
+          "iterations": 10000,
+          "clusters": 3
+         }
+        }
+       },
+       "candidate_budget": {
+        "match": "approximate (per-channel ceil, at least final k, at most MAX_CANDIDATES)",
+        "queries": 30,
+        "exact": 29,
+        "not_exact": 1,
+        "difference_min": 0,
+        "difference_max": 1,
+        "abs_difference_mean": 0.033,
+        "not_exact_queries": [
+         {
+          "query_id": "compound-04",
+          "strategy": 277,
+          "control": 278,
+          "difference": 1
+         }
+        ]
+       },
+       "exact_budget_only": {
+        "queries": 29,
+        "doc_complete": {
+         "n": 29,
+         "clusters": 2,
+         "only_control": 0,
+         "only_strategy": 1,
+         "mcnemar_exact_p": 1.0,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.0345,
+          "low": 0.0,
+          "high": 0.0357,
+          "iterations": 10000,
+          "clusters": 2
+         }
+        },
+        "chunk_complete": {
+         "n": 29,
+         "clusters": 2,
+         "only_control": 1,
+         "only_strategy": 7,
+         "mcnemar_exact_p": 0.070312,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.2069,
+          "low": 0.0,
+          "high": 0.2143,
+          "iterations": 10000,
+          "clusters": 2
+         }
+        }
+       }
+      },
+      {
+       "strategy": "adaptive_all-iterative",
+       "control": "fixed_matched_kc[adaptive_all-iterative]",
+       "held_equal": "final k per query; candidate budget approximately (see candidate_budget)",
+       "held_equal_as_recorded": "final k and total candidates per query",
+       "all_queries": {
+        "doc_complete": {
+         "n": 30,
+         "clusters": 3,
+         "only_control": 0,
+         "only_strategy": 2,
+         "mcnemar_exact_p": 0.5,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.0667,
+          "low": 0.0,
+          "high": 1.0,
+          "iterations": 10000,
+          "clusters": 3
+         }
+        },
+        "chunk_complete": {
+         "n": 30,
+         "clusters": 3,
+         "only_control": 0,
+         "only_strategy": 8,
+         "mcnemar_exact_p": 0.007812,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.2667,
+          "low": 0.0,
+          "high": 1.0,
+          "iterations": 10000,
+          "clusters": 3
+         }
+        }
+       },
+       "candidate_budget": {
+        "match": "approximate (per-channel ceil, at least final k, at most MAX_CANDIDATES)",
+        "queries": 30,
+        "exact": 29,
+        "not_exact": 1,
+        "difference_min": 0,
+        "difference_max": 1,
+        "abs_difference_mean": 0.033,
+        "not_exact_queries": [
+         {
+          "query_id": "compound-04",
+          "strategy": 217,
+          "control": 218,
+          "difference": 1
+         }
+        ]
+       },
+       "exact_budget_only": {
+        "queries": 29,
+        "doc_complete": {
+         "n": 29,
+         "clusters": 2,
+         "only_control": 0,
+         "only_strategy": 1,
+         "mcnemar_exact_p": 1.0,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.0345,
+          "low": 0.0,
+          "high": 0.0357,
+          "iterations": 10000,
+          "clusters": 2
+         }
+        },
+        "chunk_complete": {
+         "n": 29,
+         "clusters": 2,
+         "only_control": 0,
+         "only_strategy": 7,
+         "mcnemar_exact_p": 0.015625,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.2414,
+          "low": 0.0,
+          "high": 0.25,
+          "iterations": 10000,
+          "clusters": 2
+         }
+        }
+       }
+      },
+      {
+       "strategy": "+iterative",
+       "control": "fixed_matched_kc[+iterative]",
+       "held_equal": "final k per query; candidate budget approximately (see candidate_budget)",
+       "held_equal_as_recorded": "final k and total candidates per query",
+       "all_queries": {
+        "doc_complete": {
+         "n": 30,
+         "clusters": 3,
+         "only_control": 0,
+         "only_strategy": 6,
+         "mcnemar_exact_p": 0.03125,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.2,
+          "low": 0.0,
+          "high": 0.2143,
+          "iterations": 10000,
+          "clusters": 3
+         }
+        },
+        "chunk_complete": {
+         "n": 30,
+         "clusters": 3,
+         "only_control": 0,
+         "only_strategy": 6,
+         "mcnemar_exact_p": 0.03125,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.2,
+          "low": 0.0,
+          "high": 0.2143,
+          "iterations": 10000,
+          "clusters": 3
+         }
+        }
+       },
+       "candidate_budget": {
+        "match": "approximate (per-channel ceil, at least final k, at most MAX_CANDIDATES)",
+        "queries": 30,
+        "exact": 30,
+        "not_exact": 0,
+        "difference_min": 0,
+        "difference_max": 0,
+        "abs_difference_mean": 0,
+        "not_exact_queries": []
+       },
+       "exact_budget_only": {
+        "queries": 30,
+        "doc_complete": {
+         "n": 30,
+         "clusters": 3,
+         "only_control": 0,
+         "only_strategy": 6,
+         "mcnemar_exact_p": 0.03125,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.2,
+          "low": 0.0,
+          "high": 0.2143,
+          "iterations": 10000,
+          "clusters": 3
+         }
+        },
+        "chunk_complete": {
+         "n": 30,
+         "clusters": 3,
+         "only_control": 0,
+         "only_strategy": 6,
+         "mcnemar_exact_p": 0.03125,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.2,
+          "low": 0.0,
+          "high": 0.2143,
+          "iterations": 10000,
+          "clusters": 3
+         }
+        }
+       }
+      },
+      {
+       "strategy": "+decomposition",
+       "control": "fixed_matched_kc[+decomposition]",
+       "held_equal": "final k per query; candidate budget approximately (see candidate_budget)",
+       "held_equal_as_recorded": "final k and total candidates",
+       "all_queries": {
+        "doc_complete": {
+         "n": 30,
+         "clusters": 3,
+         "only_control": 0,
+         "only_strategy": 11,
+         "mcnemar_exact_p": 0.000977,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.3667,
+          "low": 0.0,
+          "high": 1.0,
+          "iterations": 10000,
+          "clusters": 3
+         }
+        },
+        "chunk_complete": {
+         "n": 30,
+         "clusters": 3,
+         "only_control": 0,
+         "only_strategy": 7,
+         "mcnemar_exact_p": 0.015625,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.2333,
+          "low": 0.0,
+          "high": 1.0,
+          "iterations": 10000,
+          "clusters": 3
+         }
+        }
+       },
+       "candidate_budget": {
+        "match": "approximate (per-channel ceil, at least final k, at most MAX_CANDIDATES)",
+        "queries": 30,
+        "exact": 29,
+        "not_exact": 1,
+        "difference_min": 0,
+        "difference_max": 1,
+        "abs_difference_mean": 0.033,
+        "not_exact_queries": [
+         {
+          "query_id": "compound-04",
+          "strategy": 157,
+          "control": 158,
+          "difference": 1
+         }
+        ]
+       },
+       "exact_budget_only": {
+        "queries": 29,
+        "doc_complete": {
+         "n": 29,
+         "clusters": 2,
+         "only_control": 0,
+         "only_strategy": 10,
+         "mcnemar_exact_p": 0.001953,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.3448,
+          "low": 0.0,
+          "high": 0.3571,
+          "iterations": 10000,
+          "clusters": 2
+         }
+        },
+        "chunk_complete": {
+         "n": 29,
+         "clusters": 2,
+         "only_control": 0,
+         "only_strategy": 6,
+         "mcnemar_exact_p": 0.03125,
+         "difference_cluster_bootstrap95": {
+          "difference": 0.2069,
+          "low": 0.0,
+          "high": 0.2143,
+          "iterations": 10000,
+          "clusters": 2
+         }
+        }
+       }
+      }
+     ]
+    }
+   }
+  }
+ ]
+}
