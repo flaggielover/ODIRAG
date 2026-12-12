@@ -492,3 +492,17 @@ P1–P4 不阻塞不公开未授权数据的工程研发（所有者决定）。
 - guard 先检查授权，再检查环境。
 
 在 `CI=true GITHUB_ACTIONS=true` 环境下运行，这组测试与原有的 withheld 测试同样全部通过（合法路径的测试会先移除这两个变量）。
+
+### 13.4 独立审查后的补充（第六轮内）
+
+独立审查子 Agent 又找到三条直接路径，可以绕开“未发布文本只在本地、经显式授权、只读本地对象库”这一不变量。本轮一并修复：
+
+| 发现 | 旧行为（`79ce8e9`） | 修复 |
+|---|---|---|
+| `corpus_exposure_scan.py` 读历史 blob 时没有本地只读设置 | 在 blobless 部分克隆中扫描时，会从 promisor 远端补取缺失的 blob（复现：扫描返回 0，对象数增加） | 所有 git 调用改用与 `GIT_LOCAL_ONLY_ENV`/`GIT_LOCAL_ONLY_CONFIG` 相同的设置，并由测试保持两者一致。缺失 blob 时扫描报错退出（返回 2），不补取，也不写报告。扫描本身只输出位置、长度和哈希，不输出原文 |
+| `withhold --write-texts` 无需授权 | 本地原文存在时，直接写出文本文件 | CLI 新增 `--authorized-local-use`。`withhold()` 在 `--write-texts` 时先调用 `require_authorized_local_use`（只认显式 `True`），然后才读写。只重新生成已提交的撤出版不需要授权 |
+| 直接调用 `archive_extract` 可传入自造 artifact | 自造条目只要钉在登记的 commit 上，就能读取同一提交里的其他文件 | guard 新增 `registered` 参数：每个选中的 artifact 必须与已提交登记表中的条目逐字段相等。`archive_extract` 总是自己从 `REGISTRY` 读取登记表，不能由调用方替换 |
+
+guard 的检查顺序变为：授权 → 自动化环境 → 选中集合非空且全部属于登记表 → 完整登记 commit。
+
+验证：测试文件增至 38 个用例。新增和修改的 8 个用例在 `79ce8e9` 上全部失败，修复后全部通过。在 `CI=true GITHUB_ACTIONS=true` 下运行，这组测试与原有 withheld 测试同样全部通过。

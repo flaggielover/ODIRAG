@@ -17,6 +17,9 @@ excerpts that were collected (the first indexed chunk of each document), not the
 Text from elsewhere in the same documents, paraphrases and translations are not detected; use
 ``--patterns`` for a heuristic list of files that look like official text.
 
+Git is run against the local object store only (no lazy fetch, every transport disallowed): a
+blob missing from a partial or shallow clone stops the scan instead of being downloaded.
+
 Usage (repository root)::
 
     python scripts/governance/corpus_exposure_scan.py \
@@ -31,6 +34,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -222,8 +226,34 @@ def patterns(path: str, raw: bytes) -> dict[str, int] | None:
     return found if any(found.values()) else None
 
 
+# The scan reads the local object store only. These are the settings of
+# app.benchmark.withheld.GIT_LOCAL_ONLY_ENV / GIT_LOCAL_ONLY_CONFIG (the script runs
+# without the backend on its path; a test keeps the two in step): no lazy fetch from
+# a promisor remote in a partial clone, every transport disallowed, no prompt.
+GIT_LOCAL_ONLY_ENV = {
+    "GIT_NO_LAZY_FETCH": "1",
+    "GIT_ALLOW_PROTOCOL": "none",
+    "GIT_TERMINAL_PROMPT": "0",
+}
+GIT_LOCAL_ONLY_CONFIG = ("-c", "protocol.allow=never")
+
+
+class MissingObjectError(RuntimeError):
+    """A blob the scan needs is not in the local object store; nothing is fetched."""
+
+
+def _git_run(args: Sequence[str], stdin: bytes | None = None) -> bytes:
+    return subprocess.run(
+        ["git", *GIT_LOCAL_ONLY_CONFIG, *args],
+        input=stdin,
+        check=True,
+        capture_output=True,
+        env={**os.environ, **GIT_LOCAL_ONLY_ENV},
+    ).stdout
+
+
 def _git(*args: str) -> bytes:
-    return subprocess.run(["git", *args], check=True, capture_output=True).stdout
+    return _git_run(args)
 
 
 def tree(ref: str) -> list[tuple[str, str]]:
@@ -242,17 +272,16 @@ def tree(ref: str) -> list[tuple[str, str]]:
 def blobs(ids: Iterable[str]) -> Iterator[tuple[str, bytes]]:
     """Contents of blobs via one ``git cat-file --batch`` process."""
     wanted = list(dict.fromkeys(ids))
-    proc = subprocess.run(
-        ["git", "cat-file", "--batch"],
-        input="\n".join(wanted).encode() + b"\n",
-        check=True,
-        capture_output=True,
-    )
-    data = proc.stdout
+    data = _git_run(["cat-file", "--batch"], stdin="\n".join(wanted).encode() + b"\n")
     pos = 0
     for blob in wanted:
         end = data.index(b"\n", pos)
         header = data[pos:end].split()
+        if header[-1:] == [b"missing"]:
+            raise MissingObjectError(
+                f"blob {blob} is not in the local object store (a partial or shallow clone); "
+                "nothing is fetched"
+            )
         size = int(header[2])
         yield blob, data[end + 1 : end + 1 + size]
         pos = end + 1 + size + 1
@@ -355,7 +384,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--patterns", action="store_true", help="heuristic official-text scan")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
-    report = scan(args)
+    try:
+        report = scan(args)
+    except (MissingObjectError, subprocess.CalledProcessError) as error:
+        # Nothing has been written yet: the report is written only after a full scan.
+        detail = (
+            error.stderr.decode(errors="replace").strip()
+            if isinstance(error, subprocess.CalledProcessError) and error.stderr
+            else str(error)
+        )
+        print(f"error: {detail}", file=sys.stderr)
+        return 2
     args.out.write_text(json.dumps(report, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
     for name, data in report["refs"].items():
         total = sum(r["matched_chars"] for r in data["files"])

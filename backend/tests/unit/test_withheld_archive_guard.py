@@ -8,6 +8,8 @@ temporary git repositories only; nothing real is extracted or restored.
 
 from __future__ import annotations
 
+import argparse
+import dataclasses
 import importlib.util
 import json
 import subprocess
@@ -20,6 +22,7 @@ import pytest
 
 from app.benchmark.withheld import (
     AUTOMATION_ENV_VARS,
+    GIT_LOCAL_ONLY_CONFIG,
     GIT_LOCAL_ONLY_ENV,
     WithheldArtifact,
     WithheldTextError,
@@ -351,14 +354,147 @@ def test_the_guard_checks_authorisation_before_the_environment() -> None:
         keep_sha256=frozenset(),
         values_withheld=0,
     )
+    allowed = {"commit": "a" * 40, "registered": [artifact]}
     with pytest.raises(WithheldTextError, match="authorized_local_use"):
         require_archive_extract_allowed(
-            [artifact], commit="a" * 40, authorized_local_use=False, environ={"CI": ""}
+            [artifact], authorized_local_use=False, environ={"CI": ""}, **allowed
         )
     with pytest.raises(WithheldTextError, match="CI is set"):
         require_archive_extract_allowed(
-            [artifact], commit="a" * 40, authorized_local_use=True, environ={"CI": ""}
+            [artifact], authorized_local_use=True, environ={"CI": ""}, **allowed
         )
-    require_archive_extract_allowed(
-        [artifact], commit="a" * 40, authorized_local_use=True, environ={}
+    require_archive_extract_allowed([artifact], authorized_local_use=True, environ={}, **allowed)
+    with pytest.raises(WithheldTextError, match="not an entry of the committed"):
+        require_archive_extract_allowed(
+            [artifact], commit="a" * 40, authorized_local_use=True, environ={}, registered=[]
+        )
+
+
+# ------------------------------------------- round 6 review: other direct paths
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"original_path": "data/secret.json"},
+        {"texts_path": "data/external/other.texts.jsonl"},
+        {"original_sha256": "1" * 64},
+        {"name": "a2"},
+    ],
+)
+def test_a_direct_call_accepts_only_artifacts_of_the_committed_registry(
+    archive: dict[str, Any], monkeypatch: pytest.MonkeyPatch, change: dict[str, str]
+) -> None:
+    # A caller-built artifact pinned to the registered commit but naming another
+    # file (or anything else) is refused before git, reads or output.
+    forged = [dataclasses.replace(archive["artifacts"][0], **change)]
+    reads = _forbid_git_and_reads(monkeypatch, archive["tool"])
+    with pytest.raises(WithheldTextError, match="not an entry of the committed"):
+        archive["tool"].archive_extract(
+            forged, commit=archive["commit"], texts_dir=archive["out"], authorized_local_use=True
+        )
+    assert reads == [] and not archive["out"].exists()
+
+
+def test_withhold_writes_texts_only_with_an_explicit_authorisation(
+    archive: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tool, repo = archive["tool"], archive["repo"]
+    (repo / "data/a.json").write_text(SAMPLE, encoding="utf-8", newline="")  # local original
+    texts = repo / "data/external/a.texts.jsonl"
+    with pytest.raises(SystemExit) as refused:
+        tool.main(["withhold", "--write-texts"])
+    assert refused.value.code == 2 and not texts.exists()
+    for authorized in (False, None, "yes", 1):
+        args = argparse.Namespace(write_texts=True, authorized_local_use=authorized)
+        with pytest.raises(WithheldTextError, match="withhold --write-texts"):
+            tool.withhold(archive["artifacts"], args)
+        assert not texts.exists()
+    with pytest.raises(WithheldTextError, match="withhold --write-texts"):
+        tool.withhold(archive["artifacts"], argparse.Namespace(write_texts=True))
+    # Regenerating only the committed withheld file needs no statement.
+    assert tool.main(["withhold"]) == 0 and not texts.exists()
+    assert tool.main(["withhold", "--write-texts", "--authorized-local-use"]) == 0
+    assert texts.is_file()
+
+
+def _scan_tool() -> ModuleType:
+    path = REPO / "scripts/governance/corpus_exposure_scan.py"
+    spec = importlib.util.spec_from_file_location("corpus_exposure_scan_r6", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_exposure_scan_reads_git_locally_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scan = _scan_tool()
+    assert scan.GIT_LOCAL_ONLY_ENV == GIT_LOCAL_ONLY_ENV
+    assert scan.GIT_LOCAL_ONLY_CONFIG == GIT_LOCAL_ONLY_CONFIG
+    repo = tmp_path / "repo"
+    (repo / "data").mkdir(parents=True)
+    (repo / "data/a.json").write_text(SAMPLE, encoding="utf-8", newline="")
+    _commit(repo)
+    monkeypatch.chdir(repo)
+    calls: list[tuple[list[str], dict[str, str]]] = []
+    real = subprocess.run
+
+    def spy(argv: list[str], **kwargs: Any) -> Any:
+        calls.append((argv, kwargs["env"]))
+        return real(argv, **kwargs)
+
+    monkeypatch.setattr(scan.subprocess, "run", spy)
+    entries = scan.tree("HEAD")
+    assert [path for _, path in entries] == ["data/a.json"]
+    assert dict(scan.blobs(b for b, _ in entries))[entries[0][0]] == SAMPLE.encode("utf-8")
+    assert scan.history_objects()
+    assert calls
+    for argv, env in calls:
+        assert argv[:3] == ["git", "-c", "protocol.allow=never"]
+        assert all(env[name] == value for name, value in GIT_LOCAL_ONLY_ENV.items())
+
+
+def test_the_exposure_scan_never_fetches_from_a_partial_clone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "source"
+    (source / "data").mkdir(parents=True)
+    (source / "data/a.json").write_text(SAMPLE, encoding="utf-8", newline="")
+    _commit(source)
+    _git(source, "config", "uploadpack.allowFilter", "true")
+    _git(source, "config", "uploadpack.allowAnySHA1InWant", "true")
+    clone = tmp_path / "clone"
+    subprocess.run(
+        [
+            "git",
+            "clone",
+            "-q",
+            "--filter=blob:none",
+            "--no-checkout",
+            f"file://{source}",
+            str(clone),
+        ],
+        check=True,
+        capture_output=True,
     )
+    _git(clone, "config", "protocol.file.allow", "always")
+
+    def objects() -> int:
+        counts = dict(line.split(": ") for line in _git(clone, "count-objects", "-v").splitlines())
+        return int(counts["count"]) + int(counts["in-pack"])
+
+    before = objects()
+    corpus = tmp_path / "corpus.jsonl"
+    corpus.write_text(
+        json.dumps({"document_id": "d", "title": "合成标题", "text": "合成答案一合成答案二"})
+        + "\n",
+        encoding="utf-8",
+    )
+    out = tmp_path / "exposure.json"
+    monkeypatch.chdir(clone)
+    scan = _scan_tool()
+    argv = ["--reference", str(corpus), "--ref", "HEAD", "--history", "--out", str(out)]
+    assert scan.main(argv) == 2
+    assert objects() == before
+    assert not out.exists()

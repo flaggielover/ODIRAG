@@ -27,7 +27,8 @@ Two separate operations (DG-R):
   and checks every artifact before writing any, and writes only the texts files, never the
   originals. ``restore --from-git`` no longer exists. The conditions live in one guard,
   ``app.benchmark.withheld.require_archive_extract_allowed``, which ``archive_extract`` itself
-  runs, so a direct Python call is held to the same rules as the CLI (round 6).
+  runs, so a direct Python call is held to the same rules as the CLI (round 6). Only
+  artifacts of the committed registry are accepted.
 
 Usage (repository root)::
 
@@ -41,7 +42,8 @@ Usage (repository root)::
     # check the committed withheld files, and the originals if present
     PYTHONPATH=backend python scripts/governance/withheld_text.py verify
     # regenerate the withheld files from local originals (owner-side)
-    PYTHONPATH=backend python scripts/governance/withheld_text.py withhold --write-texts
+    PYTHONPATH=backend python scripts/governance/withheld_text.py withhold --write-texts \
+        --authorized-local-use
 """
 
 from __future__ import annotations
@@ -116,7 +118,8 @@ def archive_extract(
     to the same rules as the CLI. Every artifact is read and checked before any
     texts file is written: a refusal (missing blob, hash mismatch, stale
     withheld file) leaves no output behind. The environment checked is always
-    the process environment; there is no parameter to substitute another one.
+    the process environment and the artifacts must be entries of the committed
+    registry; there is no parameter to substitute either.
     """
 
     require_archive_extract_allowed(
@@ -124,6 +127,7 @@ def archive_extract(
         commit=commit,
         authorized_local_use=authorized_local_use,
         environ=os.environ,
+        registered=load_registry(REGISTRY.read_text(encoding="utf-8")),
     )
     target_dir = Path(texts_dir).expanduser()
     extracted = []
@@ -161,6 +165,11 @@ def restore(
 
 
 def withhold(artifacts: list[WithheldArtifact], args: argparse.Namespace) -> int:
+    # Writing the texts files writes unreleased text: the same statement as restore.
+    if args.write_texts:
+        require_authorized_local_use(
+            getattr(args, "authorized_local_use", False), operation="withhold --write-texts"
+        )
     for artifact in artifacts:
         withheld_raw, texts = artifact.withhold(_read(artifact.original_path))
         _write(artifact.withheld_path, withheld_raw)
@@ -228,6 +237,7 @@ def main(argv: list[str] | None = None) -> int:
     archive.add_argument("--authorized-local-use", action="store_true", help=AUTHORISATION)
     held = sub.add_parser("withhold", help="regenerate the withheld files from local originals")
     held.add_argument("--write-texts", action="store_true")
+    held.add_argument("--authorized-local-use", action="store_true", help=AUTHORISATION)
     sub.add_parser("verify", help="check withheld files and any local originals")
     parser.add_argument("--only", action="append", help="limit to these artifact names")
     args = parser.parse_args(argv)
@@ -235,6 +245,11 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(
             "restore --from-git was removed: routine restores read only an explicit local "
             "--texts-dir; reading git history is the separate archive-extract operation"
+        )
+    if args.command == "withhold" and args.write_texts and not args.authorized_local_use:
+        parser.error(
+            "withhold --write-texts needs --authorized-local-use: the texts files hold the "
+            "unreleased text (docs/governance/DATA_GOVERNANCE.md)"
         )
     if args.command in {"restore", "archive-extract"} and not args.authorized_local_use:
         parser.error(

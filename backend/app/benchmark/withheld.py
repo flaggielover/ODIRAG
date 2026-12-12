@@ -292,6 +292,7 @@ def require_archive_extract_allowed(
     commit: str,
     authorized_local_use: object,
     environ: Mapping[str, str],
+    registered: Sequence[WithheldArtifact],
 ) -> None:
     """Raise unless an archive extraction of ``artifacts`` at ``commit`` may run.
 
@@ -299,7 +300,9 @@ def require_archive_extract_allowed(
 
     * the operator's explicit authorisation;
     * no CI or release automation (:data:`AUTOMATION_ENV_VARS`, by presence);
-    * at least one registered artifact is selected;
+    * at least one artifact is selected, and every one is an entry of the
+      committed registry (``registered``), field for field: a caller-built
+      artifact naming another path, commit or hash is refused;
     * ``commit`` is a full commit id and equals every selected artifact's
       registered ``original_commit``.
     """
@@ -313,6 +316,12 @@ def require_archive_extract_allowed(
         )
     if not artifacts:
         raise WithheldTextError("archive-extract: no registered artifact selected")
+    for artifact in artifacts:
+        if artifact not in registered:
+            raise WithheldTextError(
+                f"archive-extract: {getattr(artifact, 'name', artifact)!r} is not an entry of "
+                "the committed withheld registry"
+            )
     if not isinstance(commit, str) or not _FULL_COMMIT.fullmatch(commit):
         raise WithheldTextError("archive-extract needs the full registered commit id")
     for artifact in artifacts:
