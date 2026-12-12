@@ -12,7 +12,9 @@ Inputs are pinned (``KNOWN_INPUTS``); an unknown file is refused unless
   independent human annotators: every number below that uses them is a
   development result against candidate labels, not a validated test score;
 * ``--regression-set`` the synthetic dev regression set of PR #9 round 2;
-* ``--v1-results`` (optional) the frozen v1 result file, to list what changed.
+* ``--v1-results`` (optional) the frozen v1 result file, to list what changed. It holds
+  corpus quotes and was withdrawn from HEAD; it is unchanged at commit e903cbe:
+  ``git show e903cbe:docs/research/phase5/results/policy_intelligence_v1.json > FILE``.
 
 What is measured
 
@@ -41,7 +43,7 @@ Usage (repository root)::
     PYTHONPATH=backend python scripts/eval/policy_intelligence_offline.py \
         --corpus candidate_corpus_1.0.0_documents.jsonl --items candidate_items_1.0.0.jsonl \
         --regression-set data/evaluation/v2/policy_intelligence/regression_dev_v1.jsonl \
-        --v1-results docs/research/phase5/results/policy_intelligence_v1.json \
+        --v1-results policy_intelligence_v1.json \
         --out docs/research/phase5/results/policy_intelligence_v2_inputs-1.0.0.json
     # candidate 1.1.0 (external corpus text + metadata on the Phase 2 branch)
     PYTHONPATH=backend python scripts/eval/policy_intelligence_offline.py \

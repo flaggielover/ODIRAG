@@ -12,8 +12,9 @@
 > 2. 第一轮有若干行为在第二轮被判定为错误并已修正（“不适用于”被当作适用范围、“三年六个月”截成 3 年、草案/附条件施行当作确定施行、
 >    其他文件或旧版本的日期绑到主体、落款成文日期当作印发日期、解读页转述的废止直接判废止、同名不同地区文件被合并、
 >    “以国家规定为准”被当作元数据冲突的裁决等）。§6 中第一行（川财采〔2017〕62号“已被明示废止”）在第二轮改为“废止未决”。
-> 3. **再分发风险**：`docs/research/phase5/results/policy_intelligence_v1.json` 含语料原文引文（每条证据的 `quote`）。该文件已在公开仓库的提交历史中，
->    按要求**不改写历史**、不删除冻结结果，已记录并报告项目所有者（§11.9）；第二轮结果文件不含任何语料原文（引文只保留 sha256）。
+> 3. **再分发风险**：第一轮结果 `docs/research/phase5/results/policy_intelligence_v1.json` 含语料原文引文（每条证据的 `quote`）。
+>    按要求**不改写历史**、不修改冻结结果：该文件原样保留在提交 `e903cbe`（sha256 `4d295453…`），已从本分支 HEAD 撤出以免合并后扩散到 master，
+>    并记录、报告项目所有者（§11.9）。第二轮结果文件不含任何语料原文（引文只保留 sha256）。
 
 ## 1. 目标与安全原则
 
@@ -95,7 +96,7 @@ Phase 5 要回答的问题：在不把推测当作事实的前提下，系统能
 PYTHONPATH=backend python scripts/eval/policy_intelligence_offline.py --corpus data/evaluation/v2/candidate_corpus_v1/documents.jsonl --items data/evaluation/v2/candidate_v1/items.jsonl --out docs/research/phase5/results/policy_intelligence_v1.json
 ```
 
-完整结果：`docs/research/phase5/results/policy_intelligence_v1.json`（`code_version` = `fff3d22`，含每份文件的全部事实与证据）。
+完整结果：`docs/research/phase5/results/policy_intelligence_v1.json`（`code_version` = `fff3d22`，含每份文件的全部事实与证据）。〔第二轮：该文件含语料原文，已从 HEAD 撤出，原样保留在提交 `e903cbe`，取回方式见 §11.9〕
 
 ### 5.1 覆盖（91 份真实摘录）
 
@@ -374,7 +375,7 @@ PYTHONPATH=backend python scripts/eval/policy_intelligence_offline.py --corpus d
 | | 第一轮（v1，冻结） | 第二轮（v2） |
 | --- | --- | --- |
 | 代码 | `e903cbe`，`policy-facts-v1` | `55bf15c`（结果生成于 `2868b46`，工作区干净），`policy-facts-v2` |
-| 结果文件 | `results/policy_intelligence_v1.json`（未改动，含原文引文） | `results/policy_intelligence_v2_inputs-{1.0.0,1.1.0}.json`（无原文） |
+| 结果文件 | `results/policy_intelligence_v1.json`（内容未改动，含原文引文；已从 HEAD 撤出，保留在 `e903cbe`） | `results/policy_intelligence_v2_inputs-{1.0.0,1.1.0}.json`（无原文） |
 | 输入 | 语料 1.0.0、候选题 1.0.0（sha256 见 §4） | 1.0.0 与 1.1.0 两组，全部固定 sha256，脚本拒绝未登记文件 |
 | 探针 | 24/24（v1 期望） | 24/24（v2 期望，4 条改变）；与候选答案一致 23/24 |
 | 基线配对 | 14/14 vs 10/14，p = 0.125 | 13/14 vs 10/14，p = 0.375 |
@@ -383,7 +384,12 @@ PYTHONPATH=backend python scripts/eval/policy_intelligence_offline.py --corpus d
 ### 11.9 再分发风险记录（向项目所有者报告）
 
 - `docs/research/phase5/results/policy_intelligence_v1.json`（提交 `e903cbe`，已推送到公开仓库）包含每条证据的语料原文引文，以及适用范围等自由文本值；语料的再分发许可尚未经法律审核。
-- 按要求：已记录并报告；**没有改写 Git 历史**；冻结结果不删除、不修改。第二轮起所有结果文件只保留偏移、`quote_sha256`、`quote_chars`，自由文本值只保留 sha256。是否从后续提交中移除该文件、是否需要处理历史，由项目所有者决定。
+- 按要求：已记录并报告；**没有改写 Git 历史**；冻结结果的内容不修改。为停止进一步传播（本 PR 合并后不再把它带到 master），该文件已从本分支 HEAD 撤出，做法与 PR #6 撤出 1.0.0 语料一致（DL-B6-02）。
+  它原样保留在提交 `e903cbe`，sha256 `4d295453319624b813ce7c45beab24b601f9ca3ec6788ae58de0f1a03a679297`，离线脚本按此哈希登记为固定输入；需要逐字段对比时取回：
+  `git show e903cbe:docs/research/phase5/results/policy_intelligence_v1.json > policy_intelligence_v1.json`。
+- 第二轮起所有结果文件只保留偏移、`quote_sha256`、`quote_chars`，自由文本值只保留 sha256。
+- 本报告正文与单元测试中引用的少量语料短语（如“已经国务院同意，现印发给你们”）属于说明抽取规则所需的短片段；单元测试文本均为合成。
+- 需要项目所有者决定：是否清理 `e903cbe` 等历史提交中的该文件（需授权并协调所有克隆）；语料再分发是否需要法律审核（与 PR #6 §9 同一事项）。
 
 ### 11.10 决策记录（第二轮）
 
@@ -405,7 +411,7 @@ PYTHONPATH=backend python scripts/eval/policy_intelligence_offline.py --corpus d
 - **TD-5-05** 管辖地取牵头机关或文号前缀；跨地区联合发文（川渝）只记牵头方地区；机关名不含省名时为未知，未用站点元数据补全（站点不等于发文地，见 §5.3）。
 - **TD-5-06** 身份只用文号与管辖地；同地区同标题、都无文号的不同版本仍会被视为同一政策（版本号 `target_version` 只记录在关系上，未参与身份判断）。
 - **TD-5-07** 开发回归集与探针都由同一 AI 撰写并在同一批材料上迭代，仍缺独立人工标注的测试集（§9 的资源需求不变）。
-- **TD-5-08** v1 结果文件中的原文引文（§11.9），待所有者决定。
+- **TD-5-08** v1 结果文件中的原文引文仍在历史提交 `e903cbe` 中（§11.9），是否清理历史待所有者决定。
 
 ### 11.12 测试与验收
 
