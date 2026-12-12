@@ -265,8 +265,11 @@ Strategies: controls `fixed_k{5,10,15}_c{20,40}` (final k, candidates per channe
 single components; `adaptive_all`, `adaptive_all-iterative`; budget-constrained
 `adaptive_all_k5` / `_k10` (dynamic k off, final k fixed) and `adaptive_all_calls{1,2,4}`;
 per-query matched controls `fixed_matched_k[S]` (one call, final k = S's returned count, 20
-candidates per channel) and `fixed_matched_kc[S]` (also S's total channel candidates, divided
-over the two channels, capped at 200) for S in all, all − iterative, +iterative, +decomposition.
+candidates per channel) and `fixed_matched_kc[S]` (also requests ceil(S's total channel
+candidates / 2) per channel, at least the final k, capped at 200) for S in all, all − iterative,
++iterative, +decomposition. The kc controls match the candidate budget **approximately**, not
+exactly: rounding, the cap and channels that return fewer hits than requested leave the actual
+counts different on some queries (6 of 91 for all components; §10.11).
 
 | Field | Definition |
 |---|---|
@@ -310,14 +313,16 @@ Compound questions, primary condition (passage chunks, distractors):
 | all, ≤ 4 calls | 29/30 | 23/30 | 29 / 29 | 9.5 | 4 | 160 | 14.2 / 16.9 |
 
 Paired comparisons (compound, primary condition; discordant pairs only-control / only-strategy,
-exact McNemar):
+exact McNemar). The p values are descriptive: the test treats the 30 queries as independent,
+but compound questions share documents (3 clusters). Candidate budgets of the kc controls are
+approximate; see §10.11 for the per-query differences and the exact-only sensitivity analysis.
 
 | Strategy vs control | Held equal | Doc complete | Chunk complete |
 |---|---|---|---|
 | all vs fixed k5 c20 | nothing (v1's comparison) | 0 / 11, p = 0.001 | 0 / 17, p < 0.001 |
 | all vs fixed k10 c40 | k ≤ 10 (control has fewer calls) | 0 / 1, p = 1 | 1 / 6, p = 0.125 |
-| all vs fixed matched kc | final k and candidates | 0 / 2, p = 0.5 | 1 / 8, p = 0.039 |
-| +iterative vs fixed matched kc | final k = 5 and candidates | 0 / 6, p = 0.031 | 0 / 6, p = 0.031 |
+| all vs fixed matched kc | final k; candidates approximately (1 of 30 not exact) | 0 / 2, p = 0.5 | 1 / 8, p = 0.039 (exactly matched only: 1 / 7, p = 0.070) |
+| +iterative vs fixed matched kc | final k = 5; candidates (30 of 30 exact) | 0 / 6, p = 0.031 | 0 / 6, p = 0.031 |
 | all (k = 10) vs fixed k10 c20 | final k = 10 | 0 / 1, p = 1 | 0 / 6, p = 0.031 |
 
 Other conditions (inputs 1.1.0; full tables in the results files):
@@ -361,14 +366,17 @@ in-process backend.
 
 ### 10.5 What the results support
 
-- Under the **same final k and the same candidate budget**, gap-driven iteration recovers
+- Under the **same final k and an exactly matched candidate budget** (all 30 compound
+  queries match exactly for +iterative, §10.11), gap-driven iteration recovers
   documents that a single search at k = 5 drops (6 of 30 compound questions with passages and
   distractors; 5 of 30 with whole excerpts). That is a statement about k = 5, not about fixed
   retrieval in general: one fixed search with a larger final k (10–15) is as complete or more
   complete, at one call and lower latency, in every condition run here.
-- All components together add completeness over a matched single search only at chunk level and
-  only with distractors (1 / 8), at 7.8× the calls; without distractors they are worse at chunk
-  level (4 / 0).
+- All components together add completeness over an approximately budget-matched single search
+  only at chunk level and only with distractors (1 / 8, descriptive p = 0.039), at 7.8× the
+  calls; without distractors they are worse at chunk level (4 / 0). The 1 / 8 includes
+  compound-04, whose control fetched 278 candidates against 277; on the 29 exactly matched
+  queries it is 1 / 7, p = 0.070 (§10.11).
 - Nothing here is a generalisable superiority claim: the compound set has 3 independent clusters,
   the questions are AI-authored candidates, compound questions are mechanical, distractors are
   synthetic, and there is no dense channel, reranker or Qdrant. A larger final k also costs
@@ -390,7 +398,7 @@ in-process backend.
 | DL-80 | Every backend call is awaited with the remaining latency budget; a timeout or error degrades the result and is never retried. | R8-01: a budget that is checked only between calls is not a budget; partial evidence is more useful than an exception. |
 | DL-81 | Timeouts are documented as cooperative; overruns of blocking backends are measured and reported, not claimed away. | Python cannot preempt synchronous code running on the event loop. |
 | DL-82 | A follow-up inherits a topic only on clear ellipsis and never across its own constraints; when unsure the planner keeps the follow-up as written or drops it. | R8-02: the original query is always sub-query zero, so a missing rewrite costs less than a wrong one. |
-| DL-83 | Adaptive strategies are compared only against controls matched on final k and candidate budget, with calls reported. | R8-03: otherwise the comparison measures k and budget, not the strategy. |
+| DL-83 | Adaptive strategies are compared only against controls matched on final k and (approximately, see §10.11) candidate budget, with calls reported. | R8-03: otherwise the comparison measures k and budget, not the strategy. |
 | DL-84 | Completeness is reported at document and chunk level, for the pre-truncation pool and the final pack, separately. | R8-04. |
 | DL-85 | Bootstrap clusters are connected components of shared documents/families per set, and their number is reported next to every set. | R8-04: 30 compound questions are 3 independent units. |
 | DL-86 | v1 results stay as written; v2 results are new files with pinned input hashes. | Frozen results are not edited. |
@@ -441,5 +449,76 @@ found document titles inside candidate questions and no document's opening text.
 | R8-02 code, regression tests, drift-pollution measurement | done |
 | R8-03 fair control matrix, chunk level, distractors on/off, budget-constrained runs, claim withdrawn | done |
 | R8-04 pool vs pack, sufficiency definition, connected-component clusters, simulation limits | done |
+| R8-03-R approximate budget match: wording corrected, per-query budget differences, exact-only sensitivity, McNemar marked descriptive; historical results kept (§10.11) | done |
 | Real dense / reranker / Qdrant run | blocked: no model, GPU or Qdrant in this environment (TD-4-01) |
 | Research modules off by default, not in the chat pipeline | unchanged |
+
+### 10.11 Round 5 (R8-03-R): the candidate-budget match is approximate
+
+Independent review found that `run_matched()` (`scripts/eval/adaptive_retrieval_offline.py`)
+sets each kc control's per-channel candidate depth to ceil(S's total / 2), at least the final k
+and at most 200. That only approximates S's candidate count: the actual counts differed on 6 of
+91 queries for all components. Earlier text in §10.3–§10.5 and DL-83 called these controls
+matched on "final k and candidates". That was inaccurate and is now corrected to "approximate
+candidate-budget match". No algorithm, input, test item or retrieval resource was changed for
+this round, and the historical result files were not rerun or rewritten (DL-86). Their sha256
+values are recorded in the audit file below.
+
+Reproduction (from the committed result files, primary condition, both input versions give the
+same budget figures):
+
+| Strategy vs kc control | Set | Exact / not exact | Control − strategy candidates |
+|---|---|---|---|
+| all components | answerable singles (53) | 48 / 5 | −57 … +1 |
+| all components | compound (30) | 29 / 1 (compound-04: 278 vs 277) | 0 … +1 |
+| all − iterative | answerable / compound | 48 / 5, 29 / 1 | −37 … +1 |
+| +iterative | answerable / compound | 51 / 2, **30 / 0** | −20 … 0 |
+| +decomposition | answerable / compound | 49 / 4, 29 / 1 | −2 … +1 |
+| any | unanswerable (8) | 8 / 0 | 0 |
+
+Large negative differences happen where a channel returns fewer hits than requested (the
+control asked for enough, but fewer matched); +1 differences come from the per-channel ceil.
+
+Sensitivity analysis, compound questions, inputs 1.1.0, excluding queries that are not exactly
+matched (discordant pairs only-control / only-strategy, descriptive exact McNemar):
+
+| Strategy vs kc control | Doc complete, all → exact only | Chunk complete, all → exact only |
+|---|---|---|
+| all components | 0 / 2, p = 0.5 → 0 / 1, p = 1 | **1 / 8, p = 0.039 → 1 / 7, p = 0.070** |
+| all − iterative | 0 / 2, p = 0.5 → 0 / 1, p = 1 | 0 / 8, p = 0.008 → 0 / 7, p = 0.016 |
+| +iterative | 0 / 6, p = 0.031 (unchanged) | 0 / 6, p = 0.031 (unchanged) |
+| +decomposition | 0 / 11, p = 0.001 → 0 / 10, p = 0.002 | 0 / 7, p = 0.016 → 0 / 6, p = 0.031 |
+
+(Inputs 1.0.0 give the same figures except +decomposition chunk 0 / 9 → 0 / 8.) On the 53
+answerable single questions no comparison changes: the excluded queries have no discordant
+pair (all components chunk 0 / 3, p = 0.25 either way).
+
+How to read this:
+
+- Compound questions are pairs drawn from the same 53 questions and share documents. There are
+  3 clusters. Every per-query McNemar p above is descriptive, not a test of a generalisable
+  effect, and the cluster bootstrap intervals are uninformative ([0, 1]).
+- The one comparison that §10.5 cited as an advantage of all components over a budget-matched
+  single search (chunk level, 1 / 8, p = 0.039) depends on compound-04. The control for that
+  query fetched one candidate more than the strategy did. Without it the descriptive p is 0.070.
+- The corrected results **do not support** the claim that adaptive retrieval is generally
+  better than fixed retrieval, or that it has been shown to be better. §10.5 and §10.6 stand
+  with the corrections above: a fixed search with a larger final k is as complete or more
+  complete at one call, and no adaptive component is to be enabled on this evidence.
+
+Script and outputs:
+
+- From now on, every comparison against a `fixed_matched_kc` control in a new run reports
+  `candidate_budget` (exact / not exact, min / max / mean absolute difference, and the
+  not-exact queries) and `exact_budget_only` (the paired tests on exactly matched queries). Each
+  set reports the McNemar note. `held_equal` for these controls now reads "final k per query;
+  candidate budget approximately".
+- `--audit-budget RESULT.json ...` recomputes both from the per-query rows of a committed result
+  file without rerunning it. The recomputed all-query comparisons equal the recorded ones; a
+  test checks this. Output:
+  `docs/research/phase4/results/adaptive_retrieval_v2_budget_match_audit.json`.
+
+```bash
+PYTHONPATH=backend python scripts/eval/adaptive_retrieval_offline.py --audit-budget docs/research/phase4/results/adaptive_retrieval_v2_inputs-1.0.0.json docs/research/phase4/results/adaptive_retrieval_v2_inputs-1.1.0.json --json docs/research/phase4/results/adaptive_retrieval_v2_budget_match_audit.json
+```
+

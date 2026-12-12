@@ -152,3 +152,113 @@ def test_pool_and_pack_coverage_are_separate() -> None:
 def test_literal_parts_are_not_counted_as_rewrites() -> None:
     query = "甲办法何时施行？另外，乙通知由谁印发？"
     assert EXP.literal_parts(query) == {query, "甲办法何时施行", "乙通知由谁印发"}
+
+
+# --------------------------------------------------------------------------- #
+# R8-03-R: the kc controls match the candidate budget approximately; the actual
+# per-query differences and an exact-only sensitivity analysis are reported.
+# --------------------------------------------------------------------------- #
+RESULTS = Path(__file__).resolve().parents[3] / "docs/research/phase4/results"
+
+
+def _rows(counts: list[int], complete: list[bool]) -> list[dict[str, Any]]:
+    return [
+        {
+            "query_id": f"q{i}",
+            "channel_candidates": count,
+            "doc_complete": done,
+            "chunk_complete": done,
+        }
+        for i, (count, done) in enumerate(zip(counts, complete, strict=True))
+    ]
+
+
+def test_budget_match_lists_every_query_that_is_not_exact() -> None:
+    strategy = _rows([40, 277, 120], [True, True, True])
+    control = _rows([40, 278, 92], [True, False, False])
+    report = EXP.budget_comparison(strategy, control, ["a", "b", "c"])
+    budget = report["candidate_budget"]
+    assert budget["match"].startswith("approximate")
+    assert (budget["exact"], budget["not_exact"]) == (1, 2)
+    assert (budget["difference_min"], budget["difference_max"]) == (-28, 1)
+    assert [q["query_id"] for q in budget["not_exact_queries"]] == ["q1", "q2"]
+    exact = report["exact_budget_only"]
+    assert exact["queries"] == 1
+    assert exact["doc_complete"]["n"] == 1
+    assert exact["doc_complete"]["only_strategy"] == 0
+
+
+def test_matched_control_can_fetch_fewer_candidates_than_requested() -> None:
+    # Only three documents match the query, so a channel returns fewer hits than the
+    # control requests: the "matched" budget is not the reference's budget.
+    docs = [
+        {"document_id": f"d{i}", "text": f"补贴标准第{i}条规定。", "title": "", "source_url": ""}
+        for i in range(3)
+    ]
+    backend = EXP.LexicalBackend(EXP.chunk(docs, "document"))
+    query = {
+        "query_id": "q",
+        "query": "补贴标准",
+        "relevant": ["d1"],
+        "evidence": ["d1#0"],
+        "answerable": True,
+    }
+    reference = [{"query_id": "q", "returned": 3, "channel_candidates": 60}]
+    rows = asyncio.run(
+        EXP.run_matched(backend, reference, [query], match_candidates=True, name="m")
+    )
+    assert rows[0]["channel_candidates"] < 60
+    report = EXP.budget_match(reference, rows)
+    assert report["not_exact"] == 1
+
+
+def test_kc_comparisons_are_described_as_approximate() -> None:
+    for _, control, held_equal in EXP.COMPARISONS:
+        if control.startswith("fixed_matched_kc["):
+            assert "approximately" in held_equal
+            assert "total candidates" not in held_equal
+
+
+@pytest.mark.parametrize("version", ["1.0.0", "1.1.0"])
+def test_budget_audit_of_the_committed_results(version: str) -> None:
+    path = RESULTS / f"adaptive_retrieval_v2_inputs-{version}.json"
+    audit = EXP.audit_budget(path)
+    recorded = json.loads(path.read_text(encoding="utf-8"))
+    primary = recorded["conditions"][recorded["primary_condition"]]["results"]
+    for set_name, section in audit["sets"].items():
+        for comparison in section["comparisons"]:
+            as_recorded = next(
+                c
+                for c in primary[set_name]["comparisons"]
+                if c["strategy"] == comparison["strategy"] and c["control"] == comparison["control"]
+            )
+            # Recomputing from the per-query rows reproduces the recorded comparison.
+            for key in ("doc_complete", "chunk_complete"):
+                assert comparison["all_queries"][key] == as_recorded[key]
+    compound = {c["strategy"]: c for c in audit["sets"]["compound_generated"]["comparisons"]}
+    everything = compound["adaptive_all"]
+    assert everything["candidate_budget"]["not_exact_queries"] == [
+        {"query_id": "compound-04", "strategy": 277, "control": 278, "difference": 1}
+    ]
+    chunk_all = everything["all_queries"]["chunk_complete"]
+    chunk_exact = everything["exact_budget_only"]["chunk_complete"]
+    assert (chunk_all["only_control"], chunk_all["only_strategy"]) == (1, 8)
+    assert chunk_all["mcnemar_exact_p"] == pytest.approx(0.0391, abs=1e-4)
+    assert (chunk_exact["only_control"], chunk_exact["only_strategy"]) == (1, 7)
+    assert chunk_exact["mcnemar_exact_p"] == pytest.approx(0.0703, abs=1e-4)
+    assert compound["+iterative"]["candidate_budget"]["not_exact"] == 0
+    singles = {c["strategy"]: c for c in audit["sets"]["candidate_answerable"]["comparisons"]}
+    assert singles["adaptive_all"]["candidate_budget"]["not_exact"] == 5
+    assert "descriptive" in audit["mcnemar"]
+
+
+def test_committed_budget_audit_matches_the_frozen_results() -> None:
+    committed = json.loads(
+        (RESULTS / "adaptive_retrieval_v2_budget_match_audit.json").read_text(encoding="utf-8")
+    )
+    regenerated = [
+        EXP.audit_budget(RESULTS / f"adaptive_retrieval_v2_inputs-{version}.json")
+        for version in ("1.0.0", "1.1.0")
+    ]
+    # The audit names the result files by hash: they were not rewritten for this round.
+    assert committed["files"] == json.loads(json.dumps(regenerated, ensure_ascii=False))

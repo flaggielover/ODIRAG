@@ -21,10 +21,21 @@ What is real and what is not
 Fair controls (R8-03). v1 compared adaptive configurations, which return up to 10 hits after
 several calls, with one fixed top-5 search. v2 adds a control matrix over final k and
 per-channel candidate depth, and per-query matched controls: ``fixed_matched_k[S]`` returns as
-many hits as strategy S did on that query, and ``fixed_matched_kc[S]`` additionally fetches as
-many candidates per channel, in one call, as S fetched in total over all its calls (capped at
-MAX_CANDIDATES). Budget-constrained runs cap adaptive calls (1/2/4) or fix its final k (5/10).
+many hits as strategy S did on that query, and ``fixed_matched_kc[S]`` additionally requests
+ceil(S's total channel candidates / number of channels) candidates per channel in one call
+(at least the final k, at most MAX_CANDIDATES). This is an APPROXIMATE candidate-budget match
+(R8-03-R): rounding, the cap and channels that return fewer hits than requested make the
+control's actual candidate count differ from S's on some queries. Every comparison against a
+``fixed_matched_kc`` control reports the actual per-query differences (``candidate_budget``)
+and repeats the paired test on the exactly matched queries only (``exact_budget_only``).
+Paired McNemar tests are descriptive: they treat queries as independent, and compound
+queries share documents (30 queries, 3 clusters).
+Budget-constrained runs cap adaptive calls (1/2/4) or fix its final k (5/10).
 Cost is reported as backend calls, channel candidates and latency (median/p95, this machine).
+
+``--audit-budget RESULT.json ...`` recomputes the budget-match report and the exact-only
+sensitivity analysis from already committed result files (primary condition, per-query rows)
+without rerunning or rewriting them.
 
 Pool vs pack (R8-04). ``pool_*`` metrics are measured on the fused candidate list before
 truncation/MMR; ``doc_*``/``chunk_*`` on the final evidence pack. ``sufficient`` is the
@@ -613,19 +624,90 @@ def compare(
     }
 
 
+# R8-03-R: the kc controls match the candidate budget only approximately; the per-query
+# differences are reported with every such comparison.
+KC_HELD_EQUAL = "final k per query; candidate budget approximately (see candidate_budget)"
+MCNEMAR_NOTE = (
+    "exact McNemar on per-query pairs is descriptive only: it treats queries as independent, "
+    "and queries in a set share documents (see clusters)"
+)
+
+
+def budget_match(
+    strategy_rows: list[dict[str, Any]], control_rows: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """Actual candidate counts of a matched control against its reference (R8-03-R).
+
+    ``exact`` means the control's ``channel_candidates`` equals the strategy's on that query;
+    every other query is listed with the difference (control minus strategy).
+    """
+
+    differences = [
+        (a["query_id"], b["channel_candidates"] - a["channel_candidates"])
+        for a, b in zip(strategy_rows, control_rows, strict=True)
+    ]
+    not_exact = [
+        {
+            "query_id": query_id,
+            "strategy": a["channel_candidates"],
+            "control": b["channel_candidates"],
+            "difference": diff,
+        }
+        for (query_id, diff), a, b in zip(differences, strategy_rows, control_rows, strict=True)
+        if diff != 0
+    ]
+    values = [diff for _, diff in differences]
+    return {
+        "match": "approximate (per-channel ceil, at least final k, at most MAX_CANDIDATES)",
+        "queries": len(differences),
+        "exact": len(differences) - len(not_exact),
+        "not_exact": len(not_exact),
+        "difference_min": min(values) if values else None,
+        "difference_max": max(values) if values else None,
+        "abs_difference_mean": (round(mean(abs(value) for value in values), 3) if values else None),
+        "not_exact_queries": not_exact,
+    }
+
+
+def budget_comparison(
+    strategy_rows: list[dict[str, Any]],
+    control_rows: list[dict[str, Any]],
+    clusters: list[str],
+) -> dict[str, Any]:
+    """Budget-match report plus the paired tests on exactly matched queries only."""
+
+    report = budget_match(strategy_rows, control_rows)
+    keep = [
+        i
+        for i, (a, b) in enumerate(zip(strategy_rows, control_rows, strict=True))
+        if a["channel_candidates"] == b["channel_candidates"]
+    ]
+    base = [control_rows[i] for i in keep]
+    new = [strategy_rows[i] for i in keep]
+    kept_clusters = [clusters[i] for i in keep]
+    return {
+        "candidate_budget": report,
+        "exact_budget_only": {
+            "queries": len(keep),
+            "doc_complete": compare(base, new, kept_clusters, "doc_complete"),
+            "chunk_complete": compare(base, new, kept_clusters, "chunk_complete"),
+        },
+    }
+
+
 COMPARISONS = (
     # (strategy, control, what is held equal)
     ("adaptive_all", "fixed_k5_c20", "nothing (the v1 comparison: unequal k, calls, candidates)"),
     ("adaptive_all", "fixed_k10_c40", "final k <= 10 for both; control has deeper candidates"),
     ("adaptive_all", "fixed_matched_k[adaptive_all]", "final k per query"),
-    ("adaptive_all", "fixed_matched_kc[adaptive_all]", "final k and total candidates per query"),
+    ("adaptive_all", "fixed_matched_kc[adaptive_all]", KC_HELD_EQUAL),
     (
         "adaptive_all-iterative",
         "fixed_matched_kc[adaptive_all-iterative]",
-        "final k and total candidates per query",
+        KC_HELD_EQUAL,
     ),
-    ("+iterative", "fixed_matched_kc[+iterative]", "final k and total candidates per query"),
-    ("+decomposition", "fixed_matched_kc[+decomposition]", "final k and total candidates"),
+    ("+iterative", "fixed_matched_kc[+iterative]", KC_HELD_EQUAL),
+    ("+decomposition", "fixed_matched_kc[+decomposition]", KC_HELD_EQUAL),
     ("adaptive_all_k5", "fixed_k5_c20", "final k = 5 (adaptive makes more calls)"),
     ("adaptive_all_k10", "fixed_k10_c20", "final k = 10 (adaptive makes more calls)"),
     ("adaptive_all_calls1", "fixed_matched_k[adaptive_all]", "one backend call"),
@@ -647,18 +729,20 @@ def summarise(
             },
             "comparisons": [],
         }
+        section["mcnemar"] = MCNEMAR_NOTE
         for strategy, control, held_equal in COMPARISONS:
             base = [results[control][i] for i in indices]
             new = [results[strategy][i] for i in indices]
-            section["comparisons"].append(
-                {
-                    "strategy": strategy,
-                    "control": control,
-                    "held_equal": held_equal,
-                    "doc_complete": compare(base, new, clusters, "doc_complete"),
-                    "chunk_complete": compare(base, new, clusters, "chunk_complete"),
-                }
-            )
+            entry: dict[str, Any] = {
+                "strategy": strategy,
+                "control": control,
+                "held_equal": held_equal,
+                "doc_complete": compare(base, new, clusters, "doc_complete"),
+                "chunk_complete": compare(base, new, clusters, "chunk_complete"),
+            }
+            if control.startswith("fixed_matched_kc["):
+                entry.update(budget_comparison(new, base, clusters))
+            section["comparisons"].append(entry)
         report[set_name] = section
     return report
 
@@ -757,7 +841,85 @@ def _lineage() -> dict[str, Any]:
     }
 
 
+def audit_budget(path: Path) -> dict[str, Any]:
+    """Budget-match report and exact-only sensitivity from a committed result file.
+
+    Uses the per-query rows of the primary condition stored in the file; nothing is rerun and
+    the file is not modified (R8-03-R; frozen results stay as written, DL-86).
+    """
+
+    raw = path.read_bytes()
+    report = json.loads(raw)
+    per_query = report["per_query_primary"]
+    fields = per_query["fields"]
+    results = {
+        name: [dict(zip(fields, row, strict=True)) for row in rows]
+        for name, rows in per_query["rows"].items()
+    }
+    queries = report["query_meta"]
+    recorded = report["conditions"][report["primary_condition"]]["results"]
+    sets: dict[str, Any] = {}
+    for set_name in sorted({query["set"] for query in queries}):
+        indices = [i for i, q in enumerate(queries) if q["set"] == set_name]
+        clusters = [queries[i]["cluster"] for i in indices]
+        comparisons = []
+        for strategy, control, _ in COMPARISONS:
+            if not control.startswith("fixed_matched_kc["):
+                continue
+            base = [results[control][i] for i in indices]
+            new = [results[strategy][i] for i in indices]
+            as_recorded = next(
+                c
+                for c in recorded[set_name]["comparisons"]
+                if c["strategy"] == strategy and c["control"] == control
+            )
+            comparisons.append(
+                {
+                    "strategy": strategy,
+                    "control": control,
+                    "held_equal": KC_HELD_EQUAL,
+                    "held_equal_as_recorded": as_recorded["held_equal"],
+                    "all_queries": {
+                        "doc_complete": compare(base, new, clusters, "doc_complete"),
+                        "chunk_complete": compare(base, new, clusters, "chunk_complete"),
+                    },
+                    **budget_comparison(new, base, clusters),
+                }
+            )
+        sets[set_name] = {
+            "queries": len(indices),
+            "clusters": len(set(clusters)),
+            "comparisons": comparisons,
+        }
+    return {
+        "source": {
+            "file": path.name,
+            "sha256": hashlib.sha256(raw).hexdigest(),
+            "experiment": report["experiment"],
+            "lineage": report["lineage"],
+            "condition": report["primary_condition"],
+        },
+        "mcnemar": MCNEMAR_NOTE,
+        "sets": sets,
+    }
+
+
 def main() -> int:
+    if len(sys.argv) > 1 and sys.argv[1] == "--audit-budget":
+        audit = argparse.ArgumentParser(description="R8-03-R budget-match audit")
+        audit.add_argument("--audit-budget", type=Path, nargs="+", required=True)
+        audit.add_argument("--json", type=Path)
+        args = audit.parse_args()
+        output = {
+            "audit": "adaptive-retrieval-budget-match-v1",
+            "files": [audit_budget(path) for path in args.audit_budget],
+        }
+        text = json.dumps(output, ensure_ascii=False, indent=1) + "\n"
+        if args.json:
+            args.json.write_text(text, "utf-8")
+        else:
+            print(text, end="")
+        return 0
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--corpus", type=Path, required=True)
     parser.add_argument("--corpus-metadata", type=Path)
