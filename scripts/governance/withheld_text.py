@@ -59,11 +59,11 @@ from pathlib import Path
 
 from app.benchmark.withheld import (
     GIT_LOCAL_ONLY_CONFIG,
-    GIT_LOCAL_ONLY_ENV,
     TRUSTED_REGISTRY,
     WithheldArtifact,
     WithheldTextError,
     automation_markers,
+    git_local_env,
     load_registry,
     require_archive_extract_allowed,
     require_authorized_local_use,
@@ -99,7 +99,7 @@ def _git_local(*args: str) -> bytes:
         ["git", *GIT_LOCAL_ONLY_CONFIG, "-C", str(REPO), *args],
         check=True,
         capture_output=True,
-        env={**os.environ, **GIT_LOCAL_ONLY_ENV},
+        env=git_local_env(os.environ),
     ).stdout
 
 
@@ -126,7 +126,7 @@ def trusted_registry() -> list[WithheldArtifact]:
         )
     entries = trusted_registry_entries(raw, anchor)
     worktree = REPO / anchor.path
-    if not worktree.is_file() or worktree.read_bytes() != raw:
+    if worktree.is_symlink() or not worktree.is_file() or worktree.read_bytes() != raw:
         raise WithheldTextError(
             f"the working-tree registry {anchor.path} differs from the trusted registry; "
             "archive-extract refuses until the trusted-registry update procedure "
@@ -144,7 +144,10 @@ def _from_local_history(artifact: WithheldArtifact, commit: str) -> str:
             f"{artifact.name}: {spec} is not in the local object store (a shallow or partial "
             "clone, or history no longer holds it); nothing is fetched"
         ) from error
-    return raw.decode("utf-8")
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise WithheldTextError(f"{artifact.name}: {spec} is not UTF-8 text") from error
 
 
 def archive_extract(
@@ -304,10 +307,10 @@ def main(argv: list[str] | None = None) -> int:
             "archive-extract never runs under CI or release automation "
             f"({', '.join(automation_markers(os.environ))} is set)"
         )
-    artifacts = load_registry(REGISTRY.read_text(encoding="utf-8"))
-    if args.only:
-        artifacts = [artifact for artifact in artifacts if artifact.name in set(args.only)]
     try:
+        artifacts = load_registry(REGISTRY.read_text(encoding="utf-8"))
+        if args.only:
+            artifacts = [artifact for artifact in artifacts if artifact.name in set(args.only)]
         if args.command == "restore":
             return restore(
                 artifacts,

@@ -511,7 +511,7 @@ guard 的检查顺序变为：授权 → 自动化环境 → 选中集合非空�
 
 ### 14.1 问题（在旧 HEAD `adccc65` 上复现）
 
-第六轮要求 `archive_extract` 只接受登记表中的 artifact，但这份登记表就是工作树里的 `data/benchmark/withheld_registry.json`。谁能修改这个文件，谁就能决定可以读取哪份原文。复现脚本用临时 git 仓库和合成文本：在工作树登记表里加一条未经审查的条目 `secret`，让它指向同一提交里的另一个合成文件，然后带授权运行 `archive-extract --only secret`。旧代码返回 0，并写出 `secret.texts.jsonl`。修复后返回 2，报错“the working-tree registry … differs from the trusted registry”，不读取原文，也不写出任何文件。
+第六轮要求 `archive_extract` 只接受登记表中的 artifact，但这份登记表就是工作树里的 `data/evaluation/v2/legacy_phase_j/withheld.json`。谁能修改这个文件，谁就能决定可以读取哪份原文。复现脚本用临时 git 仓库和合成文本：在工作树登记表里加一条未经审查的条目 `secret`，让它指向同一提交里的另一个合成文件，然后带授权运行 `archive-extract --only secret`。旧代码返回 0，并写出 `secret.texts.jsonl`。修复后返回 2，报错“the working-tree registry … differs from the trusted registry”，不读取原文，也不写出任何文件。
 
 ### 14.2 契约
 
@@ -529,7 +529,7 @@ guard 的检查顺序变为：授权 → 自动化环境 → 选中集合非空�
 ### 14.3 受信登记表的更新流程
 
 1. 在一个普通的 PR 中修改登记表，并提交审查；
-2. 审查通过、提交合入后，在**另一个**经审查的代码改动中，把 `TRUSTED_REGISTRY` 的 `commit`、`blob`、`sha256` 更新为该提交中登记表的值。可以用以下命令获取：`git rev-parse <commit>:data/benchmark/withheld_registry.json` 和 `git show <commit>:data/benchmark/withheld_registry.json | sha256sum`；
+2. 审查通过、提交合入后，在**另一个**经审查的代码改动中，把 `TRUSTED_REGISTRY` 的 `commit`、`blob`、`sha256` 更新为该提交中登记表的值。可以用以下命令获取：`git rev-parse <commit>:data/evaluation/v2/legacy_phase_j/withheld.json` 和 `git show <commit>:data/evaluation/v2/legacy_phase_j/withheld.json | sha256sum`；
 3. 在锚更新合入之前，`archive-extract` 会一直拒绝运行。这是预期行为。
 
 测试 `test_the_committed_registry_is_the_anchored_one` 会检查当前锚与仓库中的登记表一致。如果只改了登记表、没有更新锚，或者反过来，CI 会失败。
@@ -566,3 +566,23 @@ guard 的检查顺序变为：授权 → 自动化环境 → 选中集合非空�
 `test_withheld_archive_guard.py` 改为先提交合成登记表并钉住锚。透传检查现在包含读取受信登记表的两次本地 git 调用。部分克隆、缺失 blob 等原有用例保持不变。
 
 在 `adccc65` 上，新测试文件在导入阶段就会失败，因为 `RegistryAnchor` 和 `trusted_registry_entries` 都不存在。行为上的差异由 §14.1 的复现脚本给出。在 `CI=true GITHUB_ACTIONS=true` 下运行，这组测试与原有的 withheld 测试同样全部通过。
+
+### 14.6 独立审查后的补充（第七轮内）
+
+独立审查子 Agent 针对本节契约找到以下问题，本轮一并修复：
+
+| 发现 | 旧行为（`1f33900`） | 修复 |
+|---|---|---|
+| `refs/replace` 和继承的 `GIT_DIR`、`GIT_OBJECT_DIRECTORY` 等变量仍然生效 | 钉住的 commit 可以被替换对象或另一个对象库顶替。内容哈希仍会核对，所以不会读到被改动的登记表，但“从本仓库本地对象库读取钉住版本”并不严格成立 | `GIT_LOCAL_ONLY_ENV` 增加 `GIT_NO_REPLACE_OBJECTS=1`。新增 `git_local_env()`：先去掉所有继承的 `GIT_*` 变量，再加入本地只读设置。归档和暴露扫描的 git 调用都改用这套环境 |
+| 工作树登记表是指向别处的符号链接 | 只要字节相同就会被接受 | 符号链接一律拒绝 |
+| 原文不是 UTF-8 | 抛出 `UnicodeDecodeError`，CLI 打印 traceback | 改为抛出 `WithheldTextError`，退出码 2，不留下任何输出 |
+| `withhold`、`restore`、`verify` 读取工作树登记表时不做结构检查 | 登记项可以把路径写成 `../`，可以把 `withheld_sha256` 留空以跳过核对，也可以令 `fields=[]`，使 `withhold` 生成与原文逐字相同的“撤出版” | `load_registry` 统一做结构检查：路径必须是普通的仓库相对路径（不能是绝对路径，不能含 `..`、`.` 或反斜杠），三个路径互不相同；两个 sha256 必须完整；至少撤出一个字段和一个值。CLI 读取登记表这一步移入错误处理，结构错误时退出码为 2 |
+
+`withhold`、`restore`、`verify` 处理的是所有者在本地提供的输入，按设计不绑定信任锚：新增登记项时，必须先运行 `withhold` 才能得到待审查的登记表。上面的结构检查保证这三个命令不会读写仓库之外的位置，也不会把原文原样写进撤出版。
+
+新增用例：
+
+- 替换对象和 `GIT_*` 变量不改变读取结果；
+- 符号链接形式的登记表被拒绝；
+- 非 UTF-8 原文报错而不是打印 traceback；
+- 9 类结构不安全的登记项：`withhold` 和 `verify` 都拒绝，并且不新增任何文件。

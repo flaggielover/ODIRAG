@@ -234,6 +234,7 @@ GIT_LOCAL_ONLY_ENV = {
     "GIT_NO_LAZY_FETCH": "1",
     "GIT_ALLOW_PROTOCOL": "none",
     "GIT_TERMINAL_PROMPT": "0",
+    "GIT_NO_REPLACE_OBJECTS": "1",
 }
 GIT_LOCAL_ONLY_CONFIG = ("-c", "protocol.allow=never")
 
@@ -248,7 +249,10 @@ def _git_run(args: Sequence[str], stdin: bytes | None = None) -> bytes:
         input=stdin,
         check=True,
         capture_output=True,
-        env={**os.environ, **GIT_LOCAL_ONLY_ENV},
+        env={
+            **{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+            **GIT_LOCAL_ONLY_ENV,
+        },
     ).stdout
 
 

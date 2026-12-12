@@ -25,6 +25,7 @@ import inspect
 import json
 import re
 import subprocess
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -39,7 +40,14 @@ from app.benchmark.withheld import (
     trusted_registry_entries,
     withhold,
 )
-from tests.unit.test_withheld_archive_guard import REPO, _git, _watch_original_reads
+from tests.unit.test_withheld_archive_guard import (
+    REPO,
+    SAMPLE,
+    _git,
+    _tool,
+    _trust,
+    _watch_original_reads,
+)
 from tests.unit.test_withheld_archive_guard import archive as _archive_fixture
 
 archive = _archive_fixture  # the shared synthetic-repository fixture
@@ -124,7 +132,7 @@ def test_an_edited_working_tree_entry_is_refused(
         "original_path": "data/secret.json",
         "original_sha256": "1" * 64,
         "original_commit": "2" * 40,
-        "texts_path": "../outside.texts.jsonl",
+        "texts_path": "data/external/elsewhere.texts.jsonl",
         "withheld_path": "data/other.withheld.json",
     }[field]
     _edit(archive, lambda payload: payload["artifacts"][0].__setitem__(field, value))
@@ -255,3 +263,136 @@ def test_the_committed_registry_is_the_anchored_one() -> None:
     )  # fmt: skip
     if resolved.returncode == 0:  # a shallow checkout may not hold the reviewed commit
         assert resolved.stdout.strip() == TRUSTED_REGISTRY.blob
+
+
+# ------------------------------------------- after the independent review (round 7)
+def test_replace_refs_and_git_variables_cannot_redirect_the_pinned_read(
+    archive: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """``refs/replace`` and inherited GIT_* variables do not change what is read."""
+
+    repo = archive["repo"]
+    blob = _git(repo, "rev-parse", f"{archive['commit']}:data/a.json")
+    other = (
+        subprocess.run(
+            ["git", "-C", str(repo), "hash-object", "-w", "--stdin"],
+            input=SAMPLE.replace("1", "2").encode(),
+            check=True,
+            capture_output=True,
+        )
+        .stdout.decode()
+        .strip()
+    )
+    _git(repo, "replace", blob, other)  # would make commit:data/a.json other content
+    mirror = tmp_path / "mirror.git"
+    _git(tmp_path, "init", "-q", "--bare", str(mirror))
+    monkeypatch.setenv("GIT_DIR", str(mirror))
+    monkeypatch.setenv("GIT_OBJECT_DIRECTORY", str(mirror / "objects"))
+    monkeypatch.setenv("GIT_INDEX_FILE", str(tmp_path / "index"))
+    assert (
+        archive["tool"].archive_extract(
+            archive["artifacts"],
+            commit=archive["commit"],
+            texts_dir=archive["out"],
+            authorized_local_use=True,
+        )
+        == 0
+    )
+    assert (archive["out"] / "a.texts.jsonl").is_file()
+    env = archive["tool"].git_local_env({"GIT_DIR": "x", "GIT_CONFIG_COUNT": "1", "HOME": "h"})
+    assert env["GIT_NO_REPLACE_OBJECTS"] == "1" and env["HOME"] == "h"
+    assert "GIT_DIR" not in env and "GIT_CONFIG_COUNT" not in env
+
+
+def test_a_symlinked_working_tree_registry_is_refused(
+    archive: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    elsewhere = tmp_path / "elsewhere.json"
+    elsewhere.write_bytes(archive["registry"].read_bytes())  # byte-identical content
+    archive["registry"].unlink()
+    archive["registry"].symlink_to(elsewhere)
+    _refused_everywhere(archive, monkeypatch, "differs from the trusted registry")
+
+
+def test_a_non_utf8_original_is_a_refusal_not_a_traceback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for variable in ("CI", "GITHUB_ACTIONS"):
+        monkeypatch.delenv(variable, raising=False)
+    repo = tmp_path / "repo"
+    (repo / "data").mkdir(parents=True)
+    (repo / "data/a.json").write_bytes(b'{"expected_answer": "\xff\xfe"}')
+    _git(tmp_path, "init", "-q", str(repo))
+    _git(repo, "add", ".")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "s")
+    commit = _git(repo, "rev-parse", "HEAD")
+    (repo / "data/a.json").unlink()
+    row = {
+        "name": "a",
+        "original_path": "data/a.json",
+        "original_sha256": "3" * 64,
+        "original_commit": commit,
+        "withheld_path": "data/a.withheld.json",
+        "withheld_sha256": "4" * 64,
+        "texts_path": "data/external/a.texts.jsonl",
+        "fields": ["expected_answer"],
+        "values_withheld": 1,
+    }
+    registry = repo / "registry.json"
+    registry.write_text(json.dumps({"artifacts": [row]}), encoding="utf-8")
+    tool = _tool()
+    monkeypatch.setattr(tool, "REPO", repo)
+    monkeypatch.setattr(tool, "REGISTRY", registry)
+    _trust(monkeypatch, tool, repo)
+    out = tmp_path / "texts"
+    argv = ["archive-extract", "--commit", commit, "--texts-dir", str(out)]
+    assert tool.main([*argv, "--authorized-local-use"]) == 2
+    assert "is not UTF-8 text" in capsys.readouterr().err
+    assert not out.exists()
+
+
+_PLAIN_ROW = {
+    "name": "a",
+    "original_path": "data/a.json",
+    "original_sha256": "1" * 64,
+    "original_commit": "2" * 40,
+    "withheld_path": "data/a.withheld.json",
+    "withheld_sha256": "3" * 64,
+    "texts_path": "data/external/a.texts.jsonl",
+    "fields": ["expected_answer"],
+    "values_withheld": 1,
+}
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "match"),
+    [
+        ("original_path", "../outside.json", "not a plain path"),
+        ("original_path", "/etc/outside.json", "not a plain path"),
+        ("withheld_path", "data/./a.withheld.json", "not a plain path"),
+        ("texts_path", "data\\external\\a.texts.jsonl", "not a plain path"),
+        ("withheld_path", "data/a.json", "paths must be distinct"),
+        ("withheld_sha256", "", "is not a sha256"),
+        ("original_sha256", "A" * 64, "is not a sha256"),
+        ("fields", [], "nothing is withheld"),
+        ("values_withheld", 0, "nothing is withheld"),
+    ],
+)
+def test_every_tool_refuses_a_structurally_unsafe_registry_entry(
+    archive: dict[str, Any], field: str, value: Any, match: str
+) -> None:
+    """``withhold``, ``restore`` and ``verify`` read the working-tree registry too.
+
+    They operate on local inputs the owner supplies, so they are not bound to the
+    anchor; but no entry can direct a read or write outside the repository, skip
+    a hash check, or turn a withheld file into a verbatim copy of its original.
+    """
+
+    with pytest.raises(WithheldTextError, match=match):
+        load_registry(json.dumps({"artifacts": [{**_PLAIN_ROW, field: value}]}))
+    _edit(archive, lambda payload: payload["artifacts"][0].__setitem__(field, value))
+    (archive["repo"] / "data/a.json").write_text(SAMPLE, encoding="utf-8", newline="")
+    before = sorted(p for p in archive["repo"].rglob("*") if ".git" not in p.parts)
+    for command in (["withhold"], ["verify"]):
+        assert archive["tool"].main(command) == 2
+    assert sorted(p for p in archive["repo"].rglob("*") if ".git" not in p.parts) == before

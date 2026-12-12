@@ -23,7 +23,7 @@ import json
 import re
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 PLACEHOLDER_PREFIX = "withheld:sha256:"
@@ -240,9 +240,45 @@ class WithheldArtifact:
         return restore(withheld_raw, texts, self.original_sha256)
 
 
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+
+
+def _repository_path(name: str, field: str, value: str) -> None:
+    path = PurePosixPath(value)
+    if (
+        not value
+        or "\\" in value
+        or path.is_absolute()
+        or any(part in ("", ".", "..") for part in value.split("/"))
+    ):
+        raise WithheldTextError(f"registry entry {name}: {field} {value!r} is not a plain path")
+
+
+def _checked_entry(artifact: WithheldArtifact) -> WithheldArtifact:
+    """Structural checks every registry entry must pass before any tool uses it.
+
+    Paths are plain repository-relative paths (no absolute path, ``..``, ``.`` or
+    backslash), so no entry can direct a read or write outside the repository;
+    hashes are full sha256 values, so no check can be skipped by leaving one
+    empty; at least one field and one value are withheld, so a withheld file is
+    never a verbatim copy of its original.
+    """
+
+    for field in ("original_path", "withheld_path", "texts_path"):
+        _repository_path(artifact.name, field, getattr(artifact, field))
+    if len({artifact.original_path, artifact.withheld_path, artifact.texts_path}) != 3:
+        raise WithheldTextError(f"registry entry {artifact.name}: paths must be distinct")
+    for field in ("original_sha256", "withheld_sha256"):
+        if not _SHA256.fullmatch(getattr(artifact, field)):
+            raise WithheldTextError(f"registry entry {artifact.name}: {field} is not a sha256")
+    if not artifact.fields or artifact.values_withheld < 1:
+        raise WithheldTextError(f"registry entry {artifact.name}: nothing is withheld")
+    return artifact
+
+
 def load_registry(text: str) -> list[WithheldArtifact]:
     payload = json.loads(text)
-    return [WithheldArtifact.from_json(row) for row in payload["artifacts"]]
+    return [_checked_entry(WithheldArtifact.from_json(row)) for row in payload["artifacts"]]
 
 
 # --------------------------------------------------------------------------- #
@@ -265,8 +301,24 @@ GIT_LOCAL_ONLY_ENV = {
     "GIT_NO_LAZY_FETCH": "1",
     "GIT_ALLOW_PROTOCOL": "none",
     "GIT_TERMINAL_PROMPT": "0",
+    # Round 7: ``refs/replace`` must not make a pinned commit or blob name other content.
+    "GIT_NO_REPLACE_OBJECTS": "1",
 }
 GIT_LOCAL_ONLY_CONFIG = ("-c", "protocol.allow=never")
+
+
+def git_local_env(environ: Mapping[str, str]) -> dict[str, str]:
+    """``environ`` for a local-only git read of the repository itself.
+
+    Every inherited ``GIT_*`` variable is dropped, so GIT_DIR, GIT_OBJECT_DIRECTORY,
+    GIT_ALTERNATE_OBJECT_DIRECTORIES, GIT_INDEX_FILE, GIT_CONFIG_* and the like cannot
+    point the read at another repository or object store; then the local-only
+    settings above are added.
+    """
+
+    env = {name: value for name, value in environ.items() if not name.startswith("GIT_")}
+    env.update(GIT_LOCAL_ONLY_ENV)
+    return env
 
 
 def automation_markers(environ: Mapping[str, str]) -> list[str]:
