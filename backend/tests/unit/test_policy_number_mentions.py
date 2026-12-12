@@ -63,7 +63,6 @@ TITLES = {SHORT: "国家预算办法", LONG: "四川预算办法"}
         ("请查阅最新财预〔2023〕5号", SHORT),
         ("此前财预〔2023〕5号是否废止？", SHORT),
         ("关于印发财预〔2023〕5号的通知", SHORT),
-        ("原财预〔2023〕5号", SHORT),
         ("请问，财预〔2023〕5号还有效吗", SHORT),
         ("工信厅原函〔2024〕327号", "工信厅原函〔2024〕327号"),  # 原 inside an issuer
         ("财预（２０２３）５号", SHORT),
@@ -89,6 +88,21 @@ def test_a_mention_is_one_whole_number(question: str, key: str) -> None:
         "〔2023〕5号还有效吗",  # no issuer
         "请查阅〔2023〕5号",  # only a modifier before the number
         "我想问的就是那个文件财预〔2023〕5号",  # unlisted words run into the issuer
+        # One-character words that may start the issuer (原平, 即墨, 和田): undecidable.
+        "原财预〔2023〕5号",
+        "即政发〔2023〕5号",
+        "是政发〔2023〕5号",
+        # A character across a space, interpunct, bracket or invisible mark may
+        # belong to the issuer: never cut down to the shorter 财预.
+        "川 财预〔2023〕5号是否有效",
+        "川\u3000财预〔2023〕5号是否有效",
+        "川\u200b财预〔2023〕5号是否有效",
+        "川·财预〔2023〕5号是否有效",
+        "（川）财预〔2023〕5号是否有效",
+        "川-财预〔2023〕5号是否有效",
+        "A财预〔2023〕5号是否有效",
+        "1财预〔2023〕5号是否有效",
+        "财\t预〔2023〕5号是否有效",
     ],
 )
 def test_an_undelimited_issuer_is_ambiguous(question: str) -> None:
@@ -97,10 +111,43 @@ def test_an_undelimited_issuer_is_ambiguous(question: str) -> None:
 
 
 def test_several_numbers_in_one_sentence_are_separate() -> None:
-    question = "川财预〔2023〕5号和财预〔2023〕5号、蓉财预〔2023〕6号有何区别？"
+    question = "川财预〔2023〕5号以及财预〔2023〕5号、蓉财预〔2023〕6号有何区别？"
     mentions = document_number_mentions(question)
     assert [m.key for m in mentions] == [LONG, SHORT, "蓉财预〔2023〕6号"]
     assert all(a.end <= b.start for a, b in pairwise(mentions))
+    for mention in mentions:
+        assert question[mention.start : mention.end] == mention.raw
+
+
+def test_a_one_character_conjunction_is_a_boundary_only_for_a_repeated_issuer() -> None:
+    # 和 may start an issuer (和田): settled only when the issuer repeats.
+    repeated = document_number_mentions("财预〔2023〕5号和财预〔2023〕6号")
+    assert [m.key for m in repeated] == [SHORT, "财预〔2023〕6号"]
+    other = document_number_mentions("财预〔2023〕5号和田财〔2023〕6号")
+    assert other[0].key == SHORT
+    assert other[1].status == "ambiguous" and other[1].key is None
+    changed = document_number_mentions("川财预〔2023〕5号和财预〔2023〕5号")
+    assert changed[0].key == LONG and changed[1].status == "ambiguous"
+
+
+@pytest.mark.parametrize("prefix", ["\U00020000", "\uf900", "\u3007"])
+def test_ideographs_of_every_block_belong_to_the_issuer(prefix: str) -> None:
+    (mention,) = document_number_mentions(f"{prefix}财预〔2023〕5号是否有效")
+    assert mention.key == f"{prefix}财预〔2023〕5号"  # a longer, different number
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "请查阅 财预〔2023〕5号",
+        "请问，财预〔2023〕5号",
+        "关于《财预〔2023〕5号》",
+        "（财预〔2023〕5号）",
+    ],
+)
+def test_shown_boundaries_still_delimit_the_issuer(question: str) -> None:
+    (mention,) = document_number_mentions(question)
+    assert mention.status == "exact" and mention.key == SHORT
 
 
 def test_plain_text_and_titles_have_no_mention() -> None:
@@ -140,7 +187,11 @@ def test_a_character_attached_to_the_issuer_makes_another_number(issuer: str, pr
         # long and short both known
         ((SHORT, LONG), f"{LONG}现在是否有效？", {LONG: 1.0, SHORT: None}),
         ((SHORT, LONG), f"请查阅最新{SHORT}", {SHORT: 1.0, LONG: None}),
-        ((SHORT, LONG), f"{LONG}和{SHORT}有何区别？", {SHORT: 1.0, LONG: 1.0}),
+        ((SHORT, LONG), f"{LONG}、{SHORT}有何区别？", {SHORT: 1.0, LONG: 1.0}),
+        ((SHORT,), f"川 {SHORT}是否有效？", {SHORT: None}),
+        ((SHORT,), f"川·{SHORT}是否有效？", {SHORT: None}),
+        ((SHORT,), f"原{SHORT}是否有效？", {SHORT: None}),
+        ((SHORT,), f"{SHORT}和田财〔2023〕6号", {SHORT: 1.0}),
         # only the short one known
         ((SHORT,), f"{LONG}现在是否有效？", {SHORT: None}),
         ((SHORT,), "蓉财预〔2023〕5号现在是否有效？", {SHORT: None}),

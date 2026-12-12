@@ -90,19 +90,29 @@ def same_document_number(left: object, right: object) -> bool:
 #   The query is never compacted first: whitespace and punctuation stay the
 #   boundaries they are. Only full-width forms are folded, one character for
 #   one, so every position still points into the original text.
-# * The issuer is the run of CJK characters directly before the body. Its left
-#   edge is a hard boundary (start of text, punctuation, whitespace, Latin or
-#   digit, the end of the previous mention) or the end of a natural-language
-#   modifier from :data:`QUERY_MODIFIERS` (请查阅, 最新, 此前, 关于, ...). The
-#   modifier list describes the query language, not issuers: no table of region
-#   or issuer abbreviations is consulted, so a prefix nobody listed (蓉, 甲乙) is
-#   simply part of the issuer and the number stays a different number.
+# * The issuer is the run of ideographs directly before the body, after whole
+#   natural-language words from :data:`QUERY_MODIFIERS` (请查阅, 最新, 此前,
+#   关于, ...) are taken off its left end. The modifier list describes the query
+#   language, not issuers: no table of region or issuer abbreviations is
+#   consulted, so a prefix nobody listed (蓉, 甲乙) is simply part of the issuer
+#   and the number stays a different number.
+# * The issuer's left edge must be a boundary the query itself shows: the start
+#   of the text, the end of the previous mention, clause punctuation or an
+#   opening bracket/quote, or whitespace with only such a boundary or modifier
+#   words before it. Anything else directly before the run - another ideograph
+#   across a space ("川 财预"), a Latin letter or digit, an interpunct, hyphen,
+#   closing bracket or invisible character - might belong to the issuer, so
+#   the mention is ``ambiguous``.
+# * A one-character modifier or conjunction directly before the issuer (原, 即,
+#   是, 该, 和, 与, ...) is a boundary nobody can confirm: the character may as
+#   well start the issuer (原平, 即墨, 和田). Such a mention is ``ambiguous``,
+#   except after a conjunction when what follows repeats the previous mention's
+#   issuer ("财预...5号和财预...6号"), the one case the query itself settles.
 # * Only the mention (issuer + body) is passed to normalize_document_number;
 #   it is compared with other numbers by full key equality, never by substring.
-# * When the issuer cannot be delimited - nothing before the body, or a run
-#   longer than an issuer abbreviation is (unlisted words before it) - the
-#   mention is ``ambiguous``: it has no key and is never scored as an exact
-#   number match.
+# * When the issuer cannot be delimited - nothing before the body, a run
+#   longer than an issuer abbreviation is, or an edge as above - the mention is
+#   ``ambiguous``: it has no key and is never scored as an exact number match.
 # * Everything between the left edge and the body is the issuer: "财政部财预"
 #   is one issuer, not 财政部 + 财预, because the query alone cannot tell a full
 #   name from an abbreviation that contains 部/厅 (工信厅科函, 人社部发). The key
@@ -110,10 +120,11 @@ def same_document_number(left: object, right: object) -> bool:
 #   match on another issuer's number.
 # * Recognition does not depend on any knowledge base.
 #
-# Limits: issuers written with spaces inside ("川 财预"), numbers without a year
-# bracket, and modifiers outside the list are not delimited; the last case gives a
-# longer issuer (or an ambiguous mention) and hence no match, never a false match on
-# a shorter number. A modifier is cut only as a whole word at the issuer's left.
+# Limits: numbers without a year bracket (or in brackets the body pattern does not list),
+# serials with leading zeros written differently, and unlisted words before the
+# issuer are not delimited; they give a longer issuer or an ambiguous mention and
+# hence no exact match. An ambiguous mention can still be found through the title
+# or the fuzzy match.
 
 QUERY_MODIFIERS = tuple(
     sorted(
@@ -132,7 +143,11 @@ QUERY_MODIFIERS = tuple(
 # boundary right after the previous mention, never inside an issuer name.
 _CONJUNCTIONS = ("以及", "和", "与", "及", "或")
 _MAX_ISSUER = {"bracket": 8, "order": 16}
-_CJK = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
+# Ideographs of every block (CJK, extensions A-H, compatibility, ideographic zero): any of them
+# can be part of an issuer, so none of them is ever an issuer boundary.
+_CJK = re.compile("[\u3007\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0003134f]")
+# Characters the issuer may start right after (after full-width folding).
+_HARD_EDGE = frozenset(",.;:!?([{<\"'。、；：《〈「『【〔“‘\u2014\u2015\u2026")
 _GAP = " \u3000"
 _MENTION_BODY = re.compile(
     r"(?P<bracket>[〔\[【(\ufe5d][ \u3000]*[0-9]{4}[ \u3000]*[〕\]】)\ufe5e]"
@@ -156,7 +171,44 @@ class NumberMention:
     reason: str | None = None
 
 
-def _issuer_bounds(text: str, end: int, floor: int, kind: str) -> tuple[int, str | None]:
+def _strip_modifiers(run: str, cut: int) -> tuple[int, str | None]:
+    """Take whole modifier words off ``run`` from ``cut``; the last word taken."""
+
+    last = None
+    while True:
+        modifier = next((m for m in QUERY_MODIFIERS if run.startswith(m, cut)), None)
+        if modifier is None:
+            return cut, last
+        cut += len(modifier)
+        last = modifier
+
+
+def _clean_edge(text: str, start: int, floor: int) -> bool:
+    """The issuer run starting at ``start`` has a boundary the query shows."""
+
+    if start == floor or text[start - 1] in _HARD_EDGE:
+        return True
+    if not text[start - 1].isspace():
+        return False
+    left = start
+    while left > floor and text[left - 1].isspace():
+        left -= 1
+    if left == floor or text[left - 1] in _HARD_EDGE:
+        return True
+    word = left
+    while word > floor and _CJK.match(text[word - 1]):
+        word -= 1
+    if word == left:
+        return False  # a Latin word, digit or symbol across the space
+    run = text[word:left]
+    cut, _ = _strip_modifiers(run, 0)
+    # Only modifier words across the space ("请查阅 财预"), themselves at a boundary.
+    return cut == len(run) and _clean_edge(text, word, floor)
+
+
+def _issuer_bounds(
+    text: str, end: int, floor: int, kind: str, previous_issuer: str | None
+) -> tuple[int, str | None]:
     """Left edge of the issuer ending at ``end``, or a reason it cannot be told."""
 
     start = end
@@ -164,24 +216,30 @@ def _issuer_bounds(text: str, end: int, floor: int, kind: str) -> tuple[int, str
         start -= 1
     run = text[start:end]
     cut = 0
+    conjunction = None
     if start == floor and floor > 0:
-        for conjunction in _CONJUNCTIONS:
-            if run.startswith(conjunction):
-                cut = len(conjunction)
-                break
+        conjunction = next((c for c in _CONJUNCTIONS if run.startswith(c)), None)
+        cut = len(conjunction) if conjunction else 0
     # Modifiers are taken off the left end only, whole word by whole word
     # (longest first): 请查阅 + 最新 + 财预. A modifier-like character inside the
     # issuer (工信厅原函) is never a boundary.
-    while True:
-        modifier = next((m for m in QUERY_MODIFIERS if run.startswith(m, cut)), None)
-        if modifier is None:
-            break
-        cut += len(modifier)
+    cut, modifier = _strip_modifiers(run, cut)
     issuer = run[cut:]
     if not issuer:
         return end, "no issuer before the number"
     if len(issuer) > _MAX_ISSUER[kind]:
         return start + cut, "the issuer's left boundary cannot be told from the query"
+    if not _clean_edge(text, start, floor):
+        return start + cut, "the character before the issuer may belong to it"
+    if modifier is not None and len(modifier) == 1:
+        return start + cut, f"the one-character word {modifier!r} may start the issuer"
+    if (
+        modifier is None
+        and conjunction is not None
+        and len(conjunction) == 1
+        and issuer != previous_issuer
+    ):
+        return start + cut, f"the conjunction {conjunction!r} may start the issuer"
     return start + cut, None
 
 
@@ -191,6 +249,7 @@ def document_number_mentions(text: str) -> list[NumberMention]:
     folded = text.translate(_HALF_WIDTH)  # one character for one: positions hold
     mentions: list[NumberMention] = []
     floor = 0
+    previous_issuer: str | None = None
     for body in _MENTION_BODY.finditer(folded):
         kind = body.lastgroup or "bracket"
         if kind == "standard":
@@ -200,6 +259,7 @@ def document_number_mentions(text: str) -> list[NumberMention]:
                               normalize_document_number(raw))
             )  # fmt: skip
             floor = body.end()
+            previous_issuer = None
             continue
         issuer_end = body.start()
         if kind == "bracket":
@@ -207,7 +267,7 @@ def document_number_mentions(text: str) -> list[NumberMention]:
             while issuer_end > floor and gap < 2 and folded[issuer_end - 1] in _GAP:
                 issuer_end -= 1
                 gap += 1
-        start, reason = _issuer_bounds(folded, issuer_end, floor, kind)
+        start, reason = _issuer_bounds(folded, issuer_end, floor, kind, previous_issuer)
         issuer = folded[start:issuer_end]
         raw = text[start : body.end()]
         tail = folded[issuer_end : body.end()]
@@ -223,6 +283,7 @@ def document_number_mentions(text: str) -> list[NumberMention]:
             )
         )
         floor = body.end()
+        previous_issuer = None if reason else issuer
     return mentions
 
 
