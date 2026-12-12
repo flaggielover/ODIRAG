@@ -33,9 +33,11 @@ import argparse
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
 from app.benchmark import assign_splits, load_items, run_checks
 from app.benchmark.annotation import (
+    AnnotationError,
     adjudication_packet,
     annotation_packet,
     apply_adjudications,
@@ -156,8 +158,18 @@ def _annotation_packet(args: argparse.Namespace) -> int:
     return 0
 
 
+def _read_packet(path: str) -> dict[str, Any]:
+    try:
+        packet = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (UnicodeError, json.JSONDecodeError) as exc:
+        raise AnnotationError(f"{path}: invalid JSON packet: {exc}") from exc
+    if not isinstance(packet, dict):
+        raise AnnotationError(f"{path}: packet must be a JSON object")
+    return packet
+
+
 def _merge_annotations(args: argparse.Namespace) -> int:
-    packets = [json.loads(Path(path).read_text(encoding="utf-8")) for path in args.packets]
+    packets = [_read_packet(path) for path in args.packets]
     merged = merge_annotations(_read_items(args.items), packets)
     Path(args.out).write_text(items_to_jsonl(merged), encoding="utf-8")
     print(f"merged {len(packets)} packets -> {args.out}")
@@ -172,7 +184,7 @@ def _adjudication_packet(args: argparse.Namespace) -> int:
 
 
 def _apply_adjudications(args: argparse.Namespace) -> int:
-    packet = json.loads(Path(args.packet).read_text(encoding="utf-8"))
+    packet = _read_packet(args.packet)
     final = apply_adjudications(_read_items(args.items), packet)
     Path(args.out).write_text(items_to_jsonl(final), encoding="utf-8")
     print(f"applied adjudications -> {args.out}")

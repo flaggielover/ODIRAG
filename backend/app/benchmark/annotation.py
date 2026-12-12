@@ -64,6 +64,12 @@ _DECISION_FIELDS = (
     "question_type",
     "answer_points",
 )
+_LIST_LABELS = {
+    "answer_points": str,
+    "evidence_chunk_ids": str,
+    "evidence_spans": dict,
+    "phenomena": str,
+}
 
 
 class AnnotationError(BatchError):
@@ -93,34 +99,65 @@ def _identity(value: object, what: str) -> str:
     return value
 
 
+def _packet_labels(
+    labels: Mapping[str, Any], allowed_fields: Sequence[str], *, task: str
+) -> dict[str, Any]:
+    """Check external types before the historical record models can coerce them."""
+    checked: dict[str, Any] = {}
+    for field, value in labels.items():
+        if field not in allowed_fields:
+            raise AnnotationError(f"{task}: unexpected field {field!r}")
+        if value is None:
+            continue  # generated packet templates use null for an unset label
+        if element_type := _LIST_LABELS.get(field):
+            if not isinstance(value, list) or not all(
+                isinstance(element, element_type) for element in value
+            ):
+                raise AnnotationError(f"{task}: {field} must be a list of {element_type.__name__}")
+        elif not isinstance(value, bool if field == "should_refuse" else str):
+            expected = "a boolean" if field == "should_refuse" else "a string"
+            raise AnnotationError(f"{task}: {field} must be {expected}")
+        if field == "evidence_spans":
+            try:
+                value = [EvidenceSpan.model_validate(span, strict=True) for span in value]
+            except ValueError as exc:
+                raise AnnotationError(f"{task}: invalid evidence_spans: {exc}") from exc
+        checked[field] = value
+    return checked
+
+
 def _filled_tasks(
     packet: object, *, schema: str, id_field: str, label_field: str
-) -> tuple[str, list[tuple[str, Mapping[str, Any]]]]:
+) -> tuple[str, list[tuple[str, dict[str, Any]]]]:
     """The packet's identity and its filled tasks, after checking its whole shape."""
 
     kind = "annotation" if schema == PACKET_SCHEMA else "adjudication"
+    allowed_fields = (
+        _JUDGEMENT_FIELDS
+        if schema == PACKET_SCHEMA
+        else ("verdict", "rationale", *_DECISION_FIELDS)
+    )
     if not isinstance(packet, Mapping) or packet.get("schema") != schema:
         raise AnnotationError(f"not an {kind} packet")
     identity = _identity(packet.get(id_field), id_field)
-    tasks = packet.get("tasks")
-    if tasks is None:
-        tasks = []
+    tasks = packet.get("tasks", [])
     if not isinstance(tasks, list):
         raise AnnotationError(f"{kind} packet: tasks must be a list")
     filled = []
     for position, task in enumerate(tasks):
         if not isinstance(task, Mapping):
             raise AnnotationError(f"{kind} packet: task #{position} is not an object")
-        labels = task.get(label_field)
-        if labels is None:
-            labels = {}
-        if not isinstance(labels, Mapping):
-            raise AnnotationError(f"{kind} packet: task #{position} {label_field} is not an object")
-        if labels.get("verdict") is None:
-            continue
-        if not isinstance(task.get("item_id"), str):
+        item_id = task.get("item_id")
+        if not isinstance(item_id, str) or not item_id.strip():
             raise AnnotationError(f"{kind} packet: task #{position} has no item_id")
-        filled.append((task["item_id"], labels))
+        raw = task.get(label_field)
+        if raw is None:
+            continue
+        if not isinstance(raw, Mapping):
+            raise AnnotationError(f"{kind} packet: task #{position} {label_field} is not an object")
+        labels = _packet_labels(raw, allowed_fields, task=f"{kind} packet: item {item_id!r}")
+        if "verdict" in labels:
+            filled.append((item_id, labels))
     return identity, filled
 
 
@@ -198,15 +235,8 @@ def merge_annotations(
             try:
                 annotation = Annotation(
                     annotator_id=annotator_id,
-                    verdict=judgement["verdict"],
-                    should_refuse=judgement.get("should_refuse"),
-                    answer_points=judgement.get("answer_points") or [],
-                    evidence_chunk_ids=judgement.get("evidence_chunk_ids") or [],
-                    phenomena=judgement.get("phenomena") or [],
-                    notes=judgement.get("notes"),
                     annotated_at=datetime.now(UTC),
-                    question_type=judgement.get("question_type"),
-                    evidence_spans=judgement.get("evidence_spans"),
+                    **judgement,
                 )
             except ValueError as exc:
                 raise AnnotationError(f"{item.item_id}: invalid judgement: {exc}") from exc
@@ -258,15 +288,13 @@ def apply_adjudications(
             raise AnnotationError(f"unknown item {item_id!r}")
         if item.adjudication is not None:
             raise AnnotationError(f"{item.item_id}: already adjudicated")
-        resolved = [field for field in _DECISION_FIELDS if decision.get(field) is not None]
+        resolved = [field for field in _DECISION_FIELDS if field in decision]
         try:
             adjudication = Adjudication(
                 adjudicator_id=adjudicator_id,
-                verdict=decision["verdict"],
-                rationale=decision.get("rationale") or "",
                 resolved_fields=resolved,
                 adjudicated_at=datetime.now(UTC),
-                **{field: decision[field] for field in resolved},
+                **decision,
             )
         except ValueError as exc:
             raise AnnotationError(f"{item.item_id}: invalid decision: {exc}") from exc
@@ -285,15 +313,15 @@ def _apply_labels(item: BenchmarkItem, source: Annotation | Adjudication) -> Non
     """Copy the labels ``source`` gives onto ``item`` (unset labels are left alone)."""
 
     if source.should_refuse is not None:
-        item.should_refuse = bool(source.should_refuse)
+        item.should_refuse = source.should_refuse
     if source.evidence_chunk_ids is not None:
-        item.evidence_chunk_ids = sorted(str(value) for value in source.evidence_chunk_ids)
+        item.evidence_chunk_ids = sorted(source.evidence_chunk_ids)
     if source.evidence_spans is not None:
         item.evidence_spans = [EvidenceSpan.model_validate(span) for span in source.evidence_spans]
     if source.question_type is not None:
         item.question_type = source.question_type
     if source.answer_points:
-        item.expected_answer_points = [str(value) for value in source.answer_points]
+        item.expected_answer_points = list(source.answer_points)
 
 
 def apply_consensus(items: Sequence[BenchmarkItem]) -> tuple[list[BenchmarkItem], list[str]]:

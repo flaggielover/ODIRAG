@@ -16,7 +16,12 @@ Synthetic items only.
 
 from __future__ import annotations
 
+import json
+import os
+import subprocess
+import sys
 from collections.abc import Callable, Sequence
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -37,6 +42,7 @@ from app.benchmark.schema import (
     BenchmarkItem,
     annotator_key,
     item_rule_errors,
+    items_to_jsonl,
     revalidated,
 )
 from app.benchmark.splits import assign_splits, assign_temporal_splits
@@ -438,3 +444,102 @@ def test_blank_or_non_string_ids_are_refused(blank: object) -> None:
     if isinstance(blank, str):
         with pytest.raises(ValueError):
             Annotation.model_validate(_ann(blank, "PASS"))
+
+
+def test_external_judgement_preserves_field_types() -> None:
+    inputs = [_agreeing(), _incomplete()]
+    before = _dumps(inputs)
+    for field, invalid in (
+        ("answer_points", 0),
+        ("evidence_chunk_ids", False),
+        ("phenomena", {}),
+        ("answer_points", ""),
+        ("should_refuse", "false"),
+        ("evidence_chunk_ids", ("c-1",)),
+        (
+            "evidence_spans",
+            [{"document_id": "d", "start": "0", "end": 1, "quote": "甲"}],
+        ),
+    ):
+        packet = {
+            "schema": PACKET_SCHEMA,
+            "annotator_id": "a9",
+            "tasks": [
+                {"item_id": inputs[0].item_id, "judgement": _OK_JUDGEMENT},
+                {
+                    "item_id": inputs[1].item_id,
+                    "judgement": {**_OK_JUDGEMENT, field: invalid},
+                },
+            ],
+        }
+        with pytest.raises(AnnotationError, match=field):
+            merge_annotations(inputs, [packet])
+        assert _dumps(inputs) == before
+
+
+def test_unfinished_tasks_allow_unset_fields_but_reject_malformed_fields() -> None:
+    item = _incomplete()
+    packet = {
+        "schema": PACKET_SCHEMA,
+        "annotator_id": "a9",
+        "tasks": [
+            {
+                "item_id": item.item_id,
+                "judgement": {"verdict": None, "answer_points": None},
+            }
+        ],
+    }
+    assert _dumps(merge_annotations([item], [packet])) == _dumps([item])
+    packet["tasks"][0]["judgement"]["answer_points"] = False
+    with pytest.raises(AnnotationError, match="answer_points"):
+        merge_annotations([item], [packet])
+
+
+@pytest.mark.parametrize("adjudicate", [False, True])
+def test_external_packet_cli_rejects_invalid_fields_without_output(
+    tmp_path: Path, adjudicate: bool
+) -> None:
+    item = _split() if adjudicate else _incomplete()
+    if adjudicate:
+        labels = {"verdict": "PASS", "rationale": "合成依据", "should_refuse": 0}
+        packet = {
+            "schema": ADJUDICATION_SCHEMA,
+            "adjudicator_id": "z",
+            "tasks": [{"item_id": item.item_id, "decision": labels}],
+        }
+        with pytest.raises(AnnotationError, match="should_refuse"):
+            apply_adjudications([item], packet)
+    else:
+        labels = {**_OK_JUDGEMENT, "should_refuse": 0}
+        packet = {
+            "schema": PACKET_SCHEMA,
+            "annotator_id": "a9",
+            "tasks": [{"item_id": item.item_id, "judgement": labels}],
+        }
+    items = tmp_path / "items.jsonl"
+    items.write_text(items_to_jsonl([item]), encoding="utf-8")
+    packet_path = tmp_path / "packet.json"
+    packet_path.write_text(json.dumps(packet), encoding="utf-8")
+    output = tmp_path / "output.jsonl"
+    script = Path(__file__).resolve().parents[3] / "scripts/eval/benchmark_v2.py"
+    command = (
+        ["apply-adjudications", "--packet"] if adjudicate else ["merge-annotations", "--packets"]
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(script),
+            *command,
+            str(packet_path),
+            "--items",
+            str(items),
+            "--out",
+            str(output),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={**os.environ, "PYTHONPATH": str(script.parents[2] / "backend")},
+    )
+    assert result.returncode != 0 and "should_refuse" in result.stderr
+    assert not output.exists()
