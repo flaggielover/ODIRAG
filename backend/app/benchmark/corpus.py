@@ -46,7 +46,13 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app.benchmark.schema import BenchmarkItem, parse_iso_date
+from app.benchmark.schema import (
+    BatchError,
+    BenchmarkItem,
+    checked_batch,
+    checked_results,
+    parse_iso_date,
+)
 
 CORPUS_SCHEMA_VERSION = "benchmark-corpus-v1"
 
@@ -665,18 +671,18 @@ def verify_spans(
 
 
 def redact_spans(items: Sequence[BenchmarkItem]) -> list[BenchmarkItem]:
-    """Copies of ``items`` whose evidence spans carry hashes, not quotes."""
+    """Copies of ``items`` whose evidence spans carry hashes, not quotes.
 
-    return [
-        (
-            item.model_copy(
-                update={"evidence_spans": [span.redacted() for span in item.evidence_spans]}
-            )
-            if item.evidence_spans
-            else item
-        )
-        for item in items
-    ]
+    Keeps the batch contract of :func:`app.benchmark.schema.checked_batch`: every
+    input is re-validated first, ids are unique, every returned item is a fresh,
+    re-validated copy, and the input is not modified.
+    """
+
+    order, by_id = checked_batch(items, operation="redact_spans")
+    for item in by_id.values():
+        if item.evidence_spans:
+            item.evidence_spans = [span.redacted() for span in item.evidence_spans]
+    return checked_results(order, by_id, operation="redact_spans")
 
 
 def hydrate_spans(
@@ -684,22 +690,20 @@ def hydrate_spans(
 ) -> list[BenchmarkItem]:
     """Restore span quotes from the (hash-checked) corpus; fails on any mismatch."""
 
-    problems = verify_spans(items, documents)
+    order, by_id = checked_batch(items, operation="hydrate_spans")
+    problems = verify_spans(list(by_id.values()), documents)
     if problems:
-        raise ValueError(f"evidence spans do not match the corpus: {problems[:5]}")
-    hydrated = []
-    for item in items:
+        raise BatchError(f"evidence spans do not match the corpus: {problems[:5]}")
+    for item in by_id.values():
         if not item.evidence_spans:
-            hydrated.append(item)
             continue
-        spans = [
+        item.evidence_spans = [
             span.model_copy(
                 update={"quote": documents[span.document_id].text[span.start : span.end]}
             )
             for span in item.evidence_spans
         ]
-        hydrated.append(item.model_copy(update={"evidence_spans": spans}))
-    return hydrated
+    return checked_results(order, by_id, operation="hydrate_spans")
 
 
 def locate_span(document: SourceDocument, quote: str) -> tuple[int, int]:

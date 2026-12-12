@@ -32,14 +32,16 @@ from typing import Any
 from app.benchmark.schema import (
     Adjudication,
     Annotation,
+    BatchError,
     BenchmarkItem,
     EvidenceSpan,
     annotation_integrity_errors,
     annotations_disagree,
     annotator_key,
+    checked_batch,
+    checked_results,
     disagreeing_label_fields,
     label_value,
-    revalidated,
     unanimous_verdict,
 )
 
@@ -64,51 +66,62 @@ _DECISION_FIELDS = (
 )
 
 
-class AnnotationError(ValueError):
+class AnnotationError(BatchError):
     pass
 
 
-# Round 7: the contract every batch operation here (merge_annotations,
-# apply_adjudications, apply_consensus) keeps.
-#
-# * Precondition: every input item passes the schema and the record-integrity
-#   rules again (``revalidated``), and item ids are unique. One invalid input
-#   refuses the whole batch; there is no partial result.
-# * Postcondition: every returned item - changed or not - is the result of
-#   ``revalidated``; the result has the input's ids in the input's order.
-# * The input items are never modified: the operation works on the fresh
-#   copies ``revalidated`` returns.
-_REVALIDATION_ERRORS = (ValueError, TypeError, AttributeError, KeyError)
+# Round 7: merge_annotations, apply_adjudications and apply_consensus keep the
+# batch contract of ``app.benchmark.schema.checked_batch`` / ``checked_results``;
+# a packet that is not well formed is refused as a whole, before any item changes.
 
 
 def _checked_inputs(
     items: Sequence[BenchmarkItem], *, operation: str
 ) -> tuple[list[str], dict[str, BenchmarkItem]]:
-    order: list[str] = []
-    by_id: dict[str, BenchmarkItem] = {}
-    for position, item in enumerate(items):
-        try:
-            checked = revalidated(item)
-        except _REVALIDATION_ERRORS as exc:
-            name = getattr(item, "item_id", f"#{position}")
-            raise AnnotationError(f"{operation}: input item {name} is invalid: {exc}") from exc
-        if checked.item_id in by_id:
-            raise AnnotationError(f"{operation}: item {checked.item_id} appears more than once")
-        order.append(checked.item_id)
-        by_id[checked.item_id] = checked
-    return order, by_id
+    return checked_batch(items, operation=operation, error=AnnotationError)
 
 
 def _checked_outputs(
     order: Sequence[str], by_id: Mapping[str, BenchmarkItem], *, operation: str
 ) -> list[BenchmarkItem]:
-    result = []
-    for item_id in order:
-        try:
-            result.append(revalidated(by_id[item_id]))
-        except _REVALIDATION_ERRORS as exc:
-            raise AnnotationError(f"{operation}: {item_id} would be invalid: {exc}") from exc
-    return result
+    return checked_results(order, by_id, operation=operation, error=AnnotationError)
+
+
+def _identity(value: object, what: str) -> str:
+    if not isinstance(value, str) or not annotator_key(value):
+        raise AnnotationError(f"{what} must be a non-blank string, got {value!r}")
+    return value
+
+
+def _filled_tasks(
+    packet: object, *, schema: str, id_field: str, label_field: str
+) -> tuple[str, list[tuple[str, Mapping[str, Any]]]]:
+    """The packet's identity and its filled tasks, after checking its whole shape."""
+
+    kind = "annotation" if schema == PACKET_SCHEMA else "adjudication"
+    if not isinstance(packet, Mapping) or packet.get("schema") != schema:
+        raise AnnotationError(f"not an {kind} packet")
+    identity = _identity(packet.get(id_field), id_field)
+    tasks = packet.get("tasks")
+    if tasks is None:
+        tasks = []
+    if not isinstance(tasks, list):
+        raise AnnotationError(f"{kind} packet: tasks must be a list")
+    filled = []
+    for position, task in enumerate(tasks):
+        if not isinstance(task, Mapping):
+            raise AnnotationError(f"{kind} packet: task #{position} is not an object")
+        labels = task.get(label_field)
+        if labels is None:
+            labels = {}
+        if not isinstance(labels, Mapping):
+            raise AnnotationError(f"{kind} packet: task #{position} {label_field} is not an object")
+        if labels.get("verdict") is None:
+            continue
+        if not isinstance(task.get("item_id"), str):
+            raise AnnotationError(f"{kind} packet: task #{position} has no item_id")
+        filled.append((task["item_id"], labels))
+    return identity, filled
 
 
 def annotation_packet(
@@ -124,8 +137,7 @@ def annotation_packet(
     (e.g. source document text); labels must not be put there.
     """
 
-    if not annotator_id.strip():
-        raise AnnotationError("annotator_id is required")
+    _identity(annotator_id, "annotator_id")
 
     def order(item: BenchmarkItem) -> str:
         return hashlib.sha256(f"{seed}:{annotator_id}:{item.item_id}".encode()).hexdigest()
@@ -165,19 +177,19 @@ def merge_annotations(
     """Items with the packets' judgements appended. Unfilled tasks are skipped."""
 
     order, by_id = _checked_inputs(items, operation="merge_annotations")
-    for packet in packets:
-        if packet.get("schema") != PACKET_SCHEMA:
-            raise AnnotationError("not an annotation packet")
-        annotator_id = str(packet.get("annotator_id") or "")
-        if not annotator_id:
-            raise AnnotationError("packet has no annotator_id")
-        for task in packet.get("tasks") or []:
-            judgement = task.get("judgement") or {}
-            if judgement.get("verdict") is None:
-                continue
-            item = by_id.get(str(task.get("item_id")))
+    if isinstance(packets, str | bytes | Mapping) or not isinstance(packets, Iterable):
+        raise AnnotationError("merge_annotations: packets must be a sequence of packets")
+    checked = [
+        _filled_tasks(
+            packet, schema=PACKET_SCHEMA, id_field="annotator_id", label_field="judgement"
+        )
+        for packet in packets
+    ]
+    for annotator_id, tasks in checked:
+        for item_id, judgement in tasks:
+            item = by_id.get(item_id)
             if item is None:
-                raise AnnotationError(f"unknown item {task.get('item_id')!r}")
+                raise AnnotationError(f"unknown item {item_id!r}")
             if any(
                 annotator_key(a.annotator_id) == annotator_key(annotator_id)
                 for a in item.annotations
@@ -236,17 +248,14 @@ def adjudication_packet(items: Sequence[BenchmarkItem], adjudicator_id: str) -> 
 def apply_adjudications(
     items: Sequence[BenchmarkItem], packet: Mapping[str, Any]
 ) -> list[BenchmarkItem]:
-    if packet.get("schema") != ADJUDICATION_SCHEMA:
-        raise AnnotationError("not an adjudication packet")
-    adjudicator_id = str(packet.get("adjudicator_id") or "")
+    adjudicator_id, tasks = _filled_tasks(
+        packet, schema=ADJUDICATION_SCHEMA, id_field="adjudicator_id", label_field="decision"
+    )
     order, by_id = _checked_inputs(items, operation="apply_adjudications")
-    for task in packet.get("tasks") or []:
-        decision = task.get("decision") or {}
-        if decision.get("verdict") is None:
-            continue
-        item = by_id.get(str(task.get("item_id")))
+    for item_id, decision in tasks:
+        item = by_id.get(item_id)
         if item is None:
-            raise AnnotationError(f"unknown item {task.get('item_id')!r}")
+            raise AnnotationError(f"unknown item {item_id!r}")
         if item.adjudication is not None:
             raise AnnotationError(f"{item.item_id}: already adjudicated")
         resolved = [field for field in _DECISION_FIELDS if decision.get(field) is not None]

@@ -23,6 +23,8 @@ from app.benchmark.schema import (
     FREEFORM_TEMPLATE,
     BenchmarkItem,
     Split,
+    checked_batch,
+    checked_results,
     item_rule_errors,
     parse_iso_date,
 )
@@ -161,6 +163,9 @@ def assign_splits(
     total = sum(ratios.values())
     if total <= 0:
         raise ValueError("ratios must sum to a positive value")
+    # The batch contract (round 7): valid, unique inputs; re-validated copies out.
+    order, by_id = checked_batch(items, operation="assign_splits")
+    items = [by_id[item_id] for item_id in order]
     groups = leakage_groups(items, isolate_by=isolate_by, documents=documents)
     ordered = sorted(
         groups.items(),
@@ -183,12 +188,9 @@ def assign_splits(
         for member in members:
             assignment[member.item_id] = chosen
     # Re-validate so the schema's split rules are enforced on the result.
-    return [
-        BenchmarkItem.model_validate(
-            {**item.model_dump(mode="json"), "split": assignment[item.item_id].value}
-        )
-        for item in items
-    ]
+    for item in items:
+        item.split = assignment[item.item_id]
+    return checked_results(order, by_id, operation="assign_splits")
 
 
 def _test_eligible(item: BenchmarkItem) -> bool:
@@ -285,6 +287,9 @@ def assign_temporal_splits(
     """
 
     cutoff_day = parse_iso_date(cutoff, what="cutoff")
+    # The batch precondition (round 7); every returned item is re-validated below.
+    checked_order, by_id = checked_batch(items, operation="assign_temporal_splits")
+    items = [by_id[item_id] for item_id in checked_order]
     groups = leakage_groups(items, isolate_by=isolate_by, documents=documents)
     before: list[BenchmarkItem] = []
     test: list[BenchmarkItem] = []

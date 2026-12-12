@@ -18,12 +18,12 @@ from __future__ import annotations
 import hashlib
 import json
 import unicodedata
-from collections.abc import Hashable
+from collections.abc import Hashable, Iterable, Mapping
 from datetime import date, datetime
 from enum import StrEnum
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 SCHEMA_VERSION = "benchmark-v2.0"
 # Manifests of sets that use the v2.1 optional fields (question_type, evidence
@@ -173,6 +173,12 @@ class Annotation(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     annotator_id: str = Field(min_length=1, max_length=64)
+
+    @field_validator("annotator_id")
+    @classmethod
+    def _annotator_id_names_someone(cls, value: str) -> str:
+        return _named_identity(value)
+
     verdict: str = Field(pattern=r"^(PASS|FIX|REJECT)$")
     should_refuse: bool
     answer_points: list[str] = Field(default_factory=list)
@@ -195,6 +201,12 @@ class Adjudication(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     adjudicator_id: str = Field(min_length=1, max_length=64)
+
+    @field_validator("adjudicator_id")
+    @classmethod
+    def _adjudicator_id_names_someone(cls, value: str) -> str:
+        return _named_identity(value)
+
     verdict: str = Field(pattern=r"^(PASS|FIX|REJECT)$")
     rationale: str = Field(min_length=1, max_length=4000)
     resolved_fields: list[str] = Field(default_factory=list)
@@ -393,13 +405,28 @@ def adjudication_verdict_error(
 def annotator_key(name: str) -> str:
     """The identity an annotator or adjudicator id stands for.
 
-    Ids are compared after NFKC normalisation, whitespace collapsing and case
-    folding, so ``"alice"``, ``"Alice"`` and ``"alice "`` are one person: a
-    spelling variant can neither pass as a second independent annotator nor
-    as an independent adjudicator. The stored id is kept as written.
+    Ids are compared after NFKC normalisation, removal of invisible format
+    characters (Unicode category Cf: zero-width space and joiners, soft hyphen,
+    byte-order mark), whitespace collapsing and case folding, so ``"alice"``,
+    ``"Alice"``, ``"alice "`` and ``"al\u200bice"`` are one person: a spelling
+    variant can neither pass as a second independent annotator nor as an
+    independent adjudicator. The stored id is kept as written.
+
+    Distinct visible characters stay distinct: a Cyrillic ``"\u0430"`` or an accented
+    ``"a\u0301"`` is a different id, as it would be to a human reader (no confusable
+    or homoglyph table is applied).
     """
 
-    return " ".join(unicodedata.normalize("NFKC", name).split()).casefold()
+    visible = "".join(
+        char for char in unicodedata.normalize("NFKC", name) if unicodedata.category(char) != "Cf"
+    )
+    return " ".join(visible.split()).casefold()
+
+
+def _named_identity(value: str) -> str:
+    if not annotator_key(value):
+        raise ValueError("an annotator or adjudicator id must name someone (not blank)")
+    return value
 
 
 def annotation_integrity_errors(
@@ -542,6 +569,64 @@ def revalidated(item: BenchmarkItem) -> BenchmarkItem:
     """Run every validator again (``model_copy`` and attribute writes skip them)."""
 
     return BenchmarkItem.model_validate(item.model_dump(mode="json"))
+
+
+class BatchError(ValueError):
+    """A batch operation refused its input, or would have returned an invalid item."""
+
+
+# Round 7: the contract every batch operation over items keeps (annotation
+# merge, adjudication and consensus; span redaction and hydration; split
+# assignment).
+#
+# * Precondition: the input is a sequence of items, every item passes the schema
+#   and the record-integrity rules again (``revalidated``), and item ids are
+#   unique. One invalid input refuses the whole batch; there is no partial result.
+# * Postcondition: every returned item - changed or not - is the result of
+#   ``revalidated``; the result has the input's ids in the input's order.
+# * The input items are never modified: the operation works on the fresh copies
+#   ``revalidated`` returns.
+_REVALIDATION_ERRORS = (ValueError, TypeError, AttributeError, KeyError)
+
+
+def checked_batch(
+    items: Iterable[BenchmarkItem], *, operation: str, error: type[BatchError] = BatchError
+) -> tuple[list[str], dict[str, BenchmarkItem]]:
+    """Fresh, re-validated copies of ``items`` by id, and their order."""
+
+    if isinstance(items, str | bytes | Mapping) or not isinstance(items, Iterable):
+        raise error(f"{operation}: expected a sequence of items, got {type(items).__name__}")
+    order: list[str] = []
+    by_id: dict[str, BenchmarkItem] = {}
+    for position, item in enumerate(items):
+        try:
+            checked = revalidated(item)
+        except _REVALIDATION_ERRORS as exc:
+            name = getattr(item, "item_id", f"#{position}")
+            raise error(f"{operation}: input item {name} is invalid: {exc}") from exc
+        if checked.item_id in by_id:
+            raise error(f"{operation}: item {checked.item_id} appears more than once")
+        order.append(checked.item_id)
+        by_id[checked.item_id] = checked
+    return order, by_id
+
+
+def checked_results(
+    order: Iterable[str],
+    by_id: Mapping[str, BenchmarkItem],
+    *,
+    operation: str,
+    error: type[BatchError] = BatchError,
+) -> list[BenchmarkItem]:
+    """Every item of the result, re-validated, in the input's order."""
+
+    result = []
+    for item_id in order:
+        try:
+            result.append(revalidated(by_id[item_id]))
+        except _REVALIDATION_ERRORS as exc:
+            raise error(f"{operation}: {item_id} would be invalid: {exc}") from exc
+    return result
 
 
 def items_to_jsonl(items: list[BenchmarkItem]) -> str:

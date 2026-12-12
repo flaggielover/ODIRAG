@@ -452,7 +452,7 @@ Legacy 集，预测 should_refuse（多数类 0.90）：
 - **后置条件**：每个返回条目都经过 `revalidated()`，无论是否被修改。返回集合的 id 和顺序与输入一致。
 - **不修改输入**：操作只在 `revalidated()` 返回的新副本上进行，调用成功或失败都不会改动输入对象。
 
-其他批量操作已满足同一后置条件，未作修改：`assign_splits` 和 `assign_temporal_splits` 的每个输出都由 `model_validate` 生成；`redact_spans` 和 `hydrate_spans` 的结果写盘前会经过 `items_to_jsonl` 的重新校验。CLI 的输入原本就经 `load_items` 校验。
+其他批量操作的情况见 §13.4。（本节初稿曾写“其他批量操作已满足同一后置条件”，独立审查证明这一说法不成立，已更正。）
 
 ### 13.3 验证
 
@@ -467,3 +467,26 @@ Legacy 集，预测 should_refuse（多数类 0.90）：
 - 输入在调用前后逐字段相同。
 
 在 `354053c` 的 `annotation.py` 上，有 31 个用例失败（24 个非法批次，7 个重复 id）；修复后全部通过。
+
+### 13.4 独立审查后的补充（第七轮内）
+
+独立审查子 Agent 针对本节契约给出的反例，以及本轮的处理：
+
+| 发现 | 旧行为（`5f55123`） | 修复 |
+|---|---|---|
+| 畸形 packet（`None`、`tasks` 不是列表、task 或 judgement/decision 不是对象、缺少 `item_id`）和 `None` 输入 | 抛出原始的 `AttributeError` 或 `TypeError` | 处理任何条目之前，先由 `_filled_tasks` 检查整个 packet 的结构，问题一律报 `AnnotationError`；输入不是条目序列时也报 `AnnotationError` |
+| 标注者 id 中夹带不可见字符（零宽空格、零宽连接符、软连字符、BOM） | 被当作另一个人，可以冒充第二名独立标注者或独立裁决人 | `annotator_key` 先做 NFKC，再去掉 Unicode Cf 类字符 |
+| 空白 id（`"   "`、全角空格、零宽空格）和非字符串 id | `merge_annotations` 和 `apply_adjudications` 接受，非字符串 id 被 `str()` 转换后存入 | schema 规定 `annotator_id` 和 `adjudicator_id` 经 `annotator_key` 规范化后不能为空；packet 中的 id 必须是字符串 |
+| `redact_spans`、`hydrate_spans`、`assign_splits`、`assign_temporal_splits` | 不检查输入，不拒绝重复 id；`redact_spans` 会原样返回输入对象；非法条目抛出原始的 pydantic 错误 | 契约提升到 `app.benchmark.schema.checked_batch` / `checked_results`（报 `BatchError`，`AnnotationError` 是它的子类），这四个操作全部改用它。`assign_temporal_splits` 的结果会剔除被排除的条目，所以只共享前置条件，返回的每个条目仍经过重新校验 |
+
+能力边界：只比较规范化后的可见字符，没有引入同形字表。西里尔字母 `а`、带组合重音的 `á` 与拉丁字母 `a` 视为不同的 id，测试中写明了这一点。重新校验沿用 pydantic 的宽松模式，例如构造后把布尔字段赋值为字符串 `"no"`，会被转换而不是被拒绝。这是现有 schema 规则本身的行为，本轮没有改动。
+
+新增用例：
+
+- 其他 4 个批量操作的契约；
+- 9 种畸形 packet；
+- 6 种不可见字符或兼容字符变体；
+- 可见字符不同的 id 视为不同；
+- 7 种空白或非字符串 id。
+
+测试文件共 86 个用例。全部 benchmark 测试仍然通过，真实数据文件仍能通过重新校验。

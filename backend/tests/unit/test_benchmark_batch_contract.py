@@ -29,13 +29,17 @@ from app.benchmark.annotation import (
     apply_consensus,
     merge_annotations,
 )
+from app.benchmark.corpus import hydrate_spans, redact_spans
 from app.benchmark.schema import (
     Adjudication,
     Annotation,
+    BatchError,
     BenchmarkItem,
+    annotator_key,
     item_rule_errors,
     revalidated,
 )
+from app.benchmark.splits import assign_splits, assign_temporal_splits
 
 
 def _ann(name: str, verdict: str) -> dict[str, Any]:
@@ -302,3 +306,135 @@ def test_legal_unfinished_candidates_pass_every_operation() -> None:
         if operation in (_adjudicate_split, _merge_one):
             continue
         assert _dumps(operation(inputs)) == _dumps(inputs)
+
+
+# ------------------------------------- after the independent review (round 7)
+# The other batch operations over items keep the same contract.
+OTHER_OPERATIONS: dict[str, Callable[[Sequence[BenchmarkItem]], list[BenchmarkItem]]] = {
+    "redact_spans": redact_spans,
+    "hydrate_spans": lambda items: hydrate_spans(items, {}),
+    "assign_splits": lambda items: assign_splits(items, seed="s"),
+}
+
+
+@pytest.mark.parametrize("operation", OTHER_OPERATIONS)
+def test_the_other_batch_operations_keep_the_contract(operation: str) -> None:
+    run = OTHER_OPERATIONS[operation]
+    inputs = _batch()
+    before = _dumps(inputs)
+    _assert_postcondition(inputs, run(inputs))
+    assert _dumps(inputs) == before
+    with pytest.raises(BatchError, match="appears more than once"):
+        run([*_batch(), _agreeing()])
+    for corruption in ("model_construct bypass", "annotation appended after construction"):
+        bad = CORRUPTIONS[corruption]()
+        with pytest.raises(BatchError, match="is invalid"):
+            run([*_batch()[:1], bad])
+
+
+def test_the_temporal_split_refuses_invalid_or_repeated_inputs() -> None:
+    # Its result drops excluded items, so only the precondition is shared.
+    def run(items: Sequence[BenchmarkItem]) -> object:
+        return assign_temporal_splits(items, seed="s", cutoff="2025-01-01")
+
+    with pytest.raises(BatchError, match="appears more than once"):
+        run([*_batch(), _agreeing()])
+    with pytest.raises(BatchError, match="is invalid"):
+        run([*_batch()[:1], CORRUPTIONS["model_construct bypass"]()])
+
+
+_OK_JUDGEMENT = {"verdict": "PASS", "should_refuse": False}
+MALFORMED: dict[str, Callable[[Sequence[BenchmarkItem]], object]] = {
+    "packets is None": lambda items: merge_annotations(items, None),  # type: ignore[arg-type]
+    "packet is None": lambda items: merge_annotations(items, [None]),  # type: ignore[list-item]
+    "tasks is not a list": lambda items: merge_annotations(
+        items, [{"schema": PACKET_SCHEMA, "annotator_id": "a9", "tasks": 5}]
+    ),
+    "task is a string": lambda items: merge_annotations(
+        items, [{"schema": PACKET_SCHEMA, "annotator_id": "a9", "tasks": ["incomplete"]}]
+    ),
+    "judgement is a string": lambda items: merge_annotations(
+        items,
+        [
+            {
+                "schema": PACKET_SCHEMA,
+                "annotator_id": "a9",
+                "tasks": [{"item_id": "incomplete", "judgement": "PASS"}],
+            }
+        ],
+    ),
+    "item_id missing": lambda items: merge_annotations(
+        items,
+        [{"schema": PACKET_SCHEMA, "annotator_id": "a9", "tasks": [{"judgement": _OK_JUDGEMENT}]}],
+    ),
+    "adjudication packet is None": lambda items: apply_adjudications(
+        items, None  # type: ignore[arg-type]
+    ),
+    "decision is a list": lambda items: apply_adjudications(
+        items,
+        {
+            "schema": ADJUDICATION_SCHEMA,
+            "adjudicator_id": "z",
+            "tasks": [{"item_id": "split", "decision": ["PASS"]}],
+        },
+    ),
+    "consensus over None": lambda items: apply_consensus(None),  # type: ignore[arg-type]
+}
+
+
+@pytest.mark.parametrize("case", MALFORMED)
+def test_a_malformed_packet_is_an_annotation_error_and_changes_nothing(case: str) -> None:
+    inputs = _batch()
+    before = _dumps(inputs)
+    with pytest.raises(AnnotationError):
+        MALFORMED[case](inputs)
+    assert _dumps(inputs) == before
+
+
+def _merge_as(annotator_id: object) -> list[BenchmarkItem]:
+    packet = {
+        "schema": PACKET_SCHEMA,
+        "annotator_id": annotator_id,
+        "tasks": [{"item_id": "incomplete", "judgement": _OK_JUDGEMENT}],
+    }
+    return merge_annotations([_incomplete()], [packet])
+
+
+@pytest.mark.parametrize(
+    "variant",
+    ["a\u200b1", "a1\u00ad", "\ufeffa1", "a\u200d1", "\uff21\uff11", " A1 "],
+)
+def test_invisible_and_compatibility_variants_are_the_same_annotator(variant: str) -> None:
+    assert annotator_key(variant) == annotator_key("a1")
+    with pytest.raises(AnnotationError, match="already annotated"):
+        _merge_as(variant)
+    packet = {
+        "schema": ADJUDICATION_SCHEMA,
+        "adjudicator_id": variant,
+        "tasks": [{"item_id": "split", "decision": {"verdict": "PASS", "rationale": "r"}}],
+    }
+    with pytest.raises(AnnotationError):
+        apply_adjudications([_split()], packet)
+
+
+def test_distinct_visible_characters_are_distinct_ids() -> None:
+    # Documented limit: no homoglyph table, so these are other people.
+    for other in ("\u0430" + "1", "a\u03011"):
+        assert annotator_key(other) != annotator_key("a1")
+        assert len(_merge_as(other)[0].annotations) == 2
+
+
+@pytest.mark.parametrize("blank", ["", "   ", "\u3000", "\u200b", ["x"], 5, None])
+def test_blank_or_non_string_ids_are_refused(blank: object) -> None:
+    with pytest.raises(AnnotationError):
+        _merge_as(blank)
+    packet = {
+        "schema": ADJUDICATION_SCHEMA,
+        "adjudicator_id": blank,
+        "tasks": [{"item_id": "split", "decision": {"verdict": "PASS", "rationale": "r"}}],
+    }
+    with pytest.raises(AnnotationError):
+        apply_adjudications([_split()], packet)
+    if isinstance(blank, str):
+        with pytest.raises(ValueError):
+            Annotation.model_validate(_ann(blank, "PASS"))
