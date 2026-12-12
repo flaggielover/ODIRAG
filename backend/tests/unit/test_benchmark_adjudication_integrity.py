@@ -332,8 +332,23 @@ def test_test_eligibility_uses_both_rule_sets() -> None:
 def test_tracked_v2_data_still_loads_and_keeps_its_hash(folder: str) -> None:
     base = REPO / "data/evaluation/v2" / folder
     manifest = json.loads((base / "manifest.json").read_text(encoding="utf-8"))
-    text = (base / manifest["items_file"]).read_text(encoding="utf-8")
-    assert sha256_text(text) == manifest["items_sha256"]
+    path = base / manifest["items_file"]
+    if not path.exists():
+        # The data-governance PR (#10) withholds the text of this file from the public
+        # tree; its committed withheld view keeps every id, label and annotation field,
+        # is pinned by the withheld registry, and must load under the same rules.
+        path = base / "items.withheld.jsonl"
+        registry = json.loads((base / "withheld.json").read_text(encoding="utf-8"))
+        (entry,) = [
+            row
+            for row in registry["artifacts"]
+            if row["withheld_path"].endswith(f"{folder}/items.withheld.jsonl")
+        ]
+        text = path.read_text(encoding="utf-8")
+        assert sha256_text(text) == entry["withheld_sha256"]
+    else:
+        text = path.read_text(encoding="utf-8")
+        assert sha256_text(text) == manifest["items_sha256"]
     items = load_items(text)
     assert len(items) == manifest["item_count"]
     assert items_to_jsonl(items) == text
