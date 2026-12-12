@@ -1,0 +1,672 @@
+"""Temporal status, as-of filtering and comparison over extracted policy records.
+
+The knowledge base never claims more than the corpus states:
+
+* a policy is ``repealed_per_statement`` only when another document is the
+  repealing act (definite wording, the whole document, not a report of it),
+  the target is the same policy (文号 and jurisdiction do not disagree) and the
+  repeal date is known and not after the as-of date;
+* a repeal that is reported (解读, "已于…废止"), conditional ("待…后") or
+  undated gives ``repeal_unresolved``, never ``repealed``; a proposed one
+  (草案, "拟") is only a note; a partial repeal ("第五条同时废止") never changes
+  the status of the whole document; transition clauses are carried as notes;
+* a newer version, a policy "based on" an older one, or a later date never
+  implies repeal - they produce an uncertainty note instead;
+* an end date derived from 有效期N年 is a nominal end under one counting
+  convention: dates within ``VALIDITY_MARGIN_DAYS`` of it are ``unknown``;
+* same-titled policies of different issuers or regions are different policies
+  (see ``identity``); an ambiguous title gives ``unknown`` instead of a merge;
+* "in effect" is reported as ``effective_no_end_stated`` or
+  ``within_stated_validity`` with the caveat that the corpus is not complete.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from datetime import date, timedelta
+from enum import StrEnum
+from typing import Any
+
+from app.policy_intelligence.extraction import DOCUMENT_NUMBER, jurisdiction, normalize_title
+from app.policy_intelligence.identity import (
+    NATIONAL,
+    Identity,
+    cluster,
+    document_number_key,
+    document_number_mentions,
+    same_document_number,
+)
+from app.policy_intelligence.models import (
+    EffectModality,
+    Evidence,
+    FactStatus,
+    PolicyFact,
+    PolicyRecord,
+    PolicyRelation,
+    RelationKind,
+    RepealScope,
+    TargetIdentity,
+)
+
+CORPUS_CAVEAT = "本库未见废止或修改声明；语料并不完整，不能据此断定该文件现行有效"
+# a derived end (effective date + 有效期) depends on a counting convention and on
+# which date the period runs from; dates this close to it are not decided
+VALIDITY_MARGIN_DAYS = 15
+_STILL_IN_FORCE = {"within_stated_validity", "effective_no_end_stated", "unknown"}
+
+
+class TemporalStatus(StrEnum):
+    NOT_YET_EFFECTIVE = "not_yet_effective"
+    WITHIN_STATED_VALIDITY = "within_stated_validity"
+    EFFECTIVE_NO_END_STATED = "effective_no_end_stated"
+    EXPIRED_PER_VALIDITY = "expired_per_validity"
+    REPEALED_PER_STATEMENT = "repealed_per_statement"
+    REPEAL_UNRESOLVED = "repeal_unresolved"  # reported / conditional / undated repeal
+    UNKNOWN = "unknown"
+
+
+def _unique(evidence: tuple[Evidence, ...]) -> tuple[Evidence, ...]:
+    return tuple(dict.fromkeys(evidence))
+
+
+@dataclass(frozen=True)
+class LinkMatch:
+    """A subject a question links to, the score, and what the score rests on."""
+
+    title: str
+    score: float
+    source: str  # "document_number", "title" or "fuzzy"
+
+
+@dataclass(frozen=True, slots=True)
+class StatusAssessment:
+    subject: str
+    as_of: date
+    status: TemporalStatus
+    basis: FactStatus  # stated / derived / unknown - the weakest premise used
+    evidence: tuple[Evidence, ...]
+    notes: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "evidence", _unique(self.evidence))
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "subject": self.subject,
+            "as_of": self.as_of.isoformat(),
+            "status": self.status.value,
+            "basis": self.basis.value,
+            "evidence": [item.as_dict() for item in self.evidence],
+            "notes": list(self.notes),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class ComparisonRow:
+    subject: str
+    field: str
+    fact: PolicyFact | None
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "subject": self.subject,
+            "field": self.field,
+            "fact": None if self.fact is None else self.fact.as_dict(),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class Comparison:
+    field: str
+    rows: tuple[ComparisonRow, ...]
+    order: tuple[str, ...] | None  # subjects by ascending value, None if any value unknown
+    notes: tuple[str, ...] = ()
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "field": self.field,
+            "rows": [row.as_dict() for row in self.rows],
+            "order": None if self.order is None else list(self.order),
+            "notes": list(self.notes),
+        }
+
+
+def _weakest(*statuses: FactStatus) -> FactStatus:
+    if FactStatus.UNKNOWN in statuses:
+        return FactStatus.UNKNOWN
+    if FactStatus.DERIVED in statuses:
+        return FactStatus.DERIVED
+    return FactStatus.STATED
+
+
+@dataclass
+class PolicyKnowledgeBase:
+    records: list[PolicyRecord] = field(default_factory=list)
+
+    def add(self, record: PolicyRecord) -> None:
+        self.records.append(record)
+
+    # -------------------------------------------------------------- lookup
+    def find(self, title: str) -> list[PolicyRecord]:
+        """Records whose subject has this title or whose 文号 equals ``title``."""
+
+        key = normalize_title(title)
+        return [
+            record
+            for record in self.records
+            if normalize_title(record.subject) == key
+            or same_document_number(record.value("document_number"), title)
+        ]
+
+    def identities(self, title: str) -> tuple[list[Identity], list[PolicyRecord]]:
+        """Distinct policies behind ``title`` and the records that fit more than one."""
+
+        return cluster(self.find(title))
+
+    def link(self, question: str, *, top: int = 3) -> list[tuple[str, float]]:
+        """Rank subjects for a free-text question: ``(title, score)`` pairs.
+
+        See :meth:`link_matches`, which also says where each score came from.
+        """
+
+        return [(match.title, match.score) for match in self.link_matches(question, top=top)]
+
+    def link_matches(self, question: str, *, top: int = 3) -> list[LinkMatch]:
+        """Rank subjects for a free-text question, with the source of each score.
+
+        * ``document_number`` (1.0): a 文号 delimited in the question
+          (:func:`document_number_mentions`) whose normalised key equals the
+          subject's. An ``ambiguous`` mention never scores here.
+        * ``title`` (1.0): the full 《title》 occurs in the question.
+        * ``fuzzy``: character-bigram overlap between question and subject, capped at 0.99.
+
+        A score is returned so callers can abstain on weak links.
+        """
+
+        def bigrams(text: str) -> set[str]:
+            text = re.sub(r"[^0-9A-Za-z一-鿿]", "", text)
+            return {text[i : i + 2] for i in range(len(text) - 1)}
+
+        asked = bigrams(question)
+        asked_keys = {
+            mention.key
+            for mention in document_number_mentions(question)
+            if mention.status == "exact" and mention.key
+        }
+        # subjects of the corpus and policies only mentioned in relations
+        named: list[tuple[str, str | None]] = [
+            (record.subject, record.value("document_number")) for record in self.records
+        ]
+        named.extend(
+            (relation.target_title, relation.target_number)
+            for record in self.records
+            for relation in record.relations
+        )
+        best: dict[str, LinkMatch] = {}
+        rank = {"document_number": 2, "title": 1, "fuzzy": 0}
+        for subject_title, number in named:
+            if document_number_key(number) in asked_keys:
+                match = LinkMatch(subject_title, 1.0, "document_number")
+            elif f"《{subject_title}》" in question:
+                match = LinkMatch(subject_title, 1.0, "title")
+            else:
+                subject = bigrams(subject_title)
+                score = min(0.99, len(subject & asked) / len(subject)) if subject else 0.0
+                match = LinkMatch(subject_title, score, "fuzzy")
+            held = best.get(subject_title)
+            if held is None or (match.score, rank[match.source]) > (
+                held.score,
+                rank[held.source],
+            ):
+                best[subject_title] = match
+        ranked = sorted(best.values(), key=lambda match: (-match.score, match.title))
+        return ranked[:top]
+
+    def resolve(
+        self, title: str, *, number: str | None = None, jurisdiction: str | None = None
+    ) -> tuple[Identity | None, tuple[str, ...]]:
+        """The one policy ``title`` (with optional 文号 / region) names, or why there is none."""
+
+        identities, ambiguous = self.identities(title)
+        chosen = [
+            identity
+            for identity in identities
+            if identity.matches(number=number, jurisdiction=jurisdiction)
+        ]
+        if len(chosen) == 1:
+            notes: tuple[str, ...] = ()
+            if ambiguous:
+                notes = (f"{len(ambiguous)}份无文号、无地区的同名文件无法归属，未使用",)
+            return chosen[0], notes
+        if not chosen:
+            return None, ()
+        labels = "；".join(identity.label() for identity in chosen)
+        return None, (f"同名文件有{len(chosen)}个（{labels}），需指明文号或地区",)
+
+    def merged(
+        self, title: str, *, number: str | None = None, jurisdiction: str | None = None
+    ) -> PolicyRecord | None:
+        """One record per policy: the first stated value of each field wins.
+
+        ``None`` when the title is unknown or names several policies (see
+        ``resolve``). Conflicting values are not resolved here - see
+        ``conflicts.detect_conflicts``.
+        """
+
+        identity, _ = self.resolve(title, number=number, jurisdiction=jurisdiction)
+        if identity is None or not identity.records:
+            return None
+        return _merge(identity.records)
+
+    def incoming(
+        self, record: PolicyRecord, *, members: tuple[PolicyRecord, ...] = ()
+    ) -> tuple[list[tuple[PolicyRecord, PolicyRelation]], list[str]]:
+        """Relations whose target is ``record``, and why same-titled ones were refused.
+
+        A title match is refused when the relation names a different 文号, or the
+        regions of the target and of the stating document (or of the relation's
+        文号) differ - unless the stating document is national.
+
+        P9-02/03-R: a same-titled repeal made by ``record`` itself or by one of
+        ``members`` (the records merged into it) is about another version when
+        that record has its own 文号, and is skipped. When it has none, the
+        member may itself be the earlier version (the identity could not tell
+        them apart), so an unresolved repeal is kept and stays unresolved.
+        """
+
+        key = normalize_title(record.subject)
+        number = record.value("document_number")
+        number_key = document_number_key(number)
+        region = record.value("jurisdiction")
+        found: list[tuple[PolicyRecord, PolicyRelation]] = []
+        refused: list[str] = []
+        for other in self.records:
+            if other is record:
+                continue
+            member = any(other is item for item in members)
+            for relation in other.relations:
+                if member and (
+                    relation.target_identity is TargetIdentity.DISTINCT_VERSION
+                    or (
+                        relation.target_identity is TargetIdentity.UNRESOLVED
+                        and document_number_key(other.value("document_number")) is not None
+                    )
+                ):
+                    continue
+                target_key = document_number_key(relation.target_number)
+                if number_key is not None and target_key == number_key:
+                    found.append((other, relation))
+                    continue
+                if normalize_title(relation.target_title) != key:
+                    continue
+                if number_key is not None and target_key is not None and target_key != number_key:
+                    refused.append(
+                        f"《{other.subject}》提及同名文件，但文号为{relation.target_number}，"
+                        f"与本文件{number}不同，未关联"
+                    )
+                    continue
+                stated = jurisdiction([], relation.target_number) or other.value("jurisdiction")
+                if region is not None and stated is not None and stated not in {region, NATIONAL}:
+                    refused.append(
+                        f"《{other.subject}》提及同名文件，但所属地区为{stated}，"
+                        f"与本文件{region}不同，未关联"
+                    )
+                    continue
+                found.append((other, relation))
+        return found, refused
+
+    def relations_to(self, record: PolicyRecord) -> list[tuple[PolicyRecord, PolicyRelation]]:
+        """Relations in other records whose target is ``record`` (see ``incoming``)."""
+
+        return self.incoming(record)[0]
+
+    # -------------------------------------------------------------- status
+    def status_as_of(
+        self,
+        title: str,
+        as_of: date,
+        *,
+        number: str | None = None,
+        jurisdiction: str | None = None,
+    ) -> StatusAssessment:
+        identity, notes_found = self.resolve(title, number=number, jurisdiction=jurisdiction)
+        if identity is None and notes_found:  # several same-titled policies
+            return StatusAssessment(
+                title, as_of, TemporalStatus.UNKNOWN, FactStatus.UNKNOWN, (), notes_found
+            )
+        record = None if identity is None or not identity.records else _merge(identity.records)
+        stub = record is None
+        if record is None:
+            # not a document of the corpus, but another document may speak about it
+            record = PolicyRecord("", title)
+            stated_number = number
+            if stated_number is None and (found := DOCUMENT_NUMBER.fullmatch(title.strip())):
+                stated_number = found.group(0)
+            if stated_number is not None:
+                record.facts["document_number"] = PolicyFact(
+                    "document_number", stated_number, FactStatus.STATED, (), "query"
+                )
+            if jurisdiction is not None:
+                record.facts["jurisdiction"] = PolicyFact(
+                    "jurisdiction", jurisdiction, FactStatus.STATED, (), "query"
+                )
+        notes: list[str] = list(notes_found)
+        members = () if identity is None else tuple(identity.records)
+        incoming, refused = self.incoming(record, members=members)
+        notes.extend(refused)
+        if stub and not incoming:
+            return StatusAssessment(
+                title,
+                as_of,
+                TemporalStatus.UNKNOWN,
+                FactStatus.UNKNOWN,
+                (),
+                ("语料中没有该文件", *notes),
+            )
+        if stub:
+            notes.append("该文件本身不在语料中，以下仅依据其他文件的表述")
+
+        unresolved: list[Evidence] = []
+        for source, relation in incoming:
+            if relation.kind is not RelationKind.REPEALS:
+                continue
+            outcome = self._repeal(record, source, relation, as_of, notes, unresolved)
+            if outcome is not None:
+                return outcome
+
+        for source, relation in incoming:
+            if relation.kind in {RelationKind.BASED_ON, RelationKind.REVISES}:
+                notes.append(
+                    f"《{source.subject}》在本文件基础上制定或修订，但未见明示废止，不能推定本文件已失效"
+                )
+
+        own = self._own_status(record, as_of, notes)
+        if unresolved and own.status.value in _STILL_IN_FORCE:
+            return StatusAssessment(
+                record.subject,
+                as_of,
+                TemporalStatus.REPEAL_UNRESOLVED,
+                FactStatus.UNKNOWN,
+                (*unresolved, *own.evidence),
+                own.notes,
+            )
+        return own
+
+    def _repeal(
+        self,
+        record: PolicyRecord,
+        source: PolicyRecord,
+        relation: PolicyRelation,
+        as_of: date,
+        notes: list[str],
+        unresolved: list[Evidence],
+    ) -> StatusAssessment | None:
+        """Apply one repeal statement; a status only for an in-force whole repeal."""
+
+        name = f"《{source.subject}》"
+        if relation.target_identity is not TargetIdentity.NAMED and (
+            source_number := source.value("document_number")
+        ):
+            name = f"{name}（{source_number}）"  # same title: tell the versions apart
+        if relation.target_identity is TargetIdentity.UNRESOLVED:
+            stated = f"（{relation.target_number}）" if relation.target_number else ""
+            notes.append(
+                f"{name}声明废止同名文件{stated}，但文号不全，无法确认所指是否为本文件，未据此认定"
+            )
+            unresolved.append(relation.evidence)
+            return None
+        if relation.scope is RepealScope.PARTIAL:
+            notes.append(
+                f"{name}废止本文件的部分内容（{relation.parts}），其余部分的状态按本文件自身判断"
+            )
+            return None
+        if relation.modality is EffectModality.PROPOSED:
+            notes.append(f"{name}拟废止本文件（草案或拟议表述），尚非废止行为")
+            return None
+        if relation.modality is EffectModality.REPORTED:
+            notes.append(f"{name}转述本文件已被废止；转述不是废止文件本身，未据此认定")
+            unresolved.append(relation.evidence)
+            return None
+        if relation.modality is EffectModality.CONDITIONAL:
+            notes.append(
+                f"{name}声明在条件满足后废止本文件（{relation.condition}），条件是否满足未知"
+            )
+            unresolved.append(relation.evidence)
+            return None
+        source_record = (
+            self.merged(
+                source.subject,
+                number=source.value("document_number"),
+                jurisdiction=source.value("jurisdiction"),
+            )
+            or source
+        )
+        premises: tuple[Evidence, ...] = ()
+        basis = FactStatus.STATED
+        when = relation.effective_from
+        if (
+            when is None
+            and source_record.get("effective_on_conflict") is None
+            and (effective := source_record.get("effective_on")) is not None
+        ):
+            when, premises, basis = (
+                effective.value,
+                effective.evidence,
+                effective.status,
+            )
+        if when is None:
+            notes.append(
+                f"{name}声明废止本文件，但未载明废止或施行日期，无法判断截至该日是否已废止"
+            )
+            unresolved.append(relation.evidence)
+            return None
+        if as_of < when:
+            notes.append(f"{name}声明废止本文件，自{when.isoformat()}起生效，晚于查询日期")
+            return None
+        repeal_notes = [f"{name}声明自{when.isoformat()}起废止本文件"]
+        if relation.transition:
+            repeal_notes.append("废止声明附有过渡条款，部分事项可能仍按本文件办理")
+        return StatusAssessment(
+            record.subject,
+            as_of,
+            TemporalStatus.REPEALED_PER_STATEMENT,
+            basis,
+            (relation.evidence, *premises, *relation.transition),
+            (*notes, *repeal_notes),
+        )
+
+    @staticmethod
+    def _own_status(record: PolicyRecord, as_of: date, notes: list[str]) -> StatusAssessment:
+        effective = record.get("effective_on")
+        expires = record.get("expires_on")
+        window = record.get("validity_window")
+        effect_conflict = record.get("effective_on_conflict")
+        period_conflict = record.get("validity_period_conflict")
+        expiry_conflict = record.get("expires_on_conflict")
+        if effect_conflict is None and effective is not None and as_of < effective.value:
+            return StatusAssessment(
+                record.subject,
+                as_of,
+                TemporalStatus.NOT_YET_EFFECTIVE,
+                effective.status,
+                effective.evidence,
+                tuple(notes),
+            )
+        conflicts = tuple(
+            fact for fact in (effect_conflict, period_conflict, expiry_conflict) if fact
+        )
+        if conflicts:
+            if effect_conflict is not None:
+                notes.append(
+                    f"本文件的施行条款给出不同日期，未选取：{'、'.join(effect_conflict.value)}"
+                )
+            if period_conflict is not None:
+                notes.append("本文件载有互相冲突的有效期，无法判断是否仍在有效期内")
+            if expiry_conflict is not None:
+                notes.append("本文件载有互相冲突的到期日，无法确定到期日")
+            return StatusAssessment(
+                record.subject,
+                as_of,
+                TemporalStatus.UNKNOWN,
+                FactStatus.UNKNOWN,
+                _unique(tuple(ev for fact in conflicts for ev in fact.evidence)),
+                tuple(notes),
+            )
+        if effective is None:
+            for name, wording in (
+                ("proposed_effective_on", "仅载明拟施行日期（草案或拟议），尚未确定施行"),
+                ("conditional_effective_on", "施行日期附有条件，条件是否满足未知"),
+            ):
+                if (fact := record.get(name)) is not None:
+                    notes.append(f"{wording}：{fact.value.isoformat()}")
+            if record.get("effective_rule") is not None:
+                notes.append("文件规定自印发/发布/公布之日起施行，但未载明该日期")
+            evidence = () if expires is None else expires.evidence
+            if expires is not None and as_of > expires.value:
+                return StatusAssessment(
+                    record.subject,
+                    as_of,
+                    TemporalStatus.EXPIRED_PER_VALIDITY,
+                    expires.status,
+                    evidence,
+                    (*notes, "施行日期未载明"),
+                )
+            return StatusAssessment(
+                record.subject,
+                as_of,
+                TemporalStatus.UNKNOWN,
+                FactStatus.UNKNOWN,
+                evidence,
+                (*notes, "原文未载明施行日期"),
+            )
+        if expires is not None:
+            if as_of > expires.value:
+                return StatusAssessment(
+                    record.subject,
+                    as_of,
+                    TemporalStatus.EXPIRED_PER_VALIDITY,
+                    _weakest(effective.status, expires.status),
+                    effective.evidence + expires.evidence,
+                    tuple(notes),
+                )
+            return StatusAssessment(
+                record.subject,
+                as_of,
+                TemporalStatus.WITHIN_STATED_VALIDITY,
+                _weakest(effective.status, expires.status),
+                effective.evidence + expires.evidence,
+                (*notes, CORPUS_CAVEAT),
+            )
+        if window is not None:
+            end: date = window.value["nominal_end"]
+            margin = timedelta(days=VALIDITY_MARGIN_DAYS)
+            assumption = (
+                f"到期日为推算值（生效日加有效期，名义末日{end.isoformat()}），"
+                "原文未写明到期日和期间计算规则"
+            )
+            if as_of > end + margin:
+                status = TemporalStatus.EXPIRED_PER_VALIDITY
+                extra: tuple[str, ...] = (assumption,)
+            elif as_of < end - margin:
+                status = TemporalStatus.WITHIN_STATED_VALIDITY
+                extra = (assumption, CORPUS_CAVEAT)
+            else:
+                status = TemporalStatus.UNKNOWN
+                extra = (
+                    assumption,
+                    f"查询日期距名义末日不足{VALIDITY_MARGIN_DAYS}天，取决于未载明的计算规则",
+                )
+            return StatusAssessment(
+                record.subject,
+                as_of,
+                status,
+                FactStatus.UNKNOWN if status is TemporalStatus.UNKNOWN else FactStatus.DERIVED,
+                window.evidence,
+                (*notes, *extra),
+            )
+        return StatusAssessment(
+            record.subject,
+            as_of,
+            TemporalStatus.EFFECTIVE_NO_END_STATED,
+            effective.status,
+            effective.evidence,
+            (*notes, "原文未载明有效期", CORPUS_CAVEAT),
+        )
+
+    def filter_as_of(self, as_of: date) -> dict[TemporalStatus, list[str]]:
+        """Temporal retrieval support: partition policies by their status on ``as_of``.
+
+        Same-titled policies of different regions or 文号 are listed separately,
+        labelled with their region and 文号 after the title.
+        """
+
+        groups: dict[TemporalStatus, list[str]] = {status: [] for status in TemporalStatus}
+        seen: set[str] = set()
+        for record in self.records:
+            key = normalize_title(record.subject)
+            if key in seen:
+                continue
+            seen.add(key)
+            identities, _ = self.identities(record.subject)
+            if len(identities) <= 1:
+                groups[self.status_as_of(record.subject, as_of).status].append(record.subject)
+                continue
+            for identity in identities:
+                assessment = self.status_as_of(
+                    record.subject,
+                    as_of,
+                    number=identity.number,
+                    jurisdiction=identity.jurisdiction,
+                )
+                groups[assessment.status].append(f"{record.subject}（{identity.label()}）")
+        return groups
+
+    # ---------------------------------------------------------- comparison
+    def compare(self, titles: list[str], field_name: str) -> Comparison:
+        rows: list[ComparisonRow] = []
+        notes: list[str] = []
+        for title in titles:
+            identity, why = self.resolve(title)
+            record = None if identity is None or not identity.records else _merge(identity.records)
+            fact = None if record is None else record.get(field_name)
+            subject = title if record is None else record.subject
+            rows.append(ComparisonRow(subject, field_name, fact))
+            if record is None:
+                notes.extend(why or (f"语料中没有《{title}》",))
+            elif fact is None:
+                notes.append(f"《{record.subject}》未载明 {field_name}")
+            elif fact.status is FactStatus.DERIVED:
+                notes.append(f"《{record.subject}》的 {field_name} 为推算值（{fact.rule}）")
+        order: tuple[str, ...] | None = None
+        if all(row.fact is not None for row in rows):
+            try:
+                ordered = sorted(rows, key=lambda row: row.fact.value)  # type: ignore[union-attr]
+                order = tuple(row.subject for row in ordered)
+            except TypeError:
+                order = None
+        return Comparison(field_name, tuple(rows), order, tuple(notes))
+
+
+def _merge(records: list[PolicyRecord]) -> PolicyRecord:
+    merged = PolicyRecord(records[0].document_id, records[0].subject)
+    for record in records:
+        for name, fact in record.facts.items():
+            current = merged.facts.get(name)
+            if current is None or (
+                current.status is FactStatus.DERIVED and fact.status is FactStatus.STATED
+            ):
+                merged.facts[name] = fact
+        merged.relations.extend(record.relations)
+    for conflict, suppressed in (
+        ("effective_on_conflict", ("effective_on", "validity_window")),
+        ("expires_on_conflict", ("expires_on", "validity_window")),
+        (
+            "validity_period_conflict",
+            ("validity_period", "validity_years", "validity_window"),
+        ),
+    ):
+        if conflict in merged.facts:
+            for field_name in suppressed:
+                merged.facts.pop(field_name, None)
+    return merged
