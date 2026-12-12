@@ -476,7 +476,7 @@ def test_extractor_version_and_default_off() -> None:
 # ------------------------------------------------------ P9-04 regression set
 REGRESSION_SET = (
     Path(__file__).resolve().parents[3]
-    / "data/evaluation/policy_intelligence/regression_dev_v1.jsonl"
+    / "data/evaluation/v2/policy_intelligence/regression_dev_v1.jsonl"
 )
 
 
