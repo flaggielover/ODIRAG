@@ -140,8 +140,9 @@ def test_effect_modality(text: str, field: str, modality: str) -> None:
 @pytest.mark.parametrize(
     "text",
     [
-        # found on the real corpus: 若干措施 is a title word, 已经…同意印发 a completed approval
-        "《若干措施》（以下简称《若干措施》）已经省政府领导同意印发，自2025年7月25日起实施。",
+        # a pattern seen on the real corpus, in synthetic wording: 若干措施 is a
+        # title word, 已经…同意印发 a completed approval
+        "《若干措施》（以下简称《措施》）已经市政府常务会议同意印发，于2026年4月20日起实施。",
         "《甲办法》 经省政府同意，本办法自2025年7月25日起实施。",
     ],
 )
