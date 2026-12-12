@@ -57,10 +57,13 @@ data/performance/*
 !data/reports/.gitkeep
 !data/evaluation/demo_benchmark.yaml
 !data/evaluation/evaluation_results.json
-!data/evaluation/phase_j_draft.json
 !data/evaluation/LEGACY_BENCHMARK.md
 !data/evaluation/phase_ab_benchmark.json
 !data/evaluation/v2/
+# Withheld from the repository (no confirmed redistribution basis); restore locally with
+# scripts/governance/withheld_text.py. See docs/governance/DATA_GOVERNANCE.md.
+data/evaluation/v2/legacy_phase_j/items.jsonl
+data/external/withheld/
 !data/evaluation/runs/
 data/evaluation/runs/*
 !data/evaluation/runs/.gitkeep

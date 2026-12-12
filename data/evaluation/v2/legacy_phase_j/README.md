@@ -25,7 +25,28 @@ Why it is legacy:
 Every item is `provenance=legacy_import`, `status=candidate`, `split=dev`. The schema rejects
 such items in the `test` split.
 
-Regenerate and check (repo root):
+## Withheld text (data governance)
+
+`items.jsonl` and its source `data/evaluation/phase_j_draft.json` carry excerpts of source
+documents with no confirmed redistribution basis. Both are no longer committed; their content
+and hashes are unchanged (`manifest.json` still pins `items_sha256` and `parent`). Committed
+instead: `items.withheld.jsonl` and `phase_j_draft.withheld.json`, byte-identical to the
+originals except that every excerpt is a placeholder `withheld:sha256:<hash of the text>`.
+`withheld.json` registers both files. Restore the originals before running the commands below:
+
+```bash
+PYTHONPATH=backend python scripts/governance/withheld_text.py restore --from-git --write-texts
+```
+
+```bash
+PYTHONPATH=backend python scripts/governance/withheld_text.py verify
+```
+
+`--from-git` reads the originals from commit `e3bac84` (a full clone is needed); with
+`--write-texts` it also keeps local texts files under `data/external/withheld/`, from which a
+later `restore` works without history. See `docs/governance/DATA_GOVERNANCE.md`.
+
+Regenerate and check (repo root, originals restored):
 
 ```bash
 PYTHONPATH=backend python scripts/eval/benchmark_v2.py import-legacy --source data/evaluation/phase_j_draft.json --out data/evaluation/v2/legacy_phase_j
