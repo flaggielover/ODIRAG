@@ -389,6 +389,13 @@ PYTHONPATH=backend python scripts/eval/policy_intelligence_offline.py --corpus d
   `git show e903cbe:docs/research/phase5/results/policy_intelligence_v1.json > policy_intelligence_v1.json`。
 - 第二轮起所有结果文件只保留偏移、`quote_sha256`、`quote_chars`，自由文本值只保留 sha256。
 - **更正（第四轮数据治理）**：本条原写“本报告正文与单元测试中引用的少量语料短语……属于说明抽取规则所需的短片段；单元测试文本均为合成”，后半句不准确。实际情况是：`test_policy_intelligence.py` 的 4 段夹具（`NEW_RULES`、`REPEALING`、`NOTICE`、`INTERPRETATION_PAGE`）是在真实语料句子上替换名称、文号后改写而成，句式、套语、日期与部分机关名沿用原文；`test_policy_intelligence_v2.py` 中有 1 段直接取自语料的 44 字片段；本报告 §3 曾逐字引用一段 30 字的语料原句。不能因为片段较短就认定可以再分发。第四轮已将上述夹具全部换成重新撰写的纯合成文本（虚构标题、文号、机关和日期，触发相同抽取线索，断言语义与覆盖范围不变），§3 的原句改为抽象描述。换后以 `scripts/governance/corpus_exposure_scan.py`（PR #10，16 字窗口）对照本地语料复查，两个测试文件与本报告的语料原文连续片段见 `docs/governance/DATA_GOVERNANCE.md` §5.4。本报告仍保留若干文件标题（书目标识，用于指明分析对象，不是正文）；其再分发同样待法律审核。
+- **第四轮复核：v2 结果文件**（`policy_intelligence_v2_inputs-1.0.0.json` / `-1.1.0.json`）。逐项检查后，其余中文字段都是文件名称、文号、发文机关、管辖地等标识信息，或者是作者撰写的说明。但每个文件各有 5 个 `records[].subject` 是语料**正文开头 30 字**：文件无标题时，抽取器以正文开头命名主体，见 `PolicyFactExtractor._subject` 的回退分支。这 5 个值包括“文号 + 主送机关”片段和一整句正文。它们不是标识信息，现在发布为 `withheld:sha256:<hex>`：
+  - 离线脚本新跑的结果自动做这项处理（`withhold_text_prefixes`）。
+  - 两个冻结结果用 `--withhold-existing` 只替换这些值，不重新计算任何指标；文件中的 `data_governance` 记录原文件 sha256（1.0.0 `4d3e7502…`、1.1.0 `d8686530…`，原样保留在提交 `d85e92e`）。
+  - 用固定输入重跑 1.0.0，与处理后的冻结文件逐字段对比：除 `lineage`、耗时和治理说明外完全一致。
+  - 守卫测试 `test_policy_results_release.py` 只用哈希检查（`backend/tests/fixtures/policy_text_prefix_sha256.json`，91 个哈希）：已提交的结果文件里没有任何一篇文档的正文开头；对处理前的两个文件，各查出 5 个。
+  - 离线脚本用法中 1.1.0 的 `--items` 改指本地完整文件。Phase 2 已提交的是答案要点已撤出的公开视图，哈希未钉住，会被拒绝（PR #6 §10.4）。
+  - 抽取算法本身未改（本轮不改算法）。
 - 需要项目所有者决定：是否清理 `e903cbe` 等历史提交中的该文件（需授权并协调所有克隆）；语料再分发是否需要法律审核（与 PR #6 §9 同一事项）。
 
 ### 11.10 决策记录（第二轮）

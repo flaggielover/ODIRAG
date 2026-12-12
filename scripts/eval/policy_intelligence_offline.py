@@ -32,10 +32,13 @@ What is measured
 8. the synthetic dev regression set;
 9. per-document field changes against the v1 result file.
 
-The output holds no corpus text: evidence carries offsets, ``quote_sha256``
+The output holds no corpus prose: evidence carries offsets, ``quote_sha256``
 and ``quote_chars``; free-text values (scope, rules, conditions, repealed
-parts) are replaced by their sha256. (The v1 result file holds quotes; it is
-kept unchanged as a frozen result and flagged in the research report.)
+parts) are replaced by their sha256. A subject that fell back to the opening text of an
+untitled document is prose, not an identifier, and is published as ``withheld:sha256:<hex>``
+(data governance round 4). Titles, document numbers and issuing bodies stay: they identify the
+documents the results are about. (The v1 result file holds quotes; it is kept unchanged as a
+frozen result and flagged in the research report.)
 
 Usage (repository root)::
 
@@ -49,7 +52,13 @@ Usage (repository root)::
     PYTHONPATH=backend python scripts/eval/policy_intelligence_offline.py \
         --corpus data/external/benchmark_v2/candidate_corpus_v1/texts.jsonl \
         --corpus-metadata data/evaluation/v2/candidate_corpus_v1/documents.metadata.jsonl \
-        --items data/evaluation/v2/candidate_v1_1/items.jsonl --regression-set ... --out ...
+        --items data/external/benchmark_v2/candidate_v1_1/items.jsonl --regression-set ... --out ...
+    # (the full 1.1.0 items, built locally; the tracked Phase 2 file withholds the answer
+    # points and is refused here because its sha256 is not pinned)
+    # governance-only pass over an existing result file (nothing is recomputed)
+    PYTHONPATH=backend python scripts/eval/policy_intelligence_offline.py \
+        --corpus candidate_corpus_1.0.0_documents.jsonl --items unused --regression-set unused \
+        --withhold-existing docs/research/phase5/results/policy_intelligence_v2_inputs-1.1.0.json
 """
 
 from __future__ import annotations
@@ -180,6 +189,59 @@ def redact(value: Any) -> Any:
     if isinstance(value, list):
         return [redact(item) for item in value]
     return value
+
+
+# When a document has no title, the extractor names its subject by the opening characters of
+# the text (``PolicyFactExtractor._subject``). That is corpus prose, not an identifier, so it
+# is published as a hash wherever it appears (data governance round 4).
+SUBJECT_FALLBACK_CHARS = 30
+WITHHELD_PREFIX = "withheld:sha256:"
+
+
+def text_prefixes(documents: list[dict[str, Any]]) -> set[str]:
+    return {doc["text"][:SUBJECT_FALLBACK_CHARS] for doc in documents if doc.get("text")}
+
+
+def withhold_text_prefixes(value: Any, prefixes: set[str]) -> tuple[Any, int]:
+    """Replace every string (value or key) equal to a document's opening text by its sha256."""
+
+    count = 0
+
+    def walk(item: Any) -> Any:
+        nonlocal count
+        if isinstance(item, str):
+            if item in prefixes:
+                count += 1
+                return WITHHELD_PREFIX + text_sha(item)
+            return item
+        if isinstance(item, dict):
+            return {walk(key): walk(entry) for key, entry in item.items()}
+        if isinstance(item, list):
+            return [walk(entry) for entry in item]
+        return item
+
+    return walk(value), count
+
+
+def withhold_existing(path: Path, documents: list[dict[str, Any]]) -> dict[str, Any]:
+    """Governance-only pass over a frozen result file: no measurement is recomputed."""
+
+    raw = path.read_bytes()
+    result = json.loads(raw)
+    if json.dumps(result, ensure_ascii=False, indent=1) + "\n" != raw.decode("utf-8"):
+        raise SystemExit(f"{path}: not in this script's output format; refusing to rewrite")
+    redacted, count = withhold_text_prefixes(result, text_prefixes(documents))
+    note: dict[str, Any] = {
+        "withheld_text_prefix_values": count,
+        "original_sha256": hashlib.sha256(raw).hexdigest(),
+        "note": (
+            "subjects that fell back to the opening text of an untitled document are published "
+            "as withheld:sha256:<hex>; nothing else changed and nothing was recomputed"
+        ),
+    }
+    redacted["data_governance"] = note
+    path.write_text(json.dumps(redacted, ensure_ascii=False, indent=1) + "\n", "utf-8")
+    return note
 
 
 def wilson(successes: int, total: int, z: float = 1.959964) -> list[float] | None:
@@ -890,7 +952,17 @@ def main() -> None:
     parser.add_argument("--v1-results", type=Path)
     parser.add_argument("--out", type=Path)
     parser.add_argument("--allow-unpinned", action="store_true")
+    parser.add_argument(
+        "--withhold-existing",
+        type=Path,
+        help="only withhold text-prefix subjects in this existing result file, then stop",
+    )
     args = parser.parse_args()
+    if args.withhold_existing:
+        check_input(args.corpus, "corpus", args.allow_unpinned)
+        documents = load_documents(args.corpus, args.corpus_metadata)
+        print(json.dumps(withhold_existing(args.withhold_existing, documents)))
+        return
 
     inputs = {
         "corpus": check_input(args.corpus, "corpus", args.allow_unpinned),
@@ -961,6 +1033,8 @@ def main() -> None:
         ),
         "records": redact([record.as_dict() for record in records]),
     }
+    result, withheld = withhold_text_prefixes(result, text_prefixes(docs_list))
+    result["data_governance"] = {"withheld_text_prefix_values": withheld}
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(json.dumps(result, ensure_ascii=False, indent=1) + "\n", "utf-8")
