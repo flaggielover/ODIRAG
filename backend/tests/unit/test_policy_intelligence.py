@@ -55,17 +55,24 @@ def test_subject_is_the_new_policy_not_the_predecessor() -> None:
     assert record.get("document_number") is None
 
 
-def test_effective_date_validity_and_derived_expiry() -> None:
+def test_effective_date_validity_and_derived_window() -> None:
+    # PR #9 round 2 (P9-01): an exact ``expires_on`` is no longer derived from
+    # 有效期N年; the derived fact is a validity window with a nominal end and the
+    # counting convention as an explicit, unverified attribute.
     record = extract(NEW_RULES, kind="interpretation")
     effective = record.get("effective_on")
     assert effective is not None and effective.value == date(2025, 7, 10)
     assert effective.status is FactStatus.STATED
+    assert effective.attributes["modality"] == "definite"
     assert "2025年7月10日起实施" in effective.evidence[0].quote
     assert record.value("validity_years") == 5
-    expires = record.get("expires_on")
-    assert expires is not None and expires.status is FactStatus.DERIVED
-    assert expires.value == date(2030, 7, 9)
-    assert len(expires.evidence) == 2  # both premises are cited
+    assert record.value("validity_period") == {"years": 5, "months": 0}
+    assert record.get("expires_on") is None
+    window = record.get("validity_window")
+    assert window is not None and window.status is FactStatus.DERIVED
+    assert window.value["nominal_end"] == date(2030, 7, 9)
+    assert "not verified" in window.attributes["convention"]
+    assert len(window.evidence) == 2  # both premises are cited
 
 
 def test_evidence_offsets_point_into_the_text() -> None:
@@ -97,7 +104,11 @@ def test_notice_header_signature_and_spaced_issuers() -> None:
     assert record.subject == "乙行业稳增长行动方案"
     assert record.value("document_number") == "工信部联电子〔2023〕132号"
     assert record.value("issuers") == ["工业和信息化部", "财政部"]
-    assert record.value("issued_on") == date(2023, 8, 10)
+    # PR #9 round 2 (P9-01): the date under the signature is the 成文 date, not
+    # the 印发 / 发布 / 公布 date
+    assert record.value("signed_on") == date(2023, 8, 10)
+    assert record.get("signed_on").attributes["event"] == "成文"  # type: ignore[union-attr]
+    assert record.get("issued_on") is None
     level = record.get("admin_level")
     assert level is not None and level.value == "national"
     assert level.status is FactStatus.DERIVED
@@ -109,12 +120,22 @@ def test_page_date_is_not_the_issue_date() -> None:
     assert record.value("page_published") == date(2023, 4, 21)
 
 
-def test_effective_on_issue_date_is_derived() -> None:
-    text = "《丁办法》自印发之日起施行。 丁省财政厅 2024年3月5日"
-    record = extract(text, title="《丁办法》", kind="normative_document")
+def test_effective_on_issue_date_needs_the_issue_date() -> None:
+    # PR #9 round 2 (P9-01): "自印发之日起施行" is resolved only from a stated
+    # 印发 date; a signature (成文) date is a different event and is not used.
+    signed = "《丁办法》自印发之日起施行。 丁省财政厅 2024年3月5日"
+    record = extract(signed, title="《丁办法》", kind="normative_document")
+    assert record.get("effective_on") is None
+    assert record.value("signed_on") == date(2024, 3, 5)
+    assert record.value("effective_rule") == "自印发之日起施行"
+    issued = "2024年3月5日，丁省财政厅印发了《丁办法》。本办法自印发之日起施行。"
+    record = extract(issued, title="《丁办法》", kind="interpretation")
     effective = record.get("effective_on")
     assert effective is not None
     assert effective.status is FactStatus.DERIVED and effective.value == date(2024, 3, 5)
+    published = "2024年3月5日，丁省财政厅印发了《丁办法》。本办法自公布之日起施行。"
+    record = extract(published, title="《丁办法》", kind="interpretation")
+    assert record.get("effective_on") is None  # 公布 is not 印发
 
 
 def test_unstated_fields_stay_absent() -> None:
@@ -153,12 +174,28 @@ def test_status_as_of_effective_window() -> None:
     assert inside.status is TemporalStatus.WITHIN_STATED_VALIDITY
     assert inside.basis is FactStatus.DERIVED  # end of validity is computed
     assert any("不能据此断定" in note for note in inside.notes)
-    after = kb.status_as_of("甲省采购管理办法", date(2030, 7, 10))
+    # PR #9 round 2 (P9-02): the end is derived under an unstated counting rule,
+    # so a date next to the nominal end (2030-07-09) is not decided
+    boundary = kb.status_as_of("甲省采购管理办法", date(2030, 7, 10))
+    assert boundary.status is TemporalStatus.UNKNOWN
+    assert any("计算规则" in note for note in boundary.notes)
+    after = kb.status_as_of("甲省采购管理办法", date(2030, 8, 1))
     assert after.status is TemporalStatus.EXPIRED_PER_VALIDITY
+    assert after.basis is FactStatus.DERIVED
+
+
+def test_reported_repeal_is_unresolved() -> None:
+    # PR #9 round 2 (P9-02): an interpretation page reports a repeal; it is not
+    # the repealing act, so the status is unresolved, never repealed.
+    kb = _kb()
+    status = kb.status_as_of("甲财采〔2017〕62号", date(2023, 10, 7))
+    assert status.status is TemporalStatus.REPEAL_UNRESOLVED
+    assert any("转述" in note for note in status.notes)
 
 
 def test_repeal_only_from_a_statement_and_only_once_in_force() -> None:
-    kb = _kb()
+    kb = PolicyKnowledgeBase()
+    kb.add(PolicyFactExtractor().extract("rep", REPEALING, kind="normative_document"))
     by_number = kb.status_as_of("甲财采〔2017〕62号", date(2023, 10, 7))
     assert by_number.status is TemporalStatus.REPEALED_PER_STATEMENT
     assert any("同时废止" in item.quote for item in by_number.evidence)
@@ -210,7 +247,9 @@ def test_conflicts_are_reported_not_resolved() -> None:
     assert {item.document_id for fact in conflict.facts for item in fact.evidence} == {"a", "b"}
 
 
-def test_conflict_resolution_needs_explicit_precedence() -> None:
+def test_precedence_clause_does_not_resolve_metadata() -> None:
+    # PR #9 round 2 (P9-03): the 以本办法为准 precedence clause governs provisions; it
+    # does not decide which document's effective date is right.
     extractor = PolicyFactExtractor()
     first = extractor.extract(
         "a",
@@ -219,8 +258,10 @@ def test_conflict_resolution_needs_explicit_precedence() -> None:
     )
     second = extractor.extract("b", "《庚办法》自2024年2月1日起施行。", title="《庚办法》")
     (conflict,) = detect_conflicts([first, second])
-    assert conflict.resolution is not None and "本办法" in conflict.resolution
-    assert conflict.resolution_evidence
+    assert conflict.resolution is None and not conflict.resolution_evidence
+    (considered,) = conflict.precedence_considered
+    assert considered["applies"] is False and "本办法" in considered["rule"]["prevails"]
+    assert considered["evidence"]
 
 
 def test_parse_as_of() -> None:
