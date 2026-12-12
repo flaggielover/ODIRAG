@@ -68,6 +68,49 @@ class AnnotationError(ValueError):
     pass
 
 
+# Round 7: the contract every batch operation here (merge_annotations,
+# apply_adjudications, apply_consensus) keeps.
+#
+# * Precondition: every input item passes the schema and the record-integrity
+#   rules again (``revalidated``), and item ids are unique. One invalid input
+#   refuses the whole batch; there is no partial result.
+# * Postcondition: every returned item - changed or not - is the result of
+#   ``revalidated``; the result has the input's ids in the input's order.
+# * The input items are never modified: the operation works on the fresh
+#   copies ``revalidated`` returns.
+_REVALIDATION_ERRORS = (ValueError, TypeError, AttributeError, KeyError)
+
+
+def _checked_inputs(
+    items: Sequence[BenchmarkItem], *, operation: str
+) -> tuple[list[str], dict[str, BenchmarkItem]]:
+    order: list[str] = []
+    by_id: dict[str, BenchmarkItem] = {}
+    for position, item in enumerate(items):
+        try:
+            checked = revalidated(item)
+        except _REVALIDATION_ERRORS as exc:
+            name = getattr(item, "item_id", f"#{position}")
+            raise AnnotationError(f"{operation}: input item {name} is invalid: {exc}") from exc
+        if checked.item_id in by_id:
+            raise AnnotationError(f"{operation}: item {checked.item_id} appears more than once")
+        order.append(checked.item_id)
+        by_id[checked.item_id] = checked
+    return order, by_id
+
+
+def _checked_outputs(
+    order: Sequence[str], by_id: Mapping[str, BenchmarkItem], *, operation: str
+) -> list[BenchmarkItem]:
+    result = []
+    for item_id in order:
+        try:
+            result.append(revalidated(by_id[item_id]))
+        except _REVALIDATION_ERRORS as exc:
+            raise AnnotationError(f"{operation}: {item_id} would be invalid: {exc}") from exc
+    return result
+
+
 def annotation_packet(
     items: Sequence[BenchmarkItem],
     annotator_id: str,
@@ -121,7 +164,7 @@ def merge_annotations(
 ) -> list[BenchmarkItem]:
     """Items with the packets' judgements appended. Unfilled tasks are skipped."""
 
-    by_id = {item.item_id: item.model_copy(deep=True) for item in items}
+    order, by_id = _checked_inputs(items, operation="merge_annotations")
     for packet in packets:
         if packet.get("schema") != PACKET_SCHEMA:
             raise AnnotationError("not an annotation packet")
@@ -156,13 +199,7 @@ def merge_annotations(
             except ValueError as exc:
                 raise AnnotationError(f"{item.item_id}: invalid judgement: {exc}") from exc
             item.annotations.append(annotation)
-    merged = []
-    for item in items:
-        try:
-            merged.append(revalidated(by_id[item.item_id]))
-        except ValueError as exc:
-            raise AnnotationError(f"{item.item_id}: merged item is invalid: {exc}") from exc
-    return merged
+    return _checked_outputs(order, by_id, operation="merge_annotations")
 
 
 def disagreeing_fields(item: BenchmarkItem) -> list[str]:
@@ -202,7 +239,7 @@ def apply_adjudications(
     if packet.get("schema") != ADJUDICATION_SCHEMA:
         raise AnnotationError("not an adjudication packet")
     adjudicator_id = str(packet.get("adjudicator_id") or "")
-    by_id = {item.item_id: item.model_copy(deep=True) for item in items}
+    order, by_id = _checked_inputs(items, operation="apply_adjudications")
     for task in packet.get("tasks") or []:
         decision = task.get("decision") or {}
         if decision.get("verdict") is None:
@@ -231,11 +268,8 @@ def apply_adjudications(
             raise AnnotationError(f"{item.item_id}: {'; '.join(integrity)}")
         item.adjudication = adjudication
         _apply_labels(item, adjudication)
-        try:
-            by_id[item.item_id] = revalidated(item)
-        except ValueError as exc:
-            raise AnnotationError(f"{item.item_id}: adjudicated item is invalid: {exc}") from exc
-    return [by_id[item.item_id] for item in items]
+    # Every returned item, adjudicated or not, is re-validated (round 7).
+    return _checked_outputs(order, by_id, operation="apply_adjudications")
 
 
 def _apply_labels(item: BenchmarkItem, source: Annotation | Adjudication) -> None:
@@ -261,15 +295,14 @@ def apply_consensus(items: Sequence[BenchmarkItem]) -> tuple[list[BenchmarkItem]
     ids that were changed. Disagreeing or unadjudicated items are untouched.
     """
 
-    updated: list[BenchmarkItem] = []
+    order, by_id = _checked_inputs(items, operation="apply_consensus")
     changed: list[str] = []
-    for item in items:
-        copy = item.model_copy(deep=True)
+    for item_id in order:
+        copy = by_id[item_id]
         if len(copy.annotations) >= 2 and not annotations_disagree(copy.annotations):
             before = [label_value(copy, field) for field in _DECISION_FIELDS]
             for annotation in copy.annotations:
                 _apply_labels(copy, annotation)
             if [label_value(copy, field) for field in _DECISION_FIELDS] != before:
                 changed.append(copy.item_id)
-        updated.append(revalidated(copy))
-    return updated, changed
+    return _checked_outputs(order, by_id, operation="apply_consensus"), changed

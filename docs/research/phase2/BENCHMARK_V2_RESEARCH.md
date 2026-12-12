@@ -432,3 +432,38 @@ Legacy 集，预测 should_refuse（多数类 0.90）：
   - 现在 `run_checks()` 对每个条目调用 `item_rule_errors()`，问题记为 `annotation_rules` 错误。
 
 新增测试 7 个：5 种 ID 写法在构造、JSON 加载、CLI `check`、`merge_annotations`、`adjudication_packet`、`apply_adjudications` 中都被识别为同一人；不同的人仍然不同；`run_checks` 能发现被改写或 `model_construct` 生成的问题条目。
+
+## 13. 第七轮：批量操作的完整性后置条件
+
+### 13.1 问题（在 `354053c` 上复现，合成条目）
+
+`apply_adjudications()` 只对实际应用了裁决的条目调用 `revalidated()`，最后把 `by_id` 中的全部条目原样返回。构造后被改坏的条目（追加重复标注者、改写一致判定、`model_construct` 绕过）会在以下两种情况下原样返回，且未经任何校验：
+
+- 空仲裁包；
+- 任务未填写 verdict。
+
+另外，`apply_consensus()` 对非法输入抛出的是 pydantic 的 `ValidationError`，而不是 `AnnotationError`。三个批量操作都没有拒绝重复的 item id。复现脚本只用合成条目：在旧代码上返回 1 个仍有规则错误的条目，修复后全部拒绝。
+
+### 13.2 契约
+
+`merge_annotations`、`apply_adjudications`、`apply_consensus` 共用同一契约，由 `_checked_inputs` 和 `_checked_outputs` 实现。两者都只调用已有的 `revalidated()`，即 schema 校验加统一的完整性规则，没有另建一套验证逻辑。
+
+- **前置条件**：每个输入条目在处理前都重新校验，且 item id 不能重复。只要有一个非法输入，整批拒绝（`AnnotationError`），不会产生部分结果。
+- **后置条件**：每个返回条目都经过 `revalidated()`，无论是否被修改。返回集合的 id 和顺序与输入一致。
+- **不修改输入**：操作只在 `revalidated()` 返回的新副本上进行，调用成功或失败都不会改动输入对象。
+
+其他批量操作已满足同一后置条件，未作修改：`assign_splits` 和 `assign_temporal_splits` 的每个输出都由 `model_validate` 生成；`redact_spans` 和 `hydrate_spans` 的结果写盘前会经过 `items_to_jsonl` 的重新校验。CLI 的输入原本就经 `load_items` 校验。
+
+### 13.3 验证
+
+新增 `backend/tests/unit/test_benchmark_batch_contract.py`，共 59 个用例，每个用例都检查整个返回集合：
+
+- 7 种操作情形：空仲裁包、未填写 verdict 的任务、一个真实裁决、无 packet 的合并、未填写的合并、一条新判定、consensus；
+- 6 种非法条目：构造后追加标注、重复标注者 id 变体、构造后改写一致判定、改写标注 verdict、`model_construct` 绕过、裁决人即标注者。每种都与无关的合法条目混在一起；
+- 重复 item id；
+- 合法未完成候选；
+- 正常裁决路径；
+- 合法决定与非法决定混在同一个包里时，不产生部分结果；
+- 输入在调用前后逐字段相同。
+
+在 `354053c` 的 `annotation.py` 上，有 31 个用例失败（24 个非法批次，7 个重复 id）；修复后全部通过。
