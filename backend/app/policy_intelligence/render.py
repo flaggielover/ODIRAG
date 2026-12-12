@@ -13,6 +13,9 @@ _STATUS_TEXT = {
     TemporalStatus.EFFECTIVE_NO_END_STATED: "已开始施行（文件未载明终止日期）",
     TemporalStatus.EXPIRED_PER_VALIDITY: "已超过文件载明的有效期",
     TemporalStatus.REPEALED_PER_STATEMENT: "已被明示废止",
+    TemporalStatus.REPEAL_UNRESOLVED: (
+        "存在废止表述，但无法确认是否已废止（转述、附条件或未载明日期）"
+    ),
     TemporalStatus.UNKNOWN: "无法判断",
 }
 
@@ -23,14 +26,32 @@ def cite(evidence: tuple[Evidence, ...]) -> str:
     return "".join(f"[{item.document_id}:{item.start}-{item.end}]" for item in evidence)
 
 
+_MODALITY_TEXT = {
+    "proposed": "（拟议或草案表述，尚未确定）",
+    "conditional": "（附条件：{condition}）",
+}
+
+
 def _value(value: object) -> str:
-    return value.isoformat() if isinstance(value, date) else str(value)
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, dict) and "nominal_end" in value:
+        start, end = _value(value["from"]), _value(value["nominal_end"])
+        return f"{start}起{value['years']}年{value['months']}个月，名义末日{end}"
+    if isinstance(value, dict) and set(value) == {"years", "months"}:
+        return f"{value['years']}年{value['months']}个月"
+    return str(value)
 
 
 def render_fact(fact: PolicyFact | None, label: str) -> str:
     if fact is None:
         return f"{label}：文件未载明"
     suffix = "（推算，非原文表述）" if fact.status is FactStatus.DERIVED else ""
+    modality = fact.attributes.get("modality")
+    if isinstance(modality, str) and modality in _MODALITY_TEXT:
+        suffix += _MODALITY_TEXT[modality].format(condition=fact.attributes.get("condition"))
+    if "convention" in fact.attributes:
+        suffix += "（期间计算规则原文未载明）"
     return f"{label}：{_value(fact.value)}{suffix}{cite(fact.evidence)}"
 
 

@@ -12,15 +12,18 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from app.policy_intelligence.asof import AsOf, AsOfKind, parse_as_of
-from app.policy_intelligence.conflicts import FactConflict, detect_conflicts
+from app.policy_intelligence.conflicts import FactConflict, detect_conflicts, identity_groups
 from app.policy_intelligence.extraction import PolicyFactExtractor, normalize_title
+from app.policy_intelligence.identity import Identity
 from app.policy_intelligence.models import (
+    EffectModality,
     Evidence,
     FactStatus,
     PolicyFact,
     PolicyRecord,
     PolicyRelation,
     RelationKind,
+    RepealScope,
 )
 from app.policy_intelligence.temporal import (
     Comparison,
@@ -39,9 +42,11 @@ __all__ = [
     "AsOf",
     "AsOfKind",
     "Comparison",
+    "EffectModality",
     "Evidence",
     "FactConflict",
     "FactStatus",
+    "Identity",
     "PolicyFact",
     "PolicyFactExtractor",
     "PolicyIntelligenceConfig",
@@ -49,9 +54,11 @@ __all__ = [
     "PolicyRecord",
     "PolicyRelation",
     "RelationKind",
+    "RepealScope",
     "StatusAssessment",
     "TemporalStatus",
     "detect_conflicts",
+    "identity_groups",
     "normalize_title",
     "parse_as_of",
 ]
