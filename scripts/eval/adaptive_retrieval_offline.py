@@ -44,7 +44,9 @@ Usage (repo root):
   PYTHONPATH=backend python scripts/eval/adaptive_retrieval_offline.py \
       --corpus data/external/benchmark_v2/candidate_corpus_v1/texts.jsonl \
       --corpus-metadata data/evaluation/v2/candidate_corpus_v1/documents.metadata.jsonl \
-      --items data/evaluation/v2/candidate_v1_1/items.jsonl --json ...
+      --items data/external/benchmark_v2/candidate_v1_1/items.jsonl --json ...
+  (the full 1.1.0 items, built locally; the tracked Phase 2 file is a public view with the
+  answer points withheld, and its hash is not pinned here)
 """
 
 from __future__ import annotations

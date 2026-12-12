@@ -419,12 +419,19 @@ PYTHONPATH=backend python scripts/eval/adaptive_retrieval_offline.py --corpus ca
 ```
 
 ```bash
-PYTHONPATH=backend python scripts/eval/adaptive_retrieval_offline.py --corpus data/external/benchmark_v2/candidate_corpus_v1/texts.jsonl --corpus-metadata data/evaluation/v2/candidate_corpus_v1/documents.metadata.jsonl --items data/evaluation/v2/candidate_v1_1/items.jsonl --json docs/research/phase4/results/adaptive_retrieval_v2_inputs-1.1.0.json
+PYTHONPATH=backend python scripts/eval/adaptive_retrieval_offline.py --corpus data/external/benchmark_v2/candidate_corpus_v1/texts.jsonl --corpus-metadata data/evaluation/v2/candidate_corpus_v1/documents.metadata.jsonl --items data/external/benchmark_v2/candidate_v1_1/items.jsonl --json docs/research/phase4/results/adaptive_retrieval_v2_inputs-1.1.0.json
 ```
 
 The 1.0.0 files are recovered from Phase 2 commit `1e341cc` (`git show 1e341cc:<path>`); the
 1.1.0 corpus text is an external input (Phase 2 `candidate_corpus_v1/README.md`) and the
 metadata and items are on the Phase 2 branch. The script refuses inputs whose hashes differ.
+
+Data governance round 4: the tracked Phase 2 `candidate_v1_1/items.jsonl` is now a public view in
+which every answer point is `withheld:sha256:<hex>` (PR #6, B6-07). The pinned input is the full
+file (`ff9f4454…`), rebuilt locally as described in the Phase 2 candidate README. This script
+does not read answer points; it pins the file hash, so it refuses the public view rather than
+running on a different input. The Phase 4 result files hold no corpus prose: the round-4 review
+found document titles inside candidate questions and no document's opening text.
 
 ### 10.10 Acceptance status
 
