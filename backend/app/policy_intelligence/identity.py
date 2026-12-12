@@ -80,6 +80,152 @@ def same_document_number(left: object, right: object) -> bool:
     return key is not None and key == document_number_key(right)
 
 
+# --------------------------------------------------------------------------- #
+# 文号 mentions in free text (round 7).
+#
+# Contract of :func:`document_number_mentions`:
+#
+# * A mention is found by its body - the year bracket, serial and 号 (or 令第N号,
+#   or a DB../T standard code) - in the query itself, with its character span.
+#   The query is never compacted first: whitespace and punctuation stay the
+#   boundaries they are. Only full-width forms are folded, one character for
+#   one, so every position still points into the original text.
+# * The issuer is the run of CJK characters directly before the body. Its left
+#   edge is a hard boundary (start of text, punctuation, whitespace, Latin or
+#   digit, the end of the previous mention) or the end of a natural-language
+#   modifier from :data:`QUERY_MODIFIERS` (请查阅, 最新, 此前, 关于, ...). The
+#   modifier list describes the query language, not issuers: no table of region
+#   or issuer abbreviations is consulted, so a prefix nobody listed (蓉, 甲乙) is
+#   simply part of the issuer and the number stays a different number.
+# * Only the mention (issuer + body) is passed to normalize_document_number;
+#   it is compared with other numbers by full key equality, never by substring.
+# * When the issuer cannot be delimited - nothing before the body, or a run
+#   longer than an issuer abbreviation is (unlisted words before it) - the
+#   mention is ``ambiguous``: it has no key and is never scored as an exact
+#   number match.
+# * Everything between the left edge and the body is the issuer: "财政部财预"
+#   is one issuer, not 财政部 + 财预, because the query alone cannot tell a full
+#   name from an abbreviation that contains 部/厅 (工信厅科函, 人社部发). The key
+#   then differs from 财预..., so the error, if any, is a missed match, never a
+#   match on another issuer's number.
+# * Recognition does not depend on any knowledge base.
+#
+# Limits: issuers written with spaces inside ("川 财预"), numbers without a year
+# bracket, and modifiers outside the list are not delimited; the last case gives a
+# longer issuer (or an ambiguous mention) and hence no match, never a false match on
+# a shorter number. A modifier is cut only as a whole word at the issuer's left.
+
+QUERY_MODIFIERS = tuple(
+    sorted(
+        {
+            "请查阅", "查阅", "请查询", "查询", "请查看", "查看", "请问", "请", "关于", "根据",
+            "依据", "按照", "依照", "参照", "执行", "适用", "引用", "对照", "现行", "最新",
+            "此前", "之前", "以前", "先前", "原来", "原", "现在", "目前", "的", "即", "是否",
+            "是", "印发", "发布", "废止", "修订", "替代", "取代", "这个", "那个", "这份", "该",
+            "知道", "了解", "一下",
+        },
+        key=len,
+        reverse=True,
+    )
+)  # fmt: skip
+# Conjunctions separate two mentions ("...5号和川财预..."); they are only a
+# boundary right after the previous mention, never inside an issuer name.
+_CONJUNCTIONS = ("以及", "和", "与", "及", "或")
+_MAX_ISSUER = {"bracket": 8, "order": 16}
+_CJK = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
+_GAP = " \u3000"
+_MENTION_BODY = re.compile(
+    r"(?P<bracket>[〔\[【(\ufe5d][ \u3000]*[0-9]{4}[ \u3000]*[〕\]】)\ufe5e]"
+    r"[ \u3000]*[0-9]+(?:[ \u3000]+[0-9]+)*[ \u3000]*号)"
+    r"|(?P<order>令[ \u3000]*第[ \u3000]*[0-9]+[ \u3000]*号)"
+    r"|(?P<standard>(?<![A-Za-z0-9])DB[ \u3000]*[0-9]+[ \u3000]*/[ \u3000]*T[ \u3000]*[0-9]+"
+    r"[ \u3000]*-[ \u3000]*[0-9]{4}(?![0-9]))"
+)
+
+
+@dataclass(frozen=True)
+class NumberMention:
+    """One 文号 found in a query: its span in the original text and its identity."""
+
+    start: int
+    end: int
+    raw: str
+    issuer: str
+    status: str  # "exact" or "ambiguous"
+    key: str | None  # normalised number; None when ambiguous
+    reason: str | None = None
+
+
+def _issuer_bounds(text: str, end: int, floor: int, kind: str) -> tuple[int, str | None]:
+    """Left edge of the issuer ending at ``end``, or a reason it cannot be told."""
+
+    start = end
+    while start > floor and _CJK.match(text[start - 1]):
+        start -= 1
+    run = text[start:end]
+    cut = 0
+    if start == floor and floor > 0:
+        for conjunction in _CONJUNCTIONS:
+            if run.startswith(conjunction):
+                cut = len(conjunction)
+                break
+    # Modifiers are taken off the left end only, whole word by whole word
+    # (longest first): 请查阅 + 最新 + 财预. A modifier-like character inside the
+    # issuer (工信厅原函) is never a boundary.
+    while True:
+        modifier = next((m for m in QUERY_MODIFIERS if run.startswith(m, cut)), None)
+        if modifier is None:
+            break
+        cut += len(modifier)
+    issuer = run[cut:]
+    if not issuer:
+        return end, "no issuer before the number"
+    if len(issuer) > _MAX_ISSUER[kind]:
+        return start + cut, "the issuer's left boundary cannot be told from the query"
+    return start + cut, None
+
+
+def document_number_mentions(text: str) -> list[NumberMention]:
+    """Every 文号 in ``text``, delimited as the module notes describe."""
+
+    folded = text.translate(_HALF_WIDTH)  # one character for one: positions hold
+    mentions: list[NumberMention] = []
+    floor = 0
+    for body in _MENTION_BODY.finditer(folded):
+        kind = body.lastgroup or "bracket"
+        if kind == "standard":
+            raw = text[body.start() : body.end()]
+            mentions.append(
+                NumberMention(body.start(), body.end(), raw, "", "exact",
+                              normalize_document_number(raw))
+            )  # fmt: skip
+            floor = body.end()
+            continue
+        issuer_end = body.start()
+        if kind == "bracket":
+            gap = 0
+            while issuer_end > floor and gap < 2 and folded[issuer_end - 1] in _GAP:
+                issuer_end -= 1
+                gap += 1
+        start, reason = _issuer_bounds(folded, issuer_end, floor, kind)
+        issuer = folded[start:issuer_end]
+        raw = text[start : body.end()]
+        tail = folded[issuer_end : body.end()]
+        mentions.append(
+            NumberMention(
+                start=start,
+                end=body.end(),
+                raw=raw,
+                issuer=text[start:issuer_end],
+                status="ambiguous" if reason else "exact",
+                key=None if reason else normalize_document_number(issuer + tail),
+                reason=reason,
+            )
+        )
+        floor = body.end()
+    return mentions
+
+
 def _number(record: PolicyRecord) -> str | None:
     return document_number_key(record.value("document_number"))
 

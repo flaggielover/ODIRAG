@@ -28,18 +28,13 @@ from datetime import date, timedelta
 from enum import StrEnum
 from typing import Any
 
-from app.policy_intelligence.extraction import (
-    DOCUMENT_NUMBER,
-    jurisdiction,
-    normalize_title,
-    number_prefix_region,
-)
+from app.policy_intelligence.extraction import DOCUMENT_NUMBER, jurisdiction, normalize_title
 from app.policy_intelligence.identity import (
     NATIONAL,
     Identity,
     cluster,
     document_number_key,
-    normalize_document_number,
+    document_number_mentions,
     same_document_number,
 )
 from app.policy_intelligence.models import (
@@ -73,6 +68,15 @@ class TemporalStatus(StrEnum):
 
 def _unique(evidence: tuple[Evidence, ...]) -> tuple[Evidence, ...]:
     return tuple(dict.fromkeys(evidence))
+
+
+@dataclass(frozen=True)
+class LinkMatch:
+    """A subject a question links to, the score, and what the score rests on."""
+
+    title: str
+    score: float
+    source: str  # "document_number", "title" or "fuzzy"
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,32 +132,6 @@ class Comparison:
         }
 
 
-def _whole_number_mentions(asked: str, keys: set[str]) -> set[str]:
-    """The 文号 keys a normalised question names as whole numbers (round 6 review).
-
-    A key found inside a longer key the corpus also knows (财预 inside 川财预)
-    is not a mention, and neither is one directly preceded by a 文号 region
-    prefix ("川" before 财预 2023 5号): that names another issuer's
-    document. Prefixes the lexicon does not know (city abbreviations and the
-    like) are not recognised; such a question still matches.
-    """
-
-    spans: list[tuple[int, int, str]] = []
-    for key in keys:
-        start = asked.find(key)
-        while start != -1:
-            spans.append((start, start + len(key), key))
-            start = asked.find(key, start + 1)
-    found: set[str] = set()
-    for start, end, key in spans:
-        if any(s <= start and end <= e and e - s > end - start for s, e, _ in spans):
-            continue
-        if any(number_prefix_region(asked[start - k : start]) for k in range(1, min(4, start) + 1)):
-            continue
-        found.add(key)
-    return found
-
-
 def _weakest(*statuses: FactStatus) -> FactStatus:
     if FactStatus.UNKNOWN in statuses:
         return FactStatus.UNKNOWN
@@ -187,10 +165,22 @@ class PolicyKnowledgeBase:
         return cluster(self.find(title))
 
     def link(self, question: str, *, top: int = 3) -> list[tuple[str, float]]:
-        """Rank subjects for a free-text question.
+        """Rank subjects for a free-text question: ``(title, score)`` pairs.
 
-        An exact 文号 or full 《title》 match wins; otherwise character-bigram
-        overlap between the question and the subject (or its short names).
+        See :meth:`link_matches`, which also says where each score came from.
+        """
+
+        return [(match.title, match.score) for match in self.link_matches(question, top=top)]
+
+    def link_matches(self, question: str, *, top: int = 3) -> list[LinkMatch]:
+        """Rank subjects for a free-text question, with the source of each score.
+
+        * ``document_number`` (1.0): a 文号 delimited in the question
+          (:func:`document_number_mentions`) whose normalised key equals the
+          subject's. An ``ambiguous`` mention never scores here.
+        * ``title`` (1.0): the full 《title》 occurs in the question.
+        * ``fuzzy``: character-bigram overlap between question and subject.
+
         A score is returned so callers can abstain on weak links.
         """
 
@@ -199,7 +189,11 @@ class PolicyKnowledgeBase:
             return {text[i : i + 2] for i in range(len(text) - 1)}
 
         asked = bigrams(question)
-        asked_numbers = normalize_document_number(question)
+        asked_keys = {
+            mention.key
+            for mention in document_number_mentions(question)
+            if mention.status == "exact" and mention.key
+        }
         # subjects of the corpus and policies only mentioned in relations
         named: list[tuple[str, str | None]] = [
             (record.subject, record.value("document_number")) for record in self.records
@@ -209,19 +203,24 @@ class PolicyKnowledgeBase:
             for record in self.records
             for relation in record.relations
         )
-        mentioned = _whole_number_mentions(
-            asked_numbers, {key for _, number in named if (key := document_number_key(number))}
-        )
-        scores: dict[str, float] = {}
+        best: dict[str, LinkMatch] = {}
+        rank = {"document_number": 2, "title": 1, "fuzzy": 0}
         for subject_title, number in named:
-            number_key = document_number_key(number)
-            if (number_key and number_key in mentioned) or f"《{subject_title}》" in question:
-                score = 1.0
+            if document_number_key(number) in asked_keys:
+                match = LinkMatch(subject_title, 1.0, "document_number")
+            elif f"《{subject_title}》" in question:
+                match = LinkMatch(subject_title, 1.0, "title")
             else:
                 subject = bigrams(subject_title)
                 score = len(subject & asked) / len(subject) if subject else 0.0
-            scores[subject_title] = max(score, scores.get(subject_title, 0.0))
-        ranked = sorted(scores.items(), key=lambda item: (-item[1], item[0]))
+                match = LinkMatch(subject_title, score, "fuzzy")
+            held = best.get(subject_title)
+            if held is None or (match.score, rank[match.source]) > (
+                held.score,
+                rank[held.source],
+            ):
+                best[subject_title] = match
+        ranked = sorted(best.values(), key=lambda match: (-match.score, match.title))
         return ranked[:top]
 
     def resolve(

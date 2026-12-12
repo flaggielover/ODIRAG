@@ -164,7 +164,7 @@ def test_a_number_inside_a_longer_number_is_not_linked() -> None:
         assert dict(alone.link(question, top=5)).get("国家预算办法", 0.0) < 1.0, question
     for question in (
         f"{NATIONAL_NUMBER}现在是否有效？",
-        f"在北京执行{NATIONAL_NUMBER}吗？",
+        f"执行{NATIONAL_NUMBER}吗？",
         "财预﹝2023﹞5号现在是否有效？",
     ):
         assert alone.link(question)[0] == ("国家预算办法", 1.0), question

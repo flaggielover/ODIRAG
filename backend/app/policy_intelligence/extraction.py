@@ -386,12 +386,6 @@ def cn_number(text: str) -> int | None:
     return (values[tens] if tens else 1) * 10 + (values[ones] if ones else 0)
 
 
-def number_prefix_region(prefix: str) -> str | None:
-    """The region a 文号 prefix such as "川" or "DB51" names, if it is one."""
-
-    return _NUMBER_PREFIX.get(prefix)
-
-
 def jurisdiction(issuers: list[str], number: str | None) -> str | None:
     """Region named by the issuing bodies or the 文号 prefix; national bodies give 全国."""
 
