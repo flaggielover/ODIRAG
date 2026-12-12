@@ -32,19 +32,30 @@ documents with no confirmed redistribution basis. Both are no longer committed; 
 and hashes are unchanged (`manifest.json` still pins `items_sha256` and `parent`). Committed
 instead: `items.withheld.jsonl` and `phase_j_draft.withheld.json`, byte-identical to the
 originals except that every excerpt is a placeholder `withheld:sha256:<hash of the text>`.
-`withheld.json` registers both files. Restore the originals before running the commands below:
+`withheld.json` registers both files. Restore the originals before running the commands below,
+and only with the owner's authorisation for local use (the flag records that statement; it is
+not a legal clearance). The routine restore reads only an explicit local texts directory:
 
 ```bash
-PYTHONPATH=backend python scripts/governance/withheld_text.py restore --from-git --write-texts
+PYTHONPATH=backend python scripts/governance/withheld_text.py restore --texts-dir ~/odirag-withheld --authorized-local-use
 ```
 
 ```bash
 PYTHONPATH=backend python scripts/governance/withheld_text.py verify
 ```
 
-`--from-git` reads the originals from commit `e3bac84` (a full clone is needed); with
-`--write-texts` it also keeps local texts files under `data/external/withheld/`, from which a
-later `restore` works without history. See `docs/governance/DATA_GOVERNANCE.md`.
+The texts directory is kept by the owner outside the repository. If it does not exist yet, the
+separate archive operation writes it once from the pinned commit in a full local clone. It
+needs the full commit id, refuses to run under CI, fetches nothing and writes only the texts
+files:
+
+```bash
+PYTHONPATH=backend python scripts/governance/withheld_text.py archive-extract --commit e3bac841830b1ab25c6fa7fbbdbdc3e0b325efe2 --texts-dir ~/odirag-withheld --authorized-local-use
+```
+
+`restore --from-git` no longer exists. `import-legacy` refuses `phase_j_draft.withheld.json`: its
+answers are hash placeholders, so an import would look complete but score against hashes. See
+`docs/governance/DATA_GOVERNANCE.md` §12.
 
 Regenerate and check (repo root, originals restored):
 

@@ -16,8 +16,12 @@ committed. Its content is unchanged and restorable byte for byte (sha256 `4cd1a2
 
 - committed instead: `v2/legacy_phase_j/phase_j_draft.withheld.json`, identical except that each
   excerpt is a placeholder naming its sha256 (ids, questions, labels, sources, filters kept);
-- restore: `PYTHONPATH=backend python scripts/governance/withheld_text.py restore --from-git`
-  (or from local texts files), then every historical tool works unchanged;
+- restore (owner-authorised local use only): `PYTHONPATH=backend python
+  scripts/governance/withheld_text.py restore --texts-dir DIR --authorized-local-use` from the
+  owner's local texts files (written once by the separate `archive-extract` operation), then
+  every historical tool works unchanged;
+- tools that need the excerpt text refuse the withheld view: `import-legacy` and the local
+  evaluation runner stop with an error instead of using hash placeholders as answers;
 - tools that read only non-withheld fields (`scripts/benchmark_rag_performance.py`) use the
   withheld view when the original is absent.
 

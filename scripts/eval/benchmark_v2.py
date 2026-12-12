@@ -35,12 +35,18 @@ from app.benchmark.annotation import (
 )
 from app.benchmark.legacy import import_phase_j
 from app.benchmark.schema import BenchmarkManifest, items_to_jsonl, sha256_text
+from app.benchmark.withheld import WithheldTextError
 
 
 def _import_legacy(args: argparse.Namespace) -> int:
     source = Path(args.source)
     text = source.read_text(encoding="utf-8")
-    items, manifest = import_phase_j(text, source_path=args.source_label or source.as_posix())
+    try:
+        items, manifest = import_phase_j(text, source_path=args.source_label or source.as_posix())
+    except WithheldTextError as error:
+        # DG-R: a withheld view has no answers; nothing is written.
+        print(f"error: {error}", file=sys.stderr)
+        return 2
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     (out / "items.jsonl").write_text(items_to_jsonl(items), encoding="utf-8")

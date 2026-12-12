@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -218,12 +219,181 @@ def _withheld_text_tool() -> ModuleType:
 
 
 def test_restore_is_never_implicit() -> None:
-    # round 4: restoring unreleased text needs an explicit statement of authorisation
+    # round 4: restoring unreleased text needs an explicit statement of authorisation;
+    # DG-R: the routine restore reads only an explicit local texts directory.
     tool = _withheld_text_tool()
-    for argv in (["restore"], ["restore", "--from-git"], ["restore", "--write-texts"]):
+    for argv in (
+        ["restore"],
+        ["restore", "--texts-dir", "x"],
+        ["restore", "--authorized-local-use"],
+        ["restore", "--from-git", "--authorized-local-use", "--texts-dir", "x"],
+        ["archive-extract", "--commit", "0" * 40, "--texts-dir", "x"],
+        ["archive-extract", "--authorized-local-use", "--texts-dir", "x"],
+    ):
+        with pytest.raises(SystemExit) as refused:
+            tool.main(argv)
+        assert refused.value.code == 2, argv
+
+
+def test_archive_extract_is_refused_under_ci_and_for_another_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tool = _withheld_text_tool()
+
+    def no_git(*args: object, **kwargs: object) -> None:
+        raise AssertionError("git must not be called")
+
+    monkeypatch.setattr(tool.subprocess, "run", no_git)
+    argv = [
+        "archive-extract",
+        "--commit",
+        "e3bac841830b1ab25c6fa7fbbdbdc3e0b325efe2",
+        "--texts-dir",
+        str(tmp_path / "texts"),
+        "--authorized-local-use",
+    ]
+    for variable in ("CI", "GITHUB_ACTIONS"):
+        monkeypatch.setenv(variable, "true")
         with pytest.raises(SystemExit) as refused:
             tool.main(argv)
         assert refused.value.code == 2
+        monkeypatch.delenv(variable)
+    wrong = [*argv]
+    wrong[2] = "e3bac84"  # an abbreviation or any other commit is not the pinned one
+    assert tool.main(wrong) == 2
+    assert not (tmp_path / "texts").exists()
+
+
+def test_archive_extract_then_restore_reproduces_a_synthetic_original(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Synthetic repository and registry: no real text is restored here.
+    tool = _withheld_text_tool()
+    repo = tmp_path / "repo"
+    (repo / "data").mkdir(parents=True)
+    original = repo / "data/sample.json"
+    original.write_text(SAMPLE, encoding="utf-8", newline="")
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", "-C", str(repo), *args], check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    git("init", "-q")
+    git("add", "data/sample.json")
+    git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "s")
+    commit = git("rev-parse", "HEAD")
+    withheld_raw, texts = withhold(SAMPLE, ["expected_answer"])
+    (repo / "data/sample.withheld.json").write_text(withheld_raw, encoding="utf-8", newline="")
+    registry = repo / "registry.json"
+    registry.write_text(
+        json.dumps(
+            {
+                "artifacts": [
+                    {
+                        "name": "sample",
+                        "original_path": "data/sample.json",
+                        "original_sha256": sha256_text(SAMPLE),
+                        "original_commit": commit,
+                        "withheld_path": "data/sample.withheld.json",
+                        "withheld_sha256": sha256_text(withheld_raw),
+                        "texts_path": "data/external/sample.texts.jsonl",
+                        "fields": ["expected_answer"],
+                        "values_withheld": len(texts),
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    original.unlink()
+    monkeypatch.setattr(tool, "REPO", repo)
+    monkeypatch.setattr(tool, "REGISTRY", registry)
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    texts_dir = tmp_path / "owner-texts"
+    assert tool.main(["restore", "--texts-dir", str(texts_dir), "--authorized-local-use"]) == 2
+    assert not original.exists()
+    argv = ["archive-extract", "--commit", commit, "--texts-dir", str(texts_dir)]
+    assert tool.main([*argv, "--authorized-local-use"]) == 0
+    assert not original.exists()  # the archive operation writes texts only
+    assert tool.main(["restore", "--texts-dir", str(texts_dir), "--authorized-local-use"]) == 0
+    assert original.read_bytes() == SAMPLE.encode("utf-8")
+
+
+def test_no_automation_restores_or_extracts_unreleased_text() -> None:
+    automation = [
+        *(REPO / ".github/workflows").glob("*.y*ml"),
+        *REPO.glob("Dockerfile*"),
+        *REPO.glob("docker-compose*.y*ml"),
+        *REPO.glob("Makefile"),
+        *REPO.glob("scripts/**/*.sh"),
+        *REPO.glob("**/pyproject.toml"),
+    ]
+    assert automation
+    for path in automation:
+        text = path.read_text(encoding="utf-8", errors="replace")
+        assert "withheld_text" not in text and "archive-extract" not in text, path
+
+
+def test_legacy_import_refuses_the_withheld_view(tmp_path: Path) -> None:
+    from app.benchmark.legacy import import_phase_j
+    from app.benchmark.schema import load_items
+
+    view = REPO / "data/evaluation/v2/legacy_phase_j/phase_j_draft.withheld.json"
+    with pytest.raises(WithheldTextError, match=r"90 value.*withheld placeholders"):
+        import_phase_j(view.read_text(encoding="utf-8"), source_path="view.json")
+    script = REPO / "scripts/eval/benchmark_v2.py"
+    spec = importlib.util.spec_from_file_location("benchmark_v2_cli_dg", script)
+    assert spec is not None and spec.loader is not None
+    cli = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = cli
+    spec.loader.exec_module(cli)
+    out = tmp_path / "out"
+    assert cli.main(["import-legacy", "--source", str(view), "--out", str(out)]) == 2
+    assert not out.exists()  # nothing that looks like a complete benchmark is written
+    # A source with real (here synthetic) answers still imports.
+    synthetic = {
+        "cases": [
+            {
+                "id": "s1",
+                "question": "合成问题：补贴最高多少？",
+                "category": "explicit_fact",
+                "expected_answer": "合成答案：二十万元",
+                "expected_documents": ["d-1"],
+                "expected_chunk_ids": ["d-1#0"],
+            }
+        ]
+    }
+    source = tmp_path / "synthetic.json"
+    source.write_text(json.dumps(synthetic, ensure_ascii=False), encoding="utf-8")
+    assert cli.main(["import-legacy", "--source", str(source), "--out", str(out)]) == 0
+    (item,) = load_items((out / "items.jsonl").read_text(encoding="utf-8"))
+    assert item.expected_answer_points == ["合成答案：二十万元"]
+    # Reading question and label metadata from the withheld views stays possible.
+    items_view = REPO / "data/evaluation/v2/legacy_phase_j/items.withheld.jsonl"
+    items = load_items(items_view.read_text(encoding="utf-8"))
+    assert len(items) == 100 and all(item.question for item in items)
+
+
+def test_local_evaluation_refuses_withheld_answers(tmp_path: Path) -> None:
+    pytest.importorskip("fastapi")
+    script = REPO / "scripts/eval/run_local_evaluation.py"
+    spec = importlib.util.spec_from_file_location("run_local_evaluation_dg", script)
+    assert spec is not None and spec.loader is not None
+    runner = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = runner
+    spec.loader.exec_module(runner)
+    questions = tmp_path / "questions.jsonl"
+    row = {
+        "question_id": "q1",
+        "question": "合成问题",
+        "query_type": "rag",
+        "expected_answer_points": [PLACEHOLDER_PREFIX + "0" * 64],
+    }
+    questions.write_text(json.dumps(row) + "\n", encoding="utf-8")
+    with pytest.raises(WithheldTextError, match="scoring answers"):
+        runner._questions(questions)
 
 
 def _strings(value: object) -> list[str]:
@@ -236,10 +406,95 @@ def _strings(value: object) -> list[str]:
     return []
 
 
-def test_no_tracked_file_holds_a_withheld_value() -> None:
-    """Hash-only guard: no committed JSON value or Python string is a withheld text."""
+_MD_MARKER = re.compile(r"^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)?")
+_MD_SPANS = re.compile(r"`([^`]+)`|“([^”]+)”|「([^」]+)」|\"([^\"]+)\"")
 
+
+def _markdown_strings(text: str) -> list[str]:
+    """Candidate whole values in Markdown: lines without list/quote/heading markers, table
+    cells, inline code and quoted spans. A value embedded inside a longer sentence is NOT a
+    candidate (see the boundary test below)."""
+
+    found: list[str] = []
+    for line in text.splitlines():
+        body = _MD_MARKER.sub("", line).strip()
+        if not body:
+            continue
+        found.append(body)
+        if body.startswith("|"):
+            found.extend(cell.strip() for cell in body.strip("|").split("|"))
+        for match in _MD_SPANS.finditer(body):
+            found.append(next(group for group in match.groups() if group is not None))
+    return found
+
+
+def _tracked_strings(name: str, text: str) -> list[str] | None:
     import ast
+
+    if name.endswith(".json"):
+        return _strings(json.loads(text))
+    if name.endswith(".jsonl"):
+        return [s for line in text.splitlines() if line.strip() for s in _strings(json.loads(line))]
+    if name.endswith(".py"):
+        return [
+            node.value
+            for node in ast.walk(ast.parse(text))
+            if isinstance(node, ast.Constant) and isinstance(node.value, str)
+        ]
+    if name.endswith(".md"):
+        return _markdown_strings(text)
+    return None
+
+
+def test_hash_guard_scope_on_synthetic_text(scan: ModuleType, tmp_path: Path) -> None:
+    """DG-R: what the hash-only guard catches, and what it does not.
+
+    Caught: a withheld value that appears whole as a JSON/JSONL value, a Python string
+    constant, or a Markdown line, list item, quote, table cell, inline code or quoted span.
+    Not caught: a value embedded inside a longer string or sentence, or a fragment of it.
+    Hashes of whole values cannot find substrings; that needs the text itself, i.e. the
+    exposure scan run locally against authorised texts. Neither replaces human review.
+    """
+
+    value = "本细则自二〇三一年一月一日起施行，有效期三年。"  # synthetic
+    hashes = {_sha(value)}
+
+    def caught(name: str, text: str) -> bool:
+        strings = _tracked_strings(name, text)
+        assert strings is not None
+        return bool({_sha(item) for item in strings} & hashes)
+
+    assert caught("a.json", json.dumps({"answer": value}, ensure_ascii=False))
+    assert caught("a.py", f"X = {value!r}\n")
+    for markdown in (
+        f"> {value}\n",
+        f"- {value}\n",
+        f"1. {value}\n",
+        f"说明：`{value}`\n",
+        f"原文为“{value}”。\n",
+        f"| 字段 | {value} |\n",
+    ):
+        assert caught("a.md", markdown), markdown
+    embedded_json = json.dumps({"note": f"前文略。{value}后文略。"}, ensure_ascii=False)
+    embedded_md = f"会议提到{value}并作了说明。\n"
+    fragment = json.dumps({"answer": value[:12]}, ensure_ascii=False)
+    for name, text in (("b.json", embedded_json), ("b.md", embedded_md), ("c.json", fragment)):
+        assert not caught(name, text), name  # documented boundary of the hash guard
+    # The text-based exposure scan finds the embedded copies, given the (synthetic) text.
+    corpus = tmp_path / "corpus.jsonl"
+    corpus.write_text(
+        json.dumps({"document_id": "d1", "title": "合成细则", "text": value}, ensure_ascii=False)
+        + "\n",
+        encoding="utf-8",
+    )
+    ref = scan.load_reference([corpus], 16)
+    assert scan.measure("b.json", embedded_json.encode("utf-8"), ref) is not None
+    assert scan.measure("b.md", embedded_md.encode("utf-8"), ref) is not None
+
+
+def test_no_tracked_file_holds_a_withheld_value() -> None:
+    """Hash-only guard: no committed JSON value, Python string or Markdown segment is a
+    withheld text (scope and limits: test_hash_guard_scope_on_synthetic_text)."""
 
     listed = subprocess.run(
         ["git", "-C", str(REPO), "ls-files", "-z"], capture_output=True, check=False
@@ -256,25 +511,17 @@ def test_no_tracked_file_holds_a_withheld_value() -> None:
         )
     assert len(withheld) >= 90
     leaks: dict[str, int] = {}
+    scanned = 0
     for name in listed.stdout.decode("utf-8").split("\0"):
         path = REPO / name
         if not name or not path.is_file():
             continue
-        if name.endswith(".json"):
-            strings = _strings(json.loads(path.read_text(encoding="utf-8")))
-        elif name.endswith(".jsonl"):
-            lines = path.read_text(encoding="utf-8").splitlines()
-            strings = [s for line in lines if line.strip() for s in _strings(json.loads(line))]
-        elif name.endswith(".py"):
-            tree = ast.parse(path.read_text(encoding="utf-8"))
-            strings = [
-                node.value
-                for node in ast.walk(tree)
-                if isinstance(node, ast.Constant) and isinstance(node.value, str)
-            ]
-        else:
+        strings = _tracked_strings(name, path.read_text(encoding="utf-8"))
+        if strings is None:
             continue
+        scanned += name.endswith(".md")
         found = {_sha(text) for text in strings} & withheld
         if found:
             leaks[name] = len(found)
+    assert scanned > 0  # Markdown is part of the guard
     assert not leaks, f"withheld texts found in tracked files: {leaks}"

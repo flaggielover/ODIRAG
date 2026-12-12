@@ -27,6 +27,7 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPOSITORY_ROOT / "backend"))
 
 from app.api.routes.evaluations import build_evaluation_service
+from app.benchmark.withheld import WithheldTextError, reject_placeholders
 from app.config import Settings
 from app.database.session import DatabaseManager
 from app.evaluation.html_report import render
@@ -41,6 +42,13 @@ def _questions(path: Path) -> tuple[list[EvaluationQuestionInput], int]:
         if not line.strip():
             continue
         record: dict[str, Any] = json.loads(line)
+        # DG-R: a withheld view scores against hash strings; refuse it instead.
+        answers = record.get("expected_answer_points") or []
+        reject_placeholders(
+            [*answers, record.get("expected_answer")],
+            source=f"{path}: {record.get('item_id') or record.get('question_id')}",
+            purpose="scoring answers",
+        )
         if "split" in record and "provenance" in record:  # Benchmark V2 item
             if record.get("status") != "accepted":
                 skipped += 1
@@ -70,7 +78,11 @@ async def _run(arguments: argparse.Namespace) -> int:
     if settings.environment == "production":
         print("refusing to run a local evaluation against a production environment")
         return 2
-    questions, skipped = _questions(arguments.questions)
+    try:
+        questions, skipped = _questions(arguments.questions)
+    except WithheldTextError as error:
+        print(json.dumps({"error": str(error)}, ensure_ascii=False))
+        return 2
     if not questions:
         print(json.dumps({"error": "no usable questions", "skipped_unaccepted": skipped}))
         return 1

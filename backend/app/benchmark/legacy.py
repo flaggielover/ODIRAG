@@ -26,6 +26,7 @@ from app.benchmark.schema import (
     manifest_counts,
     sha256_text,
 )
+from app.benchmark.withheld import reject_placeholders
 
 LEGACY_STATUS = "LEGACY_BENCHMARK"
 
@@ -56,6 +57,14 @@ def import_phase_j(
     cases = payload.get("cases")
     if not isinstance(cases, list):
         raise ValueError("legacy dataset has no cases list")
+    # DG-R: the importer turns expected_answer into answer points. A withheld view
+    # (phase_j_draft.withheld.json) holds hash placeholders there; importing it would give a
+    # benchmark that looks complete but scores against hash strings, so it is refused.
+    reject_placeholders(
+        (value for case in cases if isinstance(case, Mapping) for value in _strings(case)),
+        source=source_path,
+        purpose="importing answers and evidence",
+    )
     source_sha256 = sha256_text(source_text)
     items = [_item(case, source_path=source_path, source_sha256=source_sha256) for case in cases]
     jsonl = items_to_jsonl(items)
@@ -78,6 +87,16 @@ def import_phase_j(
         changelog=[f"1.0.0: imported {len(items)} cases from {source_path} without edits"],
     )
     return items, manifest
+
+
+def _strings(value: object) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, Mapping):
+        return [s for item in value.values() for s in _strings(item)]
+    if isinstance(value, list):
+        return [s for item in value for s in _strings(item)]
+    return []
 
 
 def _item(case: Mapping[str, Any], *, source_path: str, source_sha256: str) -> BenchmarkItem:

@@ -21,7 +21,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -143,6 +143,35 @@ def restore(withheld_raw: str, texts: Sequence[dict[str, Any]], expected_sha256:
     return restored
 
 
+RESTORE_HINT = (
+    "restore the original locally with scripts/governance/withheld_text.py restore "
+    "--texts-dir DIR --authorized-local-use (owner authorisation required; never automatic)"
+)
+
+
+def is_placeholder(value: object) -> bool:
+    """``value`` is a withheld placeholder, not a text."""
+
+    return isinstance(value, str) and value.startswith(PLACEHOLDER_PREFIX)
+
+
+def reject_placeholders(values: Iterable[object], *, source: str, purpose: str) -> None:
+    """Refuse to use withheld placeholders as real text (DG-R).
+
+    A withheld view keeps ids, labels and metadata; its text fields hold
+    ``withheld:sha256:<hex>``. A tool that needs the text itself (answers, evidence) must
+    stop instead of treating the hash string as an answer.
+    """
+
+    found = sum(1 for value in values if is_placeholder(value))
+    if found:
+        raise WithheldTextError(
+            f"{source}: {found} value(s) needed for {purpose} are withheld placeholders "
+            f"({PLACEHOLDER_PREFIX}...). This is the public withheld view, not the original "
+            f"text, and cannot be used for {purpose}; {RESTORE_HINT}"
+        )
+
+
 def withheld_values(raw: str) -> int:
     """Number of placeholders in a withheld file."""
 
@@ -238,9 +267,8 @@ def readable_source(
             blocked = sorted(set(needed_fields) & set(artifact.fields))
             if blocked:
                 raise WithheldTextError(
-                    f"{artifact.original_path} is withheld and {blocked} are needed; restore it "
-                    "locally with scripts/governance/withheld_text.py restore "
-                    "--authorized-local-use (owner authorisation required; never automatic)"
+                    f"{artifact.original_path} is withheld and {blocked} are needed; "
+                    f"{RESTORE_HINT}"
                 )
             return repo / artifact.withheld_path
     return path

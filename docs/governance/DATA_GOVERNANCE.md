@@ -1,6 +1,6 @@
 # 数据治理与发布边界（Data Governance）
 
-> 状态：**第四轮已执行项目所有者的决定（§11）**。本 PR 作为独立的数据治理 PR，完成定向复核后优先合并；仍是草稿，未合并。语料再分发许可、法律审核和人工隐私审查是**正式数据发布的前置条件**，都尚未完成（§11.5），本文不伪造任何审核结果。
+> 状态：**第五轮定向整改（DG-R）已完成（§12）**；第四轮已执行项目所有者的决定（§11）。本 PR 作为独立的数据治理 PR，完成定向复核后优先合并；仍是草稿，未合并。语料再分发许可、法律审核和人工隐私审查是**正式数据发布的前置条件**，都尚未完成（§11.5），本文不伪造任何审核结果。
 >
 > 第三轮状态：**方案 + 已实现的工具，待项目所有者授权**。本文档随数据治理 PR（分支 `claude/charming-goodall-0yhiuo-data-governance`，基线 master `e3bac84`）提交。PR 是草稿，未合并；没有改写 git 历史，没有 force push，没有直接修改 master。
 >
@@ -162,7 +162,7 @@
 | `data/evaluation/v2/legacy_phase_j/items.withheld.jsonl` | 新增：同上，字段为 `expected_answer_points` |
 | `data/evaluation/v2/legacy_phase_j/withheld.json` | 新增登记表：每个文件的原路径、原 sha256、保有原文件的提交（`e3bac84`）、撤出版 sha256、撤出字段、数量、本地文本路径、状态 |
 | `backend/app/benchmark/withheld.py` | 撤出与还原的实现：在原始 JSON 文本上按字段替换字符串 token，其余字节不动；还原时放回原 token，并核对整份文件的 sha256 |
-| `scripts/governance/withheld_text.py` | `restore`（从 git 历史或本地文本文件）、`withhold`、`verify` |
+| `scripts/governance/withheld_text.py` | `restore`（只读显式指定的本地文本目录 `--texts-dir`）、`archive-extract`（单独受控的归档操作，从本地克隆中钉住的提交写出文本文件）、`withhold`、`verify`（第五轮调整，§12.2） |
 | `scripts/governance/corpus_exposure_scan.py` | §2 的清点工具 |
 | `scripts/benchmark_rag_performance.py` | 原文件缺失时改读撤出版：它只读题面、拒答标记、类别和难度，没有一个是被撤出的字段 |
 | 文档 | `LEGACY_BENCHMARK.md`、`legacy_phase_j/README.md`、`DECISION_LOG.md` DL-33（修订 DL-13） |
@@ -182,11 +182,11 @@ manifest、check_report 与所有历史哈希都不变：`legacy_phase_j/manifes
 - `scripts/audit/probe_refusal_template_coupling.py` 正常运行；
 - #6 的候选题构建依然复现钉住的哈希。
 
-还原的两种来源：
-- `restore --from-git`：从 `e3bac84` 读原文件，需要完整克隆；
-- `restore`：从本地文本文件读，由 `--write-texts` 生成，放在 gitignore 的 `data/external/withheld/` 下。
+还原的两种来源（第五轮起，§12.2）：
+- `restore --texts-dir DIR --authorized-local-use`：常规还原，只读所有者显式指定的本地文本目录；
+- `archive-extract --commit <完整提交号> --texts-dir DIR --authorized-local-use`：单独受控的归档操作，从本地克隆中钉住的提交 `e3bac84` 写出文本文件，不写原文件，不联网，CI 中拒绝运行。
 
-**建议所有者现在就执行一次 `restore --from-git --write-texts --authorized-local-use`，并把 `data/external/withheld/` 私下存档**：一旦将来清理历史，`--from-git` 就不再可用。
+（第三轮建议的 `restore --from-git` 已移除。）**建议所有者在获准本地使用的前提下执行一次 `archive-extract`，把文本目录私下存档**：一旦将来清理历史，这一归档操作就不再可用。
 
 ### 7.3 测试与 CI
 
@@ -275,8 +275,8 @@ python scripts/governance/corpus_exposure_scan.py \
 ```
 
 ```bash
-# 还原并校验 master 的历史评测文件（第四轮起必须显式声明已获所有者授权的本地使用）
-PYTHONPATH=backend python scripts/governance/withheld_text.py restore --from-git --write-texts --authorized-local-use
+# 还原并校验 master 的历史评测文件（必须显式声明已获所有者授权的本地使用；第五轮起只读显式的本地文本目录）
+PYTHONPATH=backend python scripts/governance/withheld_text.py restore --texts-dir ~/odirag-withheld --authorized-local-use
 ```
 
 ```bash
@@ -340,9 +340,9 @@ PYTHONPATH=backend python scripts/governance/withheld_text.py verify
 
 ### 11.4 公开版本不自动恢复、下载或传播
 
-- `withheld_text.py restore` 必须带 `--authorized-local-use`，否则拒绝（有测试）。#6 的 `--extract-answer-points` 同样必须带该参数，并且只接受钉住哈希的完整文件。
+- `withheld_text.py restore` 必须带 `--authorized-local-use`，否则拒绝（有测试）。#6 的 `--extract-answer-points` 同样必须带该参数，并且只接受钉住哈希的完整文件（第五轮起 `--answer-points` 也必须带，见 #6 B6-07-R）。
 - 这个参数只表示“所有者授权本地使用”，**不代表**已有再分发依据，也不代表法律审核或隐私审查已经完成。
-- 两个工具都不联网。`restore --from-git` 只读本地克隆；抽取命令不读 git。
+- 两个工具都不联网。第四轮时 `restore --from-git` 只读本地克隆；第五轮已把它从常规恢复中移除，改为单独的 `archive-extract`（§12.2）。抽取命令不读 git。
 - 没有任何 CI job、setup、Makefile 或测试调用它们。已检查各 workflow：`curl` 只用于健康检查，`git show -s` 只用于读取提交日期。
 - 还原产物与外部输入都在 gitignore 中：`data/evaluation/phase_j_draft.json`、`legacy_phase_j/items.jsonl`、`data/external/`。
 - 依赖完整数据的脚本都钉住哈希，拿到公开视图时拒绝运行，不会静默产出不同结果：
@@ -402,3 +402,44 @@ P1–P4 不阻塞不公开未授权数据的工程研发（所有者决定）。
 - #9 用 1.0.0 固定输入重跑，与处理后的结果文件逐项一致，只有 `lineage`、耗时和治理说明不同。
 
 验证结束后，合并树中的还原原文件和外部输入已删除。
+
+## 12. 第五轮定向整改（DG-R）
+
+本轮只处理 Codex 指出的 DG-R 问题，没有扩大扫描范围，也没有恢复真实原文：所有新测试都用合成数据，或只读已提交的公开撤出版。
+
+### 12.1 撤出版不能当作答案导入
+
+- 缺陷复现（旧 HEAD `a120c31`）：`benchmark_v2.py import-legacy --source data/evaluation/v2/legacy_phase_j/phase_j_draft.withheld.json` 成功，退出码 0，生成 100 道题。其中 90 个 `expected_answer_points` 是 `withheld:sha256:…` 占位符，结果看上去是一份完整的 benchmark，实际是在拿哈希字符串评分。
+- 修复：
+  - `app.benchmark.withheld` 新增 `is_placeholder()` 和 `reject_placeholders()`，统一报错格式：说明这是公开撤出版，不能用于该用途，并给出受控的还原命令。
+  - `import_phase_j()` 在导入之前检查每道题的全部字符串值，发现占位符即拒绝。CLI `import-legacy` 以退出码 2 结束，不创建输出目录。
+  - 本地评测入口 `scripts/eval/run_local_evaluation.py` 同样拒绝含占位符的 `expected_answer_points` 或 `expected_answer`，因为评分需要真实答案。
+  - 只读题面与标签元数据的功能保持不变：`load_items` 和 `check` 读 `items.withheld.jsonl`；`readable_source` 在调用方不需要被撤出字段时，仍返回撤出版。
+- 修复后：同一命令输出明确错误，退出码 2，不写任何文件。用合成原文导入仍然正常。
+
+### 12.2 原文恢复边界
+
+- 常规恢复 `restore` 只接受显式的本地外部输入 `--texts-dir DIR`（所有者保管的文本文件），并且必须带 `--authorized-local-use`。它不读 git 历史，不联网，还原后逐字节核对 sha256。
+- `restore --from-git` 已移除；传入时 argparse 报错，并提示改用归档操作。
+- 历史读取改为单独受控的归档操作 `archive-extract`：
+  - 必须带 `--authorized-local-use`，`--commit` 必须是登记表钉住的**完整**提交号（不接受缩写，也没有默认值），`--texts-dir` 必须显式给出；
+  - 环境中有 `CI` 或 `GITHUB_ACTIONS` 时拒绝运行，git 根本不会被调用；
+  - git 以 `-c protocol.allow=never` 运行，并设置 `GIT_NO_LAZY_FETCH=1`：只读本地对象库，部分克隆缺少的对象也不会被拉取；
+  - 只写文本文件，不写原文件；写之前核对原文件哈希，并确认它能重新生成已提交的撤出版。
+- 授权参数只记录“操作者确认获准本地使用”，**不等于**法律授权，也不使文本可再分发。
+- 没有任何默认流程、CI、发布任务或测试调用这两个操作。测试检查了 workflow、Dockerfile、docker-compose、Makefile、shell 脚本和 pyproject。
+- 合法输入下仍可逐字节还原：测试用临时 git 仓库和合成登记表，依次走 `archive-extract` → `restore`，结果与合成原文逐字节相同。
+
+### 12.3 哈希守卫的能力边界
+
+`test_no_tracked_file_holds_a_withheld_value` 只用哈希工作，仓库中不存任何文本：
+
+- 能发现：撤出值**完整地**出现在 JSON/JSONL 的值、Python 字符串常量，或 Markdown（第五轮新增）的整行、列表项、引用、标题、表格单元格、行内代码、引号内片段中。
+- 不能发现：撤出值嵌在更长的字符串或句子中间，或只出现其中一个片段。整值哈希找不到子串；要找子串必须有文本本身，即在获准的本地环境里，用 `corpus_exposure_scan.py` 对照授权文本运行。
+- 合成回归测试 `test_hash_guard_scope_on_synthetic_text` 逐项断言上面两类情形，并验证文本扫描能找出嵌入的副本。
+- 自动扫描不能代替人工审核。本轮没有扩展成不设边界的全仓库扫描，P3 人工隐私审查和 P2 法律审核仍是正式发布的前置条件（§11.5）。
+
+### 12.4 测试
+
+- `backend/tests/unit/test_withheld_text.py` 新增或改写 6 个测试：恢复入口全部需要显式参数；归档操作在 CI 中、遇到错误提交时都拒绝，且不调用 git；合成数据的归档到还原逐字节一致；自动化文件中没有恢复调用；`import-legacy` 拒绝撤出版、接受合成原文、元数据读取不受影响；本地评测拒绝占位符答案。另加守卫的 Markdown 支持和边界测试。
+- 在旧代码上运行，其中 5 个失败：缺陷本身，加上旧 CLI 中仍有 `--from-git`。
