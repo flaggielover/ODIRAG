@@ -10,8 +10,12 @@ Design choices (docs/research/phase2/BENCHMARK_V2_RESEARCH.md section 3):
 
 * questions are written one by one in natural wording, not from templates, and
   most do not quote the document title (the legacy set quotes it in 98%);
-* each answerable item carries character-exact evidence spans, located here with
-  ``locate_span`` (a quote that is missing or ambiguous fails the build);
+* each answerable item carries character-exact evidence spans. A span is written here
+  as an anchor ``Q(document prefix, start, end, sha256 of the quote)``, never as the
+  quote itself: the corpus text is an external input with no confirmed redistribution
+  basis (B6-01, docs/governance). The build slices the quote from the external corpus
+  and fails if its sha256 differs, so the outputs are byte-identical to the builds
+  that carried literal quotes (1.0.0 ``cce39fd5...``, 1.1.0 ``ff9f4454...``);
 * unanswerable items are minimal edits of answerable ones (``variant_of``), so
   the refusal label is not revealed by wording;
 * hard negatives, counterfactual-premise items and paraphrases form variant
@@ -39,9 +43,9 @@ import sys
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
-from app.benchmark.corpus import load_external_corpus, locate_span, redact_spans
+from app.benchmark.corpus import load_external_corpus, redact_spans
 from app.benchmark.schema import (
     SCHEMA_VERSION_V21,
     AnswerabilityScope,
@@ -63,11 +67,32 @@ REPO = Path(__file__).resolve().parents[2]
 CORPUS = REPO / "data/evaluation/v2/candidate_corpus_v1"
 CORPUS_MANIFEST = CORPUS / "manifest.json"
 LEGACY_DRAFT = REPO / "data/evaluation/phase_j_draft.json"
-LEGACY_SHA256 = "4cd1a2f853a2b021778ed4591fc16973c3f3dd52e82fdfa1f26cb50121af5969"
+# Only the case -> document -> chunk id mapping of the legacy draft is used. It is pinned
+# by its own hash, so a copy of the draft with the excerpt text withdrawn (a separate data
+# governance change on master) gives the same mapping and the same build.
+LEGACY_ID_MAP_SHA256 = "5c724c67d9d0376d61aeedbb30c605f3914a106eff96157790766bf4d91a69aa"
 
 QT = QuestionType
 EB = ExpectedBehavior
 P = Phenomenon
+
+
+class Q(NamedTuple):
+    """An evidence-span anchor: offsets into the external corpus text and the quote's hash."""
+
+    prefix: str  # document id prefix (8 hex characters)
+    start: int
+    end: int
+    sha256: str  # of the quote, document.text[start:end]
+
+    def resolve(self, document: Any) -> str:
+        quote = str(document.text[self.start : self.end])
+        if self.end <= self.start or sha256_text(quote) != self.sha256:
+            raise SystemExit(
+                f"anchor {self.prefix}:{self.start}-{self.end} does not match the external "
+                "corpus text (wrong corpus version or a changed document)"
+            )
+        return quote
 
 
 @dataclass
@@ -78,7 +103,7 @@ class Spec:
     behavior: ExpectedBehavior
     phenomena: list[Phenomenon]
     answer_points: list[str]
-    quotes: list[tuple[str, str]]  # (document id prefix, exact quote)
+    quotes: list[Q]  # evidence-span anchors, see Q
     topic: str
     documents: list[str] = field(default_factory=list)  # extra doc prefixes (no span)
     family: str | None = None
@@ -95,7 +120,14 @@ SPECS: list[Spec] = [
         EB.ANSWER,
         [P.TEMPORAL, P.EXPLICIT_FACT],
         ["自2025年7月10日起实施", "有效期5年"],
-        [("0cc6fb0a", "自2025年7月10日起实施，有效期5年")],
+        [
+            Q(
+                "0cc6fb0a",
+                161,
+                181,
+                "5fbe731512d0084390ccccb6bc41dd6bfd82ef6082fbaf0a036362091924a2be",
+            )
+        ],
         "government_procurement",
         family="sc-procurement-electronic",
     ),
@@ -107,10 +139,11 @@ SPECS: list[Spec] = [
         [P.TEMPORAL, P.ENTITY_SUBSTITUTION],
         ["在总结《四川省政府采购项目电子化采购管理暂行办法》（川财规〔2021〕8号）实施经验的基础上"],
         [
-            (
+            Q(
                 "0cc6fb0a",
-                "在总结《四川省政府采购项目电子化采购管理暂行办法》（川财规〔2021〕8号，"
-                "以下简称《暂行办法》）实施经验的基础上",
+                62,
+                119,
+                "568bb990b59438459d1d2c256a80c844ef815a2515fdfdce6638fa1de98ddb13",
             )
         ],
         "government_procurement",
@@ -127,10 +160,11 @@ SPECS: list[Spec] = [
             "摘录没有写明《暂行办法》是否废止，不能据此断定其已废止",
         ],
         [
-            (
+            Q(
                 "0cc6fb0a",
-                "在总结《四川省政府采购项目电子化采购管理暂行办法》（川财规〔2021〕8号，"
-                "以下简称《暂行办法》）实施经验的基础上",
+                62,
+                119,
+                "568bb990b59438459d1d2c256a80c844ef815a2515fdfdce6638fa1de98ddb13",
             )
         ],
         "government_procurement",
@@ -149,10 +183,11 @@ SPECS: list[Spec] = [
             "《四川省政府采购评审专家管理实施办法》（川财采〔2017〕62号）同时废止",
         ],
         [
-            (
+            Q(
                 "5f56afe5",
-                "自2023年10月7日起施行，《四川省政府采购评审专家管理实施办法》（川财采〔2017〕62号，"
-                "以下简称《实施办法》）同时废止",
+                71,
+                134,
+                "c46eeb13be47c8b27a3ad484e74d76a8eb310113807028d2e6720f03c3a4ce05",
             )
         ],
         "government_procurement",
@@ -165,7 +200,7 @@ SPECS: list[Spec] = [
         EB.ANSWER,
         [P.TEMPORAL],
         ["2024年11月11日起施行"],
-        [("cdc49131", "将于2024年11月11日起施行")],
+        [Q("cdc49131", 71, 87, "fe0ab6b2e9b8a27d2b1c27b387351f62dbf76eec221bdec59531eafd7537a98c")],
         "science_technology",
         family="sc-engineering-research-center",
     ),
@@ -176,7 +211,7 @@ SPECS: list[Spec] = [
         EB.ANSWER,
         [P.TEMPORAL, P.NEGATION],
         ["当时尚未施行", "该办法2024年11月11日起施行"],
-        [("cdc49131", "将于2024年11月11日起施行")],
+        [Q("cdc49131", 71, 87, "fe0ab6b2e9b8a27d2b1c27b387351f62dbf76eec221bdec59531eafd7537a98c")],
         "science_technology",
         family="sc-engineering-research-center",
         variant_of="erc-start",
@@ -189,7 +224,7 @@ SPECS: list[Spec] = [
         EB.ANSWER,
         [P.TEMPORAL, P.PARAPHRASE],
         ["2024年11月11日起施行"],
-        [("cdc49131", "将于2024年11月11日起施行")],
+        [Q("cdc49131", 71, 87, "fe0ab6b2e9b8a27d2b1c27b387351f62dbf76eec221bdec59531eafd7537a98c")],
         "science_technology",
         family="sc-engineering-research-center",
         variant_of="erc-start",
@@ -216,7 +251,14 @@ SPECS: list[Spec] = [
         EB.ANSWER,
         [P.TEMPORAL],
         ["自2024年10月10日起实施，有效期3年", "按此推算有效期至2027年10月前后（推算，非原文表述）"],
-        [("59d5f8ac", "自2024年10月10日起实施，有效期3年")],
+        [
+            Q(
+                "59d5f8ac",
+                121,
+                142,
+                "e006ef8f8f0de85174aa8af5498a1bbc4c7b0d42a2c0bc6077302919a608aebd",
+            )
+        ],
         "education_finance",
         family="sc-student-aid-fund",
         notes="Requires date arithmetic; the end date is derived, not stated.",
@@ -234,13 +276,7 @@ SPECS: list[Spec] = [
             "四川省退役军人事务厅",
             "四川省军区动员局",
         ],
-        [
-            (
-                "59d5f8ac",
-                "四川省财政厅、四川省教育厅、四川省人力资源和社会保障厅、四川省退役军人事务厅、"
-                "四川省军区动员局结合我省实际制定了",
-            )
-        ],
+        [Q("59d5f8ac", 35, 91, "31d512a0a4fb190f23c7a12875dba5d707377a30e2e706ebab3c57ed5ff59f9a")],
         "education_finance",
         family="sc-student-aid-fund",
     ),
@@ -271,8 +307,18 @@ SPECS: list[Spec] = [
             "研发平台办法先实施；两者有效期都是3年",
         ],
         [
-            ("6f778a09", "自2024年9月30日起实施，有效期3年"),
-            ("59d5f8ac", "自2024年10月10日起实施，有效期3年"),
+            Q(
+                "6f778a09",
+                108,
+                128,
+                "79d158bdafa880591cdde061fa800bf29d3120977cfb822a599d59106a6005dd",
+            ),
+            Q(
+                "59d5f8ac",
+                121,
+                142,
+                "e006ef8f8f0de85174aa8af5498a1bbc4c7b0d42a2c0bc6077302919a608aebd",
+            ),
         ],
         "education_finance",
     ),
@@ -289,8 +335,18 @@ SPECS: list[Spec] = [
             "污水处理设施运营管理办法更早施行",
         ],
         [
-            ("90a2284c", "自2025年3月1日起施行"),
-            ("c85858a2", "自2025年5月1日起施行"),
+            Q(
+                "90a2284c",
+                105,
+                118,
+                "3b41eb062c88ae206ad63b62f8a5ea66d9be58cd17921e8dd4e512abd7f3cea2",
+            ),
+            Q(
+                "c85858a2",
+                100,
+                113,
+                "da11c6b2ffb66afa959d99ad923125e98db92c2450a13fd7766ef04321cc36e4",
+            ),
         ],
         "construction",
     ),
@@ -305,11 +361,18 @@ SPECS: list[Spec] = [
             "依据住房城乡建设部《建设工程消防设计审查验收管理暂行规定》（住房城乡建设部令第58号）",
         ],
         [
-            (
+            Q(
                 "e9c76125",
-                "住房城乡建设部《建设工程消防设计审查验收管理暂行规定》（住房城乡建设部令第58号）",
+                5,
+                46,
+                "786a2ffc28239e753a321ae8c97f935ad1e317732f3523197faad925e04b919f",
             ),
-            ("e9c76125", "自2025年6月15日起施行"),
+            Q(
+                "e9c76125",
+                147,
+                161,
+                "11e9335e0a22b6c896eda6b03402b41576d5b24c3a8c6fb6cfccd99bf1c83fc7",
+            ),
         ],
         "construction",
         family="sc-fire-acceptance",
@@ -321,7 +384,7 @@ SPECS: list[Spec] = [
         EB.ANSWER,
         [P.TEMPORAL],
         ["自2025年2月1日起实施"],
-        [("fcd5a962", "自2025年2月1日起实施")],
+        [Q("fcd5a962", 70, 83, "9042e1254b3ea17cd7f6efc1a59b6f3f1d1b9330e0c0711f281ede45ad02e398")],
         "government_procurement",
         family="sc-procurement-framework",
     ),
@@ -332,7 +395,14 @@ SPECS: list[Spec] = [
         EB.ANSWER,
         [P.TEMPORAL, P.SUBJECT],
         ["成文日期2023年8月10日", "工业和信息化部、财政部印发"],
-        [("d8c613df", "工业和信息化部 财政部 2023年8月10日")],
+        [
+            Q(
+                "d8c613df",
+                108,
+                130,
+                "532bde3d6b4c418dda8ef7b42e19ffccc1054a2aa8a7583ce0b3a230d033d127",
+            )
+        ],
         "industry_digital",
         notes="The legacy record dates the web page 2023-09-05; the signing date in the text "
         "is 2023-08-10. Phase 5 distinguishes signing, publication and effective dates.",
@@ -345,8 +415,18 @@ SPECS: list[Spec] = [
         [P.CONFLICT, P.TEMPORAL],
         ["2023年4月19日由17部门（单位）联合印发", "2023-04-21是解读页面的发布时间，不是印发日期"],
         [
-            ("fdbcfca3", "2023年4月19日，生态环境厅、省发展改革委、科技厅等17部门（单位）联合印发"),
-            ("fdbcfca3", "[发布时间：2023-04-21 16:28:47]"),
+            Q(
+                "fdbcfca3",
+                239,
+                279,
+                "9ed82cac0708d41a25f015aa4e0e8d305d1ea522144b4543129442bd3d5bb964",
+            ),
+            Q(
+                "fdbcfca3",
+                20,
+                46,
+                "7038ec40a7cc6354fa53c159eca01705b73b6334b01344065e6c9f6efbe87958",
+            ),
         ],
         "environment_climate",
         family="sc-climate-adaptation",
@@ -360,7 +440,14 @@ SPECS: list[Spec] = [
         EB.ANSWER,
         [P.SUBJECT],
         ["由四川省生态环境厅归口和解释"],
-        [("c4efff0f", "《规范》由四川省生态环境厅归口和解释")],
+        [
+            Q(
+                "c4efff0f",
+                174,
+                192,
+                "d16ac0ca3b28dc727d72db01e46c6b2ddfd4be4844c7b4e409c0b9addd88d25e",
+            )
+        ],
         "environment_climate",
         family="sc-ghg-standard",
     ),
@@ -371,7 +458,14 @@ SPECS: list[Spec] = [
         EB.ANSWER,
         [P.SUBJECT, P.HARD_NEGATIVE],
         ["2022年12月26日由四川省市场监督管理局公告发布"],
-        [("c4efff0f", "2022年12月26日，四川省市场监督管理局公告发布")],
+        [
+            Q(
+                "c4efff0f",
+                87,
+                113,
+                "f117db99609f9fd6ca3a47946e69d427e1768ede70b6bd12c82d5733d031057d",
+            )
+        ],
         "environment_climate",
         family="sc-ghg-standard",
         variant_of="ghg-owner",
@@ -385,7 +479,14 @@ SPECS: list[Spec] = [
         EB.ANSWER,
         [P.TEMPORAL],
         ["自2023年2月1日起实施"],
-        [("c4efff0f", "自2023年2月1日起实施")],
+        [
+            Q(
+                "c4efff0f",
+                193,
+                206,
+                "635b785344647a9c33bcb58d0dff8a8cc8c2cf4d1df19d823e3dd26b36c339c0",
+            )
+        ],
         "environment_climate",
         family="sc-ghg-standard",
     ),
@@ -396,7 +497,14 @@ SPECS: list[Spec] = [
         EB.ANSWER,
         [P.SUBJECT],
         ["国家发展改革委", "国家能源局"],
-        [("6b5c0bf5", "国家发展改革委、国家能源局研究制定了")],
+        [
+            Q(
+                "6b5c0bf5",
+                138,
+                156,
+                "3c2bd5c53b320d2c047d83eb67b05031cabc3e227e3a8f65c835e7cf1932b8a7",
+            )
+        ],
         "energy",
     ),
     Spec(
@@ -410,10 +518,11 @@ SPECS: list[Spec] = [
             "国家发展改革委、工业和信息化部、财政部、生态环境部、商务部、海关总署、市场监管总局",
         ],
         [
-            (
+            Q(
                 "e1bd4949",
-                "国家发展改革委、工业和信息化部、财政部、生态环境部、商务部、海关总署、"
-                "市场监管总局等部门制定了",
+                199,
+                246,
+                "ec6d8f67553e8412926edbd180bfaa0f2e746df122b2c8199c0f18c0f5eda8a9",
             )
         ],
         "circular_economy",
@@ -427,10 +536,11 @@ SPECS: list[Spec] = [
         [P.SUBJECT, P.LIST],
         ["工业和信息化部、国家发展改革委、财政部、国务院国资委、市场监管总局、国家数据局"],
         [
-            (
+            Q(
                 "222cc80c",
-                "工业和信息化部、国家发展改革委、财政部、国务院国资委、市场监管总局、"
-                "国家数据局联合开展2025年度智能工厂梯度培育行动",
+                193,
+                252,
+                "7ba1242cbf89397f16547c4242355fa3eca594a922aec552892792bfca6fe85f",
             )
         ],
         "industry_digital",
@@ -447,10 +557,11 @@ SPECS: list[Spec] = [
             "按照《智能工厂梯度培育要素条件（2025年版）》（附件1）",
         ],
         [
-            (
+            Q(
                 "222cc80c",
-                "按照《智能工厂梯度培育要素条件（2025年版）》（附件1，以下简称《要素条件》），"
-                "分基础级、先进级、卓越级和领航级智能工厂四个层级进行培育",
+                253,
+                322,
+                "d8451c2e88ffb582af222072e673a748decee211dc7e7cae4751a46f2e4608e7",
             )
         ],
         "industry_digital",
@@ -464,9 +575,11 @@ SPECS: list[Spec] = [
         [P.LIST, P.REGIONAL],
         ["北京、天津、上海、江苏、浙江、山东、湖北、湖南、广东、四川"],
         [
-            (
+            Q(
                 "0f828cb3",
-                "北京、天津、上海、江苏、浙江、山东、湖北、湖南、广东、四川工业和信息化主管部门",
+                71,
+                110,
+                "c5f20a35512a077777596068c54527d134ba00ff87475eb5a3f60e0ff54e7166",
             )
         ],
         "industry_digital",
@@ -480,9 +593,11 @@ SPECS: list[Spec] = [
         [P.REGIONAL, P.NEGATION, P.HARD_NEGATIVE],
         ["不在", "主送名单为北京、天津、上海、江苏、浙江、山东、湖北、湖南、广东、四川，没有重庆"],
         [
-            (
+            Q(
                 "0f828cb3",
-                "北京、天津、上海、江苏、浙江、山东、湖北、湖南、广东、四川工业和信息化主管部门",
+                71,
+                110,
+                "c5f20a35512a077777596068c54527d134ba00ff87475eb5a3f60e0ff54e7166",
             )
         ],
         "industry_digital",
@@ -518,11 +633,17 @@ SPECS: list[Spec] = [
             "金融监管总局",
         ],
         [
-            ("7a680b70", "《推动工业领域设备更新实施方案》已经国务院同意"),
-            (
+            Q(
                 "7a680b70",
-                "工业和信息化部 国家发展改革委 财政部 中国人民银行 税务总局 市场监管总局 "
-                "金融监管总局 2024年3月27日",
+                44,
+                67,
+                "ca780fc395e79c13e09c0340bdd67216689a1731634366a1066829fe225e4ea8",
+            ),
+            Q(
+                "7a680b70",
+                84,
+                140,
+                "ffe587a289b2791c08d4460ac70fb7b76d5485384d402948a4ef3502a1a6f742",
             ),
         ],
         "equipment_renewal",
@@ -536,9 +657,11 @@ SPECS: list[Spec] = [
         [P.EXPLICIT_FACT],
         ["《推动大规模设备更新和消费品以旧换新行动方案》（国发〔2024〕7号）", "经国务院同意"],
         [
-            (
+            Q(
                 "46404685",
-                "根据《推动大规模设备更新和消费品以旧换新行动方案》（国发〔2024〕7号），经国务院同意",
+                129,
+                173,
+                "07add5e0c1e8c87faf0b9b47ffc281e94a4e30d94f47df6d66bd60c0623b12ad",
             )
         ],
         "equipment_renewal",
@@ -556,12 +679,18 @@ SPECS: list[Spec] = [
             "发改环资〔2025〕13号：国家发展改革委、财政部",
         ],
         [
-            (
+            Q(
                 "7a680b70",
-                "工业和信息化部 国家发展改革委 财政部 中国人民银行 税务总局 市场监管总局 "
-                "金融监管总局 2024年3月27日",
+                84,
+                140,
+                "ffe587a289b2791c08d4460ac70fb7b76d5485384d402948a4ef3502a1a6f742",
             ),
-            ("46404685", "国家发展改革委 财政部关于2025年 加力扩围实施大规模设备更新和消费品"),
+            Q(
+                "46404685",
+                0,
+                36,
+                "1b70d90e8fde214e58a502e12cd6df79d460edaecc2bb7089f06bdc4ff5f5d48",
+            ),
         ],
         "equipment_renewal",
         family="cn-equipment-renewal",
@@ -574,9 +703,11 @@ SPECS: list[Spec] = [
         [P.SUBJECT, P.TEMPORAL],
         ["生态环境厅、省发展改革委、经济和信息化厅等14部门", "2025年6月5日联合印发"],
         [
-            (
+            Q(
                 "f31f6ad7",
-                "生态环境厅、省发展改革委、经济和信息化厅等14部门于2025年6月5日联合印发",
+                88,
+                127,
+                "b9aae43ba832ddfdb66df143d73a68df5f04a4b5236828c78cbadbc30a26246c",
             )
         ],
         "environment_climate",
@@ -594,13 +725,17 @@ SPECS: list[Spec] = [
             "四川方案于2025年6月5日印发",
         ],
         [
-            (
+            Q(
                 "f31f6ad7",
-                "生态环境厅、省发展改革委、经济和信息化厅等14部门于2025年6月5日联合印发",
+                88,
+                127,
+                "b9aae43ba832ddfdb66df143d73a68df5f04a4b5236828c78cbadbc30a26246c",
             ),
-            (
+            Q(
                 "f31f6ad7",
-                "生态环境部等15部门《关于建立碳足迹管理体系的实施方案》（环气候〔2024〕30号）",
+                45,
+                87,
+                "4dcaf552a5a4526c7c51312226b154305276049680fce9d8fd049abe337b2b14",
             ),
         ],
         "environment_climate",
@@ -619,13 +754,7 @@ SPECS: list[Spec] = [
             "2023年2月2日重庆市政府办公厅、四川省政府办公厅联合印发",
             "文号渝府办发〔2023〕15号",
         ],
-        [
-            (
-                "46882241",
-                "2023年2月2日，重庆市政府办公厅、四川省政府办公厅联合印发《推动成渝地区双城经济圈"
-                "市场一体化建设行动方案》（渝府办发〔2023〕15号",
-            )
-        ],
+        [Q("46882241", 0, 69, "26d5be7ba53542509eec761d5c1bb34d1b0187d9c890cbbd6676cb6e785d5402")],
         "regional_cooperation",
     ),
     Spec(
@@ -635,7 +764,7 @@ SPECS: list[Spec] = [
         EB.ANSWER,
         [P.SUBJECT, P.TEMPORAL],
         ["2024年11月", "省发展改革委（省数据局）修订印发"],
-        [("491dbccd", "2024年11月，省发展改革委（省数据局）修订印发了")],
+        [Q("491dbccd", 38, 64, "35df58736fcf09dfbea77cecc1ff4d9efe7bbc546821075fe1e78729cde737c4")],
         "industry_digital",
     ),
     # ------------------------------------------------------------- facts / numbers
@@ -646,7 +775,14 @@ SPECS: list[Spec] = [
         EB.ANSWER,
         [P.EXPLICIT_FACT],
         ["不超过25%"],
-        [("fbfeb7a6", "受教育者承担的学费占年生均教育培养成本的比例不超过25%")],
+        [
+            Q(
+                "fbfeb7a6",
+                82,
+                110,
+                "93baf8af545289df418136b770536498d37a197c929df408f97eee385d956f2f",
+            )
+        ],
         "education_finance",
         family="sc-tuition",
     ),
@@ -658,8 +794,18 @@ SPECS: list[Spec] = [
         [P.EXPLICIT_FACT, P.TEMPORAL],
         ["2004年制定", "约占生均教育培养成本（28674元/生·年）的17.7%"],
         [
-            ("fbfeb7a6", "我省现行公办高校学费标准于2004年制定"),
-            ("fbfeb7a6", "占生均教育培养成本（28674元/生·年）的比例约为17.7%"),
+            Q(
+                "fbfeb7a6",
+                112,
+                132,
+                "058b6970f4a0bf04f1b1e737d80e340de175cdbe5f331c4f2e9b647252de0bae",
+            ),
+            Q(
+                "fbfeb7a6",
+                143,
+                174,
+                "6495c8d2d24e92aaf7a7f8be0027c5cddda74ebea0f36d0b16aa09ab45544f77",
+            ),
         ],
         "education_finance",
         family="sc-tuition",
@@ -672,8 +818,18 @@ SPECS: list[Spec] = [
         [P.COUNTERFACTUAL, P.NUMERIC_CHANGE],
         ["国家规定的上限是不超过25%，不是三分之一", "四川约为17.7%"],
         [
-            ("fbfeb7a6", "受教育者承担的学费占年生均教育培养成本的比例不超过25%"),
-            ("fbfeb7a6", "占生均教育培养成本（28674元/生·年）的比例约为17.7%"),
+            Q(
+                "fbfeb7a6",
+                82,
+                110,
+                "93baf8af545289df418136b770536498d37a197c929df408f97eee385d956f2f",
+            ),
+            Q(
+                "fbfeb7a6",
+                143,
+                174,
+                "6495c8d2d24e92aaf7a7f8be0027c5cddda74ebea0f36d0b16aa09ab45544f77",
+            ),
         ],
         "education_finance",
         family="sc-tuition",
@@ -687,8 +843,18 @@ SPECS: list[Spec] = [
         [P.CONFLICT, P.NUMERIC_CHANGE],
         ["不矛盾", "25%是上限，四川现行约17.7%低于该上限"],
         [
-            ("fbfeb7a6", "受教育者承担的学费占年生均教育培养成本的比例不超过25%"),
-            ("fbfeb7a6", "占生均教育培养成本（28674元/生·年）的比例约为17.7%"),
+            Q(
+                "fbfeb7a6",
+                82,
+                110,
+                "93baf8af545289df418136b770536498d37a197c929df408f97eee385d956f2f",
+            ),
+            Q(
+                "fbfeb7a6",
+                143,
+                174,
+                "6495c8d2d24e92aaf7a7f8be0027c5cddda74ebea0f36d0b16aa09ab45544f77",
+            ),
         ],
         "education_finance",
         family="sc-tuition",
@@ -702,7 +868,7 @@ SPECS: list[Spec] = [
         EB.ANSWER,
         [P.EXPLICIT_FACT, P.PARAPHRASE],
         ["以政府投入为主、受教育者合理分担、多种渠道筹措经费"],
-        [("fbfeb7a6", "实行以政府投入为主、受教育者合理分担、多种渠道筹措经费的机制")],
+        [Q("fbfeb7a6", 21, 51, "1973707615ef3c068d5031c8cd21bb8a269a73ad54def1b0eb908a7aae9969d9")],
         "education_finance",
         family="sc-tuition",
     ),
@@ -713,7 +879,14 @@ SPECS: list[Spec] = [
         EB.ANSWER,
         [P.EXPLICIT_FACT, P.PARAPHRASE],
         ["10个部分33项措施"],
-        [("c48b8dd6", "《实施方案》包括了10个部分33项强有力措施")],
+        [
+            Q(
+                "c48b8dd6",
+                211,
+                233,
+                "f0ebf3fe9e24cefa1e193459d01762357a9949e4a294241fbf14fe4c53911b76",
+            )
+        ],
         "environment_climate",
         family="sc-air-quality",
     ),
@@ -728,10 +901,11 @@ SPECS: list[Spec] = [
             "《实施方案》是其后发布的第三个",
         ],
         [
-            (
+            Q(
                 "c48b8dd6",
-                "作为继《大气污染防治行动计划》和《打赢蓝天保卫战三年行动计划》之后，"
-                "发布的第三个“大气十条”",
+                148,
+                194,
+                "284b22ccbc25adf8d8d6aa5d0a889ff56b71a0983b5639c208ed03787400a759",
             )
         ],
         "environment_climate",
@@ -745,10 +919,11 @@ SPECS: list[Spec] = [
         [P.EXPLICIT_FACT, P.TEMPORAL],
         ["完成国家下达四川的空气质量改善目标", "氮氧化物（NOx）和挥发性有机物（VOCs）减排目标"],
         [
-            (
+            Q(
                 "c48b8dd6",
-                "提出到2025年，完成国家下达四川的空气质量改善目标及氮氧化物（NOx）、"
-                "挥发性有机物（VOCs）减排目标",
+                234,
+                287,
+                "20bef485404960613855d169b7c93365cbafba438e77fdc0496dc461cad74a41",
             )
         ],
         "environment_climate",
@@ -776,9 +951,11 @@ SPECS: list[Spec] = [
         [P.EXPLICIT_FACT, P.LIST],
         ["18条具体措施", "失信对象认定、失信对象发布、联合惩戒、信用修复、监督管理"],
         [
-            (
+            Q(
                 "d9eedf22",
-                "从失信对象认定、失信对象发布、联合惩戒、信用修复、监督管理等方面提出了18条具体措施",
+                137,
+                179,
+                "ac1dc0e5cd999fdfb3a24a27d6fac8129041481e5df5b631fc328744405995e5",
             )
         ],
         "energy",
@@ -806,7 +983,7 @@ SPECS: list[Spec] = [
         EB.ANSWER,
         [P.EXPLICIT_FACT],
         ["川财规〔2025〕13号"],
-        [("7d0fe8e0", "《四川省党政机关会议定点管理实施细则》（川财规〔2025〕13号）")],
+        [Q("7d0fe8e0", 63, 96, "80678f12f29d2b782b208eeacf881d9401781b4621507d9e27d57b57dee179c0")],
         "government_procurement",
     ),
     Spec(
@@ -816,12 +993,7 @@ SPECS: list[Spec] = [
         EB.ANSWER,
         [P.EXPLICIT_FACT, P.PARAPHRASE],
         ["为进一步提升企业自主研发能力", "引导实现全省规上有研企业普遍建立研发机构"],
-        [
-            (
-                "6f778a09",
-                "为进一步提升企业自主研发能力，引导实现全省规上有研企业普遍建立研发机构",
-            )
-        ],
+        [Q("6f778a09", 0, 35, "dea1ad44141cab0db2cbd9c2dfe913bd144b13fcd6d07127e945353abb89c745")],
         "science_technology",
     ),
     Spec(
@@ -831,7 +1003,14 @@ SPECS: list[Spec] = [
         EB.ANSWER,
         [P.EXPLICIT_FACT, P.PARAPHRASE],
         ["全国首个发布的省级适应气候变化行动方案"],
-        [("fdbcfca3", "全国首个发布的省级适应气候变化行动方案")],
+        [
+            Q(
+                "fdbcfca3",
+                331,
+                350,
+                "76f674a10d7b09b0a2809b1c52959caa38bd3af21428aa97c5e8754931928083",
+            )
+        ],
         "environment_climate",
         family="sc-climate-adaptation",
     ),
@@ -842,7 +1021,7 @@ SPECS: list[Spec] = [
         EB.ANSWER,
         [P.TEMPORAL],
         ["自2024年10月1日起执行"],
-        [("3faf866d", "自2024年10月1日起执行")],
+        [Q("3faf866d", 67, 81, "c0fc3ad7689f784f53306e745bb987f6310ae76ad862d713a7893fed5f212df0")],
         "state_assets",
     ),
     Spec(
@@ -852,7 +1031,7 @@ SPECS: list[Spec] = [
         EB.ANSWER,
         [P.TEMPORAL],
         ["自2025年7月25日起实施", "已经省政府领导同意印发"],
-        [("deb225a5", "已经省政府领导同意印发，自2025年7月25日起实施")],
+        [Q("deb225a5", 45, 71, "dd923542e1c1a4e466230fe5d707051e080cf10e222f94194d1e475f8d616f3b")],
         "finance",
     ),
     # ------------------------------------------------------- condition / scope
@@ -868,8 +1047,18 @@ SPECS: list[Spec] = [
             "有计划、分步骤推进各类园区低碳化零碳化改造",
         ],
         [
-            ("0872f0d5", "支持有条件的地区率先建成一批零碳园区"),
-            ("0872f0d5", "有计划、分步骤推进各类园区低碳化零碳化改造"),
+            Q(
+                "0872f0d5",
+                128,
+                146,
+                "191365b52b1544dd653a47cfa4d0fcebba2ae6ff6073626c3bc117fc0682c7d1",
+            ),
+            Q(
+                "0872f0d5",
+                173,
+                194,
+                "26027ccfe31e8f409485faec3184add20b898af2d1a295c6b7f2f52564e9dd66",
+            ),
         ],
         "energy",
         notes="Over-generalisation trap: the evidence is conditional (有条件的地区).",
@@ -882,10 +1071,11 @@ SPECS: list[Spec] = [
         [P.CONDITION, P.REGIONAL],
         ["在", "所有居民自建房，特别是城乡结合部、城中村等区域涉及公共安全的经营性自建房"],
         [
-            (
+            Q(
                 "4a9830d3",
-                "所有居民自建房（包括在建自建房），特别是城乡结合部、城中村、拆迁安置区，"
-                "以及学校、医院周边等区域涉及公共安全的经营性自建房",
+                195,
+                256,
+                "e511b17a2133b01024273bed429d61a46e2a6be8cf41b8e0ccc9e8dad584e7ef",
             )
         ],
         "construction",
@@ -898,7 +1088,14 @@ SPECS: list[Spec] = [
         EB.ANSWER,
         [P.EXCEPTION, P.CONDITION],
         ["要", "范围包括所有居民自建房（包括在建自建房）"],
-        [("4a9830d3", "所有居民自建房（包括在建自建房）")],
+        [
+            Q(
+                "4a9830d3",
+                195,
+                211,
+                "20f2deaa2f55794a685f1e1549e1fa7cb704fc33daf286700af8c7c84c0d6f75",
+            )
+        ],
         "construction",
         family="sc-selfbuilt-housing",
         notes="Parenthetical inclusion clause; excerpts contain few explicit exception clauses.",
@@ -911,9 +1108,11 @@ SPECS: list[Spec] = [
         [P.CONDITION, P.PARAPHRASE],
         ["算", "改建改用房屋建筑，特别是变更建筑用途和使用功能等的房屋建筑在排查整治范围内"],
         [
-            (
+            Q(
                 "4a9830d3",
-                "改建改用房屋建筑，特别是改变房屋结构和空间形态，变更建筑用途和使用功能等的房屋建筑",
+                258,
+                299,
+                "678e37db5eb1fb6604c8c0d9c4ae088a20a8f884a427055c6e98fa402dd81204",
             )
         ],
         "construction",
@@ -926,7 +1125,14 @@ SPECS: list[Spec] = [
         EB.ANSWER,
         [P.EXCEPTION, P.SUBJECT],
         ["属于", "主送对象包括移动互联网应用程序分发平台（含小程序、快应用等分发）"],
-        [("868a6c55", "移动互联网应用程序分发平台（含小程序、快应用等分发）")],
+        [
+            Q(
+                "868a6c55",
+                101,
+                127,
+                "3055e8476fa20dd9cde5b6055b06ca38febe86a8306d2627e456761aa0793559",
+            )
+        ],
         "internet_regulation",
         notes="Parenthetical inclusion (含…) widens the addressee.",
     ),
@@ -938,10 +1144,11 @@ SPECS: list[Spec] = [
         [P.EXPLICIT_FACT, P.LIST],
         ["《中华人民共和国反电信网络诈骗法》", "《互联网信息服务管理办法》（国务院令第292号）"],
         [
-            (
+            Q(
                 "868a6c55",
-                "为落实《中华人民共和国反电信网络诈骗法》《互联网信息服务管理办法》（国务院令第292号）"
-                "等法律法规要求",
+                149,
+                200,
+                "0e120bbcae25c9876a121d20407c0e9ca59ee456fc2feed1e82e4c8f6f3b2640",
             )
         ],
         "internet_regulation",
@@ -959,15 +1166,17 @@ SPECS: list[Spec] = [
             "摘录未写明《暂行办法》废止",
         ],
         [
-            (
+            Q(
                 "5f56afe5",
-                "自2023年10月7日起施行，《四川省政府采购评审专家管理实施办法》（川财采〔2017〕62号，"
-                "以下简称《实施办法》）同时废止",
+                71,
+                134,
+                "c46eeb13be47c8b27a3ad484e74d76a8eb310113807028d2e6720f03c3a4ce05",
             ),
-            (
+            Q(
                 "0cc6fb0a",
-                "在总结《四川省政府采购项目电子化采购管理暂行办法》（川财规〔2021〕8号，"
-                "以下简称《暂行办法》）实施经验的基础上",
+                62,
+                119,
+                "568bb990b59438459d1d2c256a80c844ef815a2515fdfdce6638fa1de98ddb13",
             ),
         ],
         "government_procurement",
@@ -1008,9 +1217,11 @@ SPECS: list[Spec] = [
         [P.SUBJECT, P.LIST],
         ["工业和信息化部、财政部、国家发展改革委"],
         [
-            (
+            Q(
                 "0600b29f",
-                "工业和信息化部、财政部、国家发展改革委（以下统称三部门）组织开展氢能综合应用试点工作",
+                220,
+                262,
+                "402c3a63f3f4ce4f991d9a6d9a18809be08031a291080ddf80c6484974044dca",
             )
         ],
         "energy",
@@ -1047,9 +1258,24 @@ CORRECTIONS_1_1: list[Correction] = [
         "storage-issuers",
         {
             "quotes": [
-                ("6b5c0bf5", "国家发展改革委 国家能源局关于印发"),
-                ("6b5c0bf5", "现予印发"),
-                ("6b5c0bf5", "国家发展改革委 国 家 能 源 局 2025年8月27日"),
+                Q(
+                    "6b5c0bf5",
+                    0,
+                    17,
+                    "2b1c801a79bff8357260c287f07212228ebc47e30c2c9166814ba40663a2e83f",
+                ),
+                Q(
+                    "6b5c0bf5",
+                    186,
+                    190,
+                    "3c23b449502bc4351e94edb7e30e73084f37bb451f69fa0a9e1b7e4b9ffa323a",
+                ),
+                Q(
+                    "6b5c0bf5",
+                    206,
+                    234,
+                    "b71bc5dff21f1781e9834f95240390a18f5e7ce559d03cc77659a1578f7f0c76",
+                ),
             ],
             "notes": "Issuing bodies from the notice heading, 现予印发 and the signature block.",
         },
@@ -1064,10 +1290,11 @@ CORRECTIONS_1_1: list[Correction] = [
                 "国家发展改革委、工业和信息化部、财政部、生态环境部、商务部、海关总署、市场监管总局",
             ],
             "quotes": [
-                (
+                Q(
                     "e1bd4949",
-                    "国家发展改革委 工业和信息化部 财 政 部 生 态 环 境 部 商 务 部 海 关 总 署 "
-                    "市场监管总局 2025年12月23日",
+                    277,
+                    341,
+                    "eff295536872d32179adec2f4df057f4467102a75db067ee22ed4e17d9bf968c",
                 )
             ],
             "notes": (
@@ -1082,12 +1309,18 @@ CORRECTIONS_1_1: list[Correction] = [
         "eproc-repeal-unstated",
         {
             "quotes": [
-                (
+                Q(
                     "0cc6fb0a",
-                    "在总结《四川省政府采购项目电子化采购管理暂行办法》（川财规〔2021〕8号，"
-                    "以下简称《暂行办法》）实施经验的基础上",
+                    62,
+                    119,
+                    "568bb990b59438459d1d2c256a80c844ef815a2515fdfdce6638fa1de98ddb13",
                 ),
-                ("0cc6fb0a", "自2025年7月10日起实施"),
+                Q(
+                    "0cc6fb0a",
+                    161,
+                    175,
+                    "db3d13c768756b2fc8faab8cae57dba9059c3bd5cea7ffc19a367036baff4ca7",
+                ),
             ],
         },
         "The answer states the effective date, but the only span covered the history "
@@ -1147,21 +1380,23 @@ def corrected_specs(version: str) -> tuple[list[Spec], list[dict[str, Any]]]:
 def _plain(value: Any) -> Any:
     if isinstance(value, list):
         return [_plain(entry) for entry in value]
-    if isinstance(value, tuple):
-        # (prefix, quote): publish the quote's hash, not its text
-        prefix, quote = value
-        return {"document_prefix": prefix, "quote_sha256": sha256_text(quote)}
+    if isinstance(value, Q):
+        # an anchor: publish the document prefix and the quote's hash, not the text
+        return {"document_prefix": value.prefix, "quote_sha256": value.sha256}
     return value.value if hasattr(value, "value") else value
 
 
 def _legacy_chunks() -> dict[str, str]:
-    raw = LEGACY_DRAFT.read_bytes()
-    if hashlib.sha256(raw).hexdigest() != LEGACY_SHA256:
-        raise SystemExit("legacy draft changed")
+    cases = json.loads(LEGACY_DRAFT.read_text(encoding="utf-8"))["cases"]
+    rows = [
+        [case["id"], case.get("expected_documents") or [], case.get("expected_chunk_ids") or []]
+        for case in cases
+    ]
+    pinned = json.dumps(rows, ensure_ascii=False, separators=(",", ":"))
+    if hashlib.sha256(pinned.encode("utf-8")).hexdigest() != LEGACY_ID_MAP_SHA256:
+        raise SystemExit("legacy draft id mapping changed")
     mapping: dict[str, str] = {}
-    for case in json.loads(raw.decode("utf-8"))["cases"]:
-        documents = case.get("expected_documents") or []
-        chunks = case.get("expected_chunk_ids") or []
+    for _, documents, chunks in rows:
         if len(documents) == len(chunks):
             for document_id, chunk_id in zip(documents, chunks, strict=True):
                 mapping.setdefault(document_id, chunk_id)
@@ -1185,11 +1420,16 @@ def build(version: str = "1.1.0") -> tuple[list[BenchmarkItem], dict[str, Any]]:
             raise SystemExit(f"{spec.key}: unknown variant_of {spec.variant_of}")
         spans: list[EvidenceSpan] = []
         doc_ids: list[str] = []
-        for prefix, quote in spec.quotes:
-            document = by_prefix[prefix]
-            start, end = locate_span(document, quote)
+        for anchor in spec.quotes:
+            document = by_prefix[anchor.prefix]
+            quote = anchor.resolve(document)
             spans.append(
-                EvidenceSpan(document_id=document.document_id, start=start, end=end, quote=quote)
+                EvidenceSpan(
+                    document_id=document.document_id,
+                    start=anchor.start,
+                    end=anchor.end,
+                    quote=quote,
+                )
             )
             if document.document_id not in doc_ids:
                 doc_ids.append(document.document_id)

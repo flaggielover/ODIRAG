@@ -99,6 +99,10 @@ def _eligible(item_id: str, **overrides: object) -> BenchmarkItem:
 # --------------------------------------------------------------------------- #
 # Schema compatibility and v2.1 rules
 # --------------------------------------------------------------------------- #
+@pytest.mark.skipif(
+    not (LEGACY / "items.jsonl").exists(),
+    reason="legacy items withheld from this checkout (data governance); restore them locally",
+)
 def test_v20_items_serialise_byte_identically() -> None:
     text = (LEGACY / "items.jsonl").read_text(encoding="utf-8")
     assert items_to_jsonl(load_items(text)) == text
