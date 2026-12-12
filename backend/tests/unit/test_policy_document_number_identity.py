@@ -56,6 +56,8 @@ SAME_AS_NEW = [
     "甲规【2025】2号",
     "甲规(2025)2号",
     "甲规（2025）2号",
+    "甲规\ufe5d2025\ufe5e2号",  # small tortoise-shell brackets
+    "甲规 〔 2025 〕 2 号",
 ]
 # Other documents: another year, serial, issuer or region.
 NOT_NEW = [
@@ -64,6 +66,7 @@ NOT_NEW = [
     "甲规〔2025〕12号",
     "乙规〔2025〕2号",
     "甲规〔2025〕02号",
+    "甲规〔2025〕2 2号",  # a space between digits is not dropped
 ]
 
 
@@ -127,6 +130,47 @@ def test_standards_and_orders_keep_their_identity() -> None:
     assert not same_document_number(None, None)
 
 
+def test_a_space_between_digits_is_kept() -> None:
+    # Folding it would turn "1 2号" into "12号", another document.
+    assert not same_document_number("甲规〔2025〕1 2号", "甲规〔2025〕12号")
+    assert not same_document_number("甲规〔2025〕1 2号", "甲规〔2025〕2号")
+    assert normalize_document_number("甲规〔2025〕1  2号") == "甲规〔2025〕1 2号"
+    assert same_document_number("甲规〔2025〕1 2号", "甲规〔2025〕1\u30002号")
+    assert not same_document_number("甲规〔20 25〕2号", NEW)
+
+
+# --------------------------------------------------- linking a question to a 文号
+NATIONAL_NUMBER = "财预〔2023〕5号"
+SICHUAN_NUMBER = "川财预〔2023〕5号"
+
+
+def _numbered(doc: str, number: str, title: str) -> PolicyRecord:
+    return _record(doc, _notice(number, "本办法自2023年3月1日起施行。", title=title), title=title)
+
+
+def test_a_number_inside_a_longer_number_is_not_linked() -> None:
+    national = _numbered("n", NATIONAL_NUMBER, "国家预算办法")
+    sichuan = _numbered("s", SICHUAN_NUMBER, "四川预算办法")
+    both = _kb(national, sichuan)
+    for question in (f"{SICHUAN_NUMBER}现在是否有效？", "川财预（２０２３）５号现在是否有效？"):
+        scores = dict(both.link(question, top=5))
+        assert scores["四川预算办法"] == 1.0, question
+        assert scores.get("国家预算办法", 0.0) < 1.0, question
+    assert both.link(f"关于{NATIONAL_NUMBER}的执行")[0] == ("国家预算办法", 1.0)
+    # Only the national document is known: a question naming the Sichuan number
+    # (a region prefix in front of it) is not an exact match for it.
+    alone = _kb(national)
+    for question in (f"{SICHUAN_NUMBER}现在是否有效？", f"渝{NATIONAL_NUMBER}现在是否有效？"):
+        assert dict(alone.link(question, top=5)).get("国家预算办法", 0.0) < 1.0, question
+    for question in (
+        f"{NATIONAL_NUMBER}现在是否有效？",
+        f"在北京执行{NATIONAL_NUMBER}吗？",
+        "财预﹝2023﹞5号现在是否有效？",
+    ):
+        assert alone.link(question)[0] == ("国家预算办法", 1.0), question
+    assert dict(alone.link("财预〔2023〕15号现在是否有效？", top=5)).get("国家预算办法", 0.0) < 1.0
+
+
 # --------------------------------------------- 1, 2: the same 文号, any format
 @pytest.mark.parametrize("variant", [NEW, *SAME_AS_NEW])
 def test_the_same_number_in_any_format_is_one_policy(variant: str) -> None:
@@ -159,7 +203,7 @@ def test_a_repeal_cited_in_another_format_reaches_the_repealed_document(variant:
     old_variant = (
         variant.replace("2025", "2020").replace("２０２５", "２０２０").replace("2号", "1号")
     )
-    old_variant = old_variant.replace("２号", "１号")
+    old_variant = old_variant.replace("２号", "１号").replace("2 号", "1 号")
     assert same_document_number(old_variant, OLD)
     new = _record(
         "new", _notice(NEW, f"本办法自2025年3月1日起施行，《甲办法》（{old_variant}）同时废止。")
@@ -291,6 +335,18 @@ def test_a_repeated_repeal_is_one_relation_with_all_its_evidence() -> None:
     assert relation.corroborating[0].quote != relation.evidence.quote
     assert "corroborating" in relation.as_dict()
     assert _kb(new, _old()).status_as_of("甲办法", date(2025, 6, 1), number=OLD).status is REPEALED
+    # The repeated statement's transition clause is kept on the one relation.
+    repeated = _record(
+        "repeated",
+        _notice(
+            NEW,
+            f"本办法自2025年3月1日起施行，《甲办法》（{OLD}）同时废止。"
+            f"《甲办法》（甲规[2020]1号）同时废止。此前已批准的项目仍按原规定执行。",
+        ),
+    )
+    (merged,) = _repeals(repeated)
+    assert len(merged.corroborating) == 1 and merged.transition
+    assert all(clause.document_id == "repeated" for clause in merged.transition)
     # Different articles of the same version are different relations.
     parts = _record(
         "parts",

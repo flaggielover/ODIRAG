@@ -31,7 +31,17 @@ NATIONAL = "全国"
 _HALF_WIDTH = str.maketrans({chr(code): chr(code - 0xFEE0) for code in range(0xFF01, 0xFF5F)})
 # A bracket pair around a four-digit year. Only this position is rewritten; any
 # other bracket in the string is left as it is.
-_YEAR_BRACKETS = re.compile(r"[〔\[【(]\s*([0-9]{4})\s*[〕\]】)]")
+_YEAR_BRACKETS = re.compile(r"[〔\[【(\ufe5d]\s*([0-9]{4})\s*[〕\]】)\ufe5e]")
+_SPACE = re.compile(r"\s+")
+
+
+def _drop_space(match: re.Match[str]) -> str:
+    """Whitespace goes, except between two digits: "1 2号" is not "12号"."""
+
+    text = match.string
+    start, end = match.span()
+    between_digits = start > 0 and end < len(text) and text[start - 1].isdigit()
+    return " " if between_digits and text[end].isdigit() else ""
 
 
 def normalize_document_number(value: str) -> str:
@@ -40,10 +50,11 @@ def normalize_document_number(value: str) -> str:
     Only differences that do not change which document is meant are removed:
 
     * full-width digits, letters and ASCII punctuation become half-width;
-    * all whitespace (including the ideographic space) is dropped;
-    * the bracket around the year - tortoise-shell (U+3014/U+3015), square,
-      lenticular (U+3010/U+3011), round, and the full-width forms - becomes the
-      tortoise-shell pair.
+    * whitespace (including the ideographic space) is dropped, except a run
+      between two digits, which becomes one space ("1 2号" is not "12号");
+    * the bracket around the year - tortoise-shell (U+3014/U+3015), small
+      tortoise-shell (U+FE5D/U+FE5E), square, lenticular (U+3010/U+3011), round,
+      and the full-width forms - becomes the tortoise-shell pair.
 
     The issuer abbreviation, the year, the serial number, the order number
     (令第N号) and the standard code (DB51/T N-YYYY) are kept character for
@@ -52,7 +63,7 @@ def normalize_document_number(value: str) -> str:
     folded. The raw value remains the one shown and cited.
     """
 
-    text = re.sub(r"\s+", "", value.translate(_HALF_WIDTH))
+    text = _SPACE.sub(_drop_space, value.translate(_HALF_WIDTH))
     return _YEAR_BRACKETS.sub(r"〔\1〕", text)
 
 

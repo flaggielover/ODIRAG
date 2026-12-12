@@ -28,7 +28,12 @@ from datetime import date, timedelta
 from enum import StrEnum
 from typing import Any
 
-from app.policy_intelligence.extraction import DOCUMENT_NUMBER, jurisdiction, normalize_title
+from app.policy_intelligence.extraction import (
+    DOCUMENT_NUMBER,
+    jurisdiction,
+    normalize_title,
+    number_prefix_region,
+)
 from app.policy_intelligence.identity import (
     NATIONAL,
     Identity,
@@ -123,6 +128,32 @@ class Comparison:
         }
 
 
+def _whole_number_mentions(asked: str, keys: set[str]) -> set[str]:
+    """The 文号 keys a normalised question names as whole numbers (round 6 review).
+
+    A key found inside a longer key the corpus also knows (财预 inside 川财预)
+    is not a mention, and neither is one directly preceded by a 文号 region
+    prefix ("川" before 财预 2023 5号): that names another issuer's
+    document. Prefixes the lexicon does not know (city abbreviations and the
+    like) are not recognised; such a question still matches.
+    """
+
+    spans: list[tuple[int, int, str]] = []
+    for key in keys:
+        start = asked.find(key)
+        while start != -1:
+            spans.append((start, start + len(key), key))
+            start = asked.find(key, start + 1)
+    found: set[str] = set()
+    for start, end, key in spans:
+        if any(s <= start and end <= e and e - s > end - start for s, e, _ in spans):
+            continue
+        if any(number_prefix_region(asked[start - k : start]) for k in range(1, min(4, start) + 1)):
+            continue
+        found.add(key)
+    return found
+
+
 def _weakest(*statuses: FactStatus) -> FactStatus:
     if FactStatus.UNKNOWN in statuses:
         return FactStatus.UNKNOWN
@@ -178,10 +209,13 @@ class PolicyKnowledgeBase:
             for record in self.records
             for relation in record.relations
         )
+        mentioned = _whole_number_mentions(
+            asked_numbers, {key for _, number in named if (key := document_number_key(number))}
+        )
         scores: dict[str, float] = {}
         for subject_title, number in named:
             number_key = document_number_key(number)
-            if (number_key and number_key in asked_numbers) or f"《{subject_title}》" in question:
+            if (number_key and number_key in mentioned) or f"《{subject_title}》" in question:
                 score = 1.0
             else:
                 subject = bigrams(subject_title)

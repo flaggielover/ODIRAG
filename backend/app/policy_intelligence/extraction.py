@@ -88,7 +88,7 @@ _ALIAS = re.compile(
 # these variants for comparison, the raw text is kept (round 6).
 _GAP = r"[ \u3000]?"
 _NUMBER = re.compile(
-    rf"[{CJK}]{{1,12}}{_GAP}[〔\[［【(（]{_GAP}\d{{4}}{_GAP}[〕\]］】)）]{_GAP}\d+{_GAP}号"
+    rf"[{CJK}]{{1,12}}{_GAP}[〔\[［【(（\ufe5d]{_GAP}\d{{4}}{_GAP}[〕\]］】)）\ufe5e]{_GAP}\d+{_GAP}号"
     rf"|[{CJK}]{{2,14}}令第{_GAP}\d+{_GAP}号"
     r"|[DＤ][BＢ]\d+[/／][TＴ]\s?\d+[-－]\d{4}"
 )
@@ -384,6 +384,12 @@ def cn_number(text: str) -> int | None:
     if len(tens) > 1 or len(ones) > 1:
         return None
     return (values[tens] if tens else 1) * 10 + (values[ones] if ones else 0)
+
+
+def number_prefix_region(prefix: str) -> str | None:
+    """The region a 文号 prefix such as "川" or "DB51" names, if it is one."""
+
+    return _NUMBER_PREFIX.get(prefix)
 
 
 def jurisdiction(issuers: list[str], number: str | None) -> str | None:
@@ -928,10 +934,16 @@ class PolicyFactExtractor:
                     index = kept[key]
                     first = record.relations[index]
                     spans = {first.evidence, *first.corroborating}
+                    corroborating = first.corroborating
                     if relation.evidence not in spans:
-                        record.relations[index] = replace(
-                            first, corroborating=(*first.corroborating, relation.evidence)
-                        )
+                        corroborating = (*corroborating, relation.evidence)
+                    # the repeated statement's transition clauses are kept as well
+                    transition = first.transition + tuple(
+                        clause for clause in relation.transition if clause not in first.transition
+                    )
+                    record.relations[index] = replace(
+                        first, corroborating=corroborating, transition=transition
+                    )
                     continue
                 kept[key] = len(record.relations)
                 record.relations.append(relation)
