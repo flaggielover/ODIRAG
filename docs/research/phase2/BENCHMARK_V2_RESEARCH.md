@@ -420,3 +420,15 @@ Legacy 集，预测 should_refuse（多数类 0.90）：
 - 修复后，本分支全量测试：1405 passed / 10 skipped / 6 xfailed。
 - 已有测试只改了一处：`apply_adjudications` 拒绝非独立仲裁者时，报错文字统一为 schema 的 `the adjudicator must not be one of the item's annotators`，拒绝行为不变。
 - B6-07-R 的授权机制没有改动。
+
+### 12.4 独立审查后的补充
+
+本轮最后由一个独立审查子 Agent 逐一检查直接调用路径。它没有发现各入口结论不一致的情况，但指出两处缺口，已修复：
+
+- **标注者 ID 逐字节比较。** `"alice"` 与 `"alice "`、`"Alice"`、全角写法会被当成两名独立标注者，一个人就能满足晋升所需的“两名独立标注者”；仲裁者 ID 写成标注者 ID 的变体，也能通过独立性检查。
+  - 现在所有身份比较都经过 `annotator_key()`：NFKC 规范化、合并空白、大小写折叠。覆盖重复标注者、仲裁者独立性、晋升所需的不同标注者数，以及 `annotation_packet`、`merge_annotations`、`adjudication_packet` 中的检查。
+  - 存储的 ID 保持原样。现有数据没有标注记录，不受影响。
+- **`run_checks()` 不重新检查标注规则。** 构造后被直接改写属性、或用 `model_construct` 生成的条目，会以 `passed=True` 通过。CLI `check` 和写出路径本来就会重新校验，这只影响直接的 Python 调用。
+  - 现在 `run_checks()` 对每个条目调用 `item_rule_errors()`，问题记为 `annotation_rules` 错误。
+
+新增测试 7 个：5 种 ID 写法在构造、JSON 加载、CLI `check`、`merge_annotations`、`adjudication_packet`、`apply_adjudications` 中都被识别为同一人；不同的人仍然不同；`run_checks` 能发现被改写或 `model_construct` 生成的问题条目。

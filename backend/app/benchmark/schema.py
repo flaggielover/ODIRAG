@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import unicodedata
 from collections.abc import Hashable
 from datetime import date, datetime
 from enum import StrEnum
@@ -389,6 +390,18 @@ def adjudication_verdict_error(
     return None
 
 
+def annotator_key(name: str) -> str:
+    """The identity an annotator or adjudicator id stands for.
+
+    Ids are compared after NFKC normalisation, whitespace collapsing and case
+    folding, so ``"alice"``, ``"Alice"`` and ``"alice "`` are one person: a
+    spelling variant can neither pass as a second independent annotator nor
+    as an independent adjudicator. The stored id is kept as written.
+    """
+
+    return " ".join(unicodedata.normalize("NFKC", name).split()).casefold()
+
+
 def annotation_integrity_errors(
     annotations: list[Annotation], adjudication: Adjudication | None
 ) -> list[str]:
@@ -399,7 +412,8 @@ def annotation_integrity_errors(
     a rejected item may be unannotated or half-annotated, but the records it
     does carry must be coherent.
 
-    * One judgement per annotator (``merge_annotations`` refuses a second one).
+    * One judgement per annotator (``merge_annotations`` refuses a second one);
+      ids are compared through :func:`annotator_key`.
     * An adjudication settles annotations: it needs at least one to settle.
     * The adjudicator is independent: not one of the item's annotators.
     * The adjudication keeps a unanimous verdict; only a real verdict split
@@ -410,7 +424,7 @@ def annotation_integrity_errors(
     """
 
     errors: list[str] = []
-    annotators = [a.annotator_id for a in annotations]
+    annotators = [annotator_key(a.annotator_id) for a in annotations]
     if len(set(annotators)) != len(annotators):
         errors.append("an annotator judged the item more than once")
     if adjudication is None:
@@ -418,7 +432,7 @@ def annotation_integrity_errors(
     if not annotations:
         errors.append("an adjudication needs the annotations it settles")
         return errors
-    if adjudication.adjudicator_id in annotators:
+    if annotator_key(adjudication.adjudicator_id) in annotators:
         errors.append("the adjudicator must not be one of the item's annotators")
     verdict_error = adjudication_verdict_error(annotations, adjudication.verdict)
     if verdict_error is not None:
@@ -463,7 +477,7 @@ def promotion_errors(item: BenchmarkItem) -> list[str]:
     if not is_promotion(item):
         return errors
     annotations = item.annotations
-    annotators = {a.annotator_id for a in annotations}
+    annotators = {annotator_key(a.annotator_id) for a in annotations}
     if len(annotators) < 2:
         errors.append(f"{prefix} accepted and test items need two independent annotators")
         return errors

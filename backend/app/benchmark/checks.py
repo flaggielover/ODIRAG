@@ -20,6 +20,7 @@ from app.benchmark.schema import (
     BenchmarkItem,
     Split,
     annotations_disagree,
+    item_rule_errors,
     parse_iso_date,
 )
 from app.benchmark.splits import (
@@ -107,6 +108,11 @@ def _integrity(items: Sequence[BenchmarkItem], report: CheckReport) -> None:
             report.error("integrity", "duplicate item_id", item_id=item_id, count=count)
     known = set(counts)
     for item in items:
+        # Items normally arrive validated (load_items), but a caller may hand in
+        # items changed after construction; the annotation rules are run again so
+        # run_checks never passes what the schema would refuse (round 6).
+        for message in item_rule_errors(item):
+            report.error("annotation_rules", message, item_id=item.item_id)
         if item.variant_of is not None and item.variant_of not in known:
             report.error(
                 "integrity",

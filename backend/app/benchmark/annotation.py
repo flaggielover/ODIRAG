@@ -36,6 +36,7 @@ from app.benchmark.schema import (
     EvidenceSpan,
     annotation_integrity_errors,
     annotations_disagree,
+    annotator_key,
     disagreeing_label_fields,
     label_value,
     revalidated,
@@ -88,7 +89,10 @@ def annotation_packet(
 
     tasks = []
     for item in sorted(items, key=order):
-        if any(annotation.annotator_id == annotator_id for annotation in item.annotations):
+        if any(
+            annotator_key(annotation.annotator_id) == annotator_key(annotator_id)
+            for annotation in item.annotations
+        ):
             continue  # already judged by this annotator
         tasks.append(
             {
@@ -131,7 +135,10 @@ def merge_annotations(
             item = by_id.get(str(task.get("item_id")))
             if item is None:
                 raise AnnotationError(f"unknown item {task.get('item_id')!r}")
-            if any(a.annotator_id == annotator_id for a in item.annotations):
+            if any(
+                annotator_key(a.annotator_id) == annotator_key(annotator_id)
+                for a in item.annotations
+            ):
                 raise AnnotationError(f"{item.item_id}: {annotator_id} already annotated it")
             try:
                 annotation = Annotation(
@@ -167,7 +174,9 @@ def adjudication_packet(items: Sequence[BenchmarkItem], adjudicator_id: str) -> 
     for item in items:
         if item.adjudication is not None or not annotations_disagree(item.annotations):
             continue
-        if adjudicator_id in {a.annotator_id for a in item.annotations}:
+        if annotator_key(adjudicator_id) in {
+            annotator_key(a.annotator_id) for a in item.annotations
+        }:
             raise AnnotationError(f"{item.item_id}: adjudicator also annotated this item")
         tasks.append(
             {

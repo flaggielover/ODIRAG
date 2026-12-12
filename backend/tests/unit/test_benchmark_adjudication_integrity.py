@@ -30,6 +30,7 @@ import pytest
 from app.benchmark.annotation import (
     PACKET_SCHEMA,
     AnnotationError,
+    adjudication_packet,
     apply_adjudications,
     merge_annotations,
 )
@@ -352,3 +353,90 @@ def test_tracked_v2_data_still_loads_and_keeps_its_hash(folder: str) -> None:
     items = load_items(text)
     assert len(items) == manifest["item_count"]
     assert items_to_jsonl(items) == text
+
+
+# Spellings of one id: trailing space, case, NBSP, full-width letters.
+ID_VARIANTS = ["alice ", "Alice", " alice", "ａｌｉｃｅ", "ALICE"]
+
+
+@pytest.mark.parametrize("variant", ID_VARIANTS)
+def test_a_spelling_variant_of_an_id_is_the_same_person(
+    cli: Any, tmp_path: Path, variant: str
+) -> None:
+    duplicate = _item("test", "accepted", [_ann("alice", "PASS"), _ann(variant, "PASS")], None)
+    dependent = _item(
+        "dev",
+        "candidate",
+        [_ann("alice", "PASS"), _ann("bob", "REJECT")],
+        {"adjudicator_id": variant, "verdict": "PASS", "rationale": "r"},
+    )
+    for payload, kind in ((duplicate, "duplicate"), (dependent, "dependent")):
+        line = json.dumps(payload, ensure_ascii=False)
+        items_file = tmp_path / f"{kind}.jsonl"
+        items_file.write_text(line + "\n", encoding="utf-8")
+        for call in (
+            lambda p=payload: BenchmarkItem.model_validate(p),
+            lambda text=line: load_items(text),
+            lambda f=items_file: cli.main(["check", "--items", str(f)]),
+        ):
+            ok, kinds = _outcome(call)
+            assert not ok and kind in kinds, (variant, kind)
+    # The workflow agrees: a second packet under a variant id, and an adjudicator
+    # whose id is a variant of an annotator's, are both refused.
+    base = BenchmarkItem.model_validate(_item("dev", "candidate", [_ann("alice", "PASS")], None))
+    packet = {
+        "schema": PACKET_SCHEMA,
+        "annotator_id": variant,
+        "tasks": [{"item_id": "x", "judgement": {"verdict": "PASS", "should_refuse": False}}],
+    }
+    with pytest.raises(AnnotationError, match="already annotated"):
+        merge_annotations([base], [packet])
+    disputed = BenchmarkItem.model_validate(
+        _item("dev", "candidate", [_ann("alice", "PASS"), _ann("bob", "REJECT")], None)
+    )
+    with pytest.raises(AnnotationError, match="adjudicator also annotated"):
+        adjudication_packet([disputed], variant)
+    forged = {
+        "schema": "odirag-adjudication-packet-v1",
+        "adjudicator_id": variant,
+        "tasks": [{"item_id": "x", "decision": {"verdict": "PASS", "rationale": "r"}}],
+    }
+    with pytest.raises(AnnotationError, match="adjudicator must not be one of the item"):
+        apply_adjudications([disputed], forged)
+
+
+def test_distinct_people_stay_distinct() -> None:
+    item = BenchmarkItem.model_validate(
+        _item("test", "accepted", [_ann("alice", "PASS"), _ann("alicia", "PASS")], None)
+    )
+    assert item_rule_errors(item) == []
+
+
+def test_run_checks_reapplies_the_annotation_rules() -> None:
+    from app.benchmark.checks import run_checks
+
+    good = BenchmarkItem.model_validate(
+        _item("dev", "candidate", [_ann("a1", "PASS"), _ann("a2", "PASS")], None)
+    )
+    assert not [e for e in run_checks([good]).errors if e["check"] == "annotation_rules"]
+    # Attribute writes and model_construct skip the validator; run_checks does not.
+    mutated = good.model_copy(deep=True)
+    mutated.annotations.append(Annotation.model_validate(_ann("a1", "PASS")))
+    mutated.adjudication = Adjudication(adjudicator_id="a1", verdict="REJECT", rationale="r")
+    constructed = BenchmarkItem.model_construct(
+        **{
+            **good.model_dump(),
+            "item_id": "y",
+            "annotations": [
+                Annotation.model_validate(_ann("a1", "PASS")),
+                Annotation.model_validate(_ann("a1 ", "PASS")),
+            ],
+        }
+    )
+    report = run_checks([mutated, constructed])
+    messages = [e["message"] for e in report.errors if e["check"] == "annotation_rules"]
+    assert not report.as_dict()["passed"]
+    joined = " ".join(messages)
+    for kind in ("duplicate", "dependent", "overturn"):
+        assert INTEGRITY[kind] in joined, kind
+    assert any(e["item_id"] == "y" for e in report.errors if e["check"] == "annotation_rules")
