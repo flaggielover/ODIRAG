@@ -179,8 +179,8 @@ def test_registered_document_hash_is_enforced() -> None:
             DocumentKind.ADMINISTRATIVE_NOTICE,
         ),
         ("某某管理办法", "第一条 为了规范", DocumentKind.NORMATIVE_DOCUMENT),
-        ("某某规范（DB51/T 2987-2022）", "本标准规定", DocumentKind.STANDARD),
-        (None, "近日，记者从住建厅获悉", DocumentKind.NEWS_REPORT),
+        ("某某规范（DB99/T 1234-2020）", "本标准规定", DocumentKind.STANDARD),
+        (None, "近日，记者从市交通局了解到", DocumentKind.NEWS_REPORT),
     ],
 )
 def test_classify_document_kind(title: str | None, text: str, kind: DocumentKind) -> None:
@@ -197,7 +197,7 @@ def test_license_is_a_candidate_assessment_by_kind() -> None:
     )
     interpretation = register_document(
         document_id="i",
-        text="财政厅修订了《办法》（川财规〔2021〕8号），现解读如下",
+        text="财政厅修订了《办法》（甲财规〔2020〕5号），现解读如下",
         content_scope=ContentScope.EXCERPT,
         retrieved_from="t",
         title="《办法》政策解读",
@@ -218,7 +218,7 @@ def test_header_number_is_taken_only_from_the_header() -> None:
 def test_verify_spans_and_locate_span() -> None:
     document = register_document(
         document_id="d",
-        text="自2025年7月10日起实施，有效期5年。",
+        text="本细则自2026年1月5日起施行，有效期5年。",
         content_scope=ContentScope.FULL,
         retrieved_from="t",
     )

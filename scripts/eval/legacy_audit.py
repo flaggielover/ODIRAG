@@ -135,6 +135,16 @@ def main(argv: list[str] | None = None) -> int:
         if manifest.items_sha256 != sha256_text(text):
             raise SystemExit("items file does not match its manifest; it must not be edited")
     items = load_items(text)
+    if any(
+        point.startswith("withheld:sha256:")
+        for item in items
+        for point in item.expected_answer_points
+    ):
+        # answer_overlap reads the answer text; a public view would silently change it (B6-07)
+        raise SystemExit(
+            "answer points are withheld in this items file; run the audit on the full items "
+            "(see data/evaluation/v2/candidate_v1_1/README.md)"
+        )
     titles, metadata_sha = (None, None)
     if args.report == "v2":
         titles, metadata_sha = registered_titles(Path(args.corpus_manifest))

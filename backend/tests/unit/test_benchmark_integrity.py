@@ -665,14 +665,13 @@ def test_cv_majority_uses_training_folds_only() -> None:
 def test_policy_names_are_counted_with_or_without_title_marks() -> None:
     titles = {
         "d1": (
-            "国家发展改革委 国家能源局关于印发 "
-            "《新型储能规模化建设专项行动方案 （2025—2027年）》的通知"
+            "甲发展部 乙能源局关于印发 " "《丙类设施规模化建设专项行动方案 （2031—2033年）》的通知"
         ),
-        "d2": "关于印发《四川省政府采购评审专家管理办法》的通知",
+        "d2": "关于印发《甲省采购评审专家管理办法》的通知",
     }
     items = [
-        _cand("plain", ["d1"], question="新型储能规模化建设专项行动方案是哪些部门印发的"),
-        _cand("marked", ["d2"], question="《四川省政府采购评审专家管理办法》何时实施"),
+        _cand("plain", ["d1"], question="丙类设施规模化建设专项行动方案是哪些部门印发的"),
+        _cand("marked", ["d2"], question="《甲省采购评审专家管理办法》何时实施"),
         _cand("other", ["d2"], question="评审专家的劳务报酬怎么算"),
         _cand("untitled", ["d9"], question="这项补贴何时发放"),
     ]
@@ -681,4 +680,4 @@ def test_policy_names_are_counted_with_or_without_title_marks() -> None:
     assert names["questions_naming_source_policy"] == 2
     assert names["named_without_book_title_marks"] == 1
     assert names["items_with_registered_title"] == 3
-    assert core_title(titles["d2"]) == "四川省政府采购评审专家管理办法"
+    assert core_title(titles["d2"]) == "甲省采购评审专家管理办法"

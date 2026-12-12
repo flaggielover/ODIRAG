@@ -72,8 +72,8 @@
     ],
     "old": {
       "answer_points": [
-        "7个部门",
-        "国家发展改革委、工业和信息化部、财政部、生态环境部、商务部、海关总署、市场监管总局"
+        "withheld:sha256:29e67692aa6401cccaf768824a7f71b0ce635979c75f2859a97230ab3a66647f",
+        "withheld:sha256:f6b2ef0e3c96e9d0355d506520497d2fa771b3a184735bf69db77cedb2287611"
       ],
       "notes": "The count (7) is derived by counting the listed departments.",
       "quotes": [
@@ -85,8 +85,8 @@
     },
     "new": {
       "answer_points": [
-        "落款列出7个部门",
-        "国家发展改革委、工业和信息化部、财政部、生态环境部、商务部、海关总署、市场监管总局"
+        "withheld:sha256:8e17cf43aca404e9d2af441653b43e64dbe519582471abd77e61bedd6b081ea3",
+        "withheld:sha256:f6b2ef0e3c96e9d0355d506520497d2fa771b3a184735bf69db77cedb2287611"
       ],
       "notes": "The count is the number of bodies in the signature block. The body text's list ends in 等部门, which does not by itself fix a total.",
       "quotes": [

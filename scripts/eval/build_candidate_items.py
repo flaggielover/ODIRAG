@@ -16,6 +16,12 @@ Design choices (docs/research/phase2/BENCHMARK_V2_RESEARCH.md section 3):
   basis (B6-01, docs/governance). The build slices the quote from the external corpus
   and fails if its sha256 differs, so the outputs are byte-identical to the builds
   that carried literal quotes (1.0.0 ``cce39fd5...``, 1.1.0 ``ff9f4454...``);
+* answer points are written as ``A(sha256)`` (B6-07). They are answer keys taken or
+  adapted from the same uncleared corpus text, and being short does not make them
+  redistributable. The texts are a local external input (``ANSWER_POINTS``, pinned by
+  ``ANSWER_POINTS_SHA256``). Without it the build writes the public view, where every
+  answer point is ``withheld:sha256:<hex>``; with it, the full items, byte-identical to
+  the pinned files;
 * unanswerable items are minimal edits of answerable ones (``variant_of``), so
   the refusal label is not revealed by wording;
 * hard negatives, counterfactual-premise items and paraphrases form variant
@@ -30,8 +36,13 @@ the earliest, and publishes evidence spans pinned by ``quote_sha256`` only
 (the corpus text is an external input, B6-01).
 
 Usage (repo root; needs the external corpus text, see the corpus README):
+  # public view (answer points withheld), the tracked files
   PYTHONPATH=backend python scripts/eval/build_candidate_items.py \
       --out data/evaluation/v2/candidate_v1_1
+  # full items, local only; needs the answer-point texts (see the candidate README)
+  PYTHONPATH=backend python scripts/eval/build_candidate_items.py \
+      --answer-points data/external/benchmark_v2/candidate_v1/answer_points.json \
+      --out data/external/benchmark_v2/candidate_v1_1
 """
 
 from __future__ import annotations
@@ -71,6 +82,16 @@ LEGACY_DRAFT = REPO / "data/evaluation/phase_j_draft.json"
 # by its own hash, so a copy of the draft with the excerpt text withdrawn (a separate data
 # governance change on master) gives the same mapping and the same build.
 LEGACY_ID_MAP_SHA256 = "5c724c67d9d0376d61aeedbb30c605f3914a106eff96157790766bf4d91a69aa"
+# Answer-point texts: a local external input, never committed (B6-07). The pin is the sha256
+# of the canonical mapping (see ``answer_point_digest``), not of the file bytes.
+ANSWER_POINTS = REPO / "data/external/benchmark_v2/candidate_v1/answer_points.json"
+ANSWER_POINTS_SHA256 = "f42c0ad8b32ee5a7a7069f26f6969003fa19eaf6fe26a269db7261fef5ce6a32"
+# The full item files the answer-point texts may be recovered from (B6-07).
+FULL_ITEMS_SHA256 = {
+    "1.0.0": "cce39fd529ea8acf87015ad9b00148fdb5addcc30937dc8cb7486fe10d8584ae",
+    "1.1.0": "ff9f44540d6e7f36049972d41917837196d9a1a8e0847ba4ab126051a991854f",
+}
+WITHHELD_PREFIX = "withheld:sha256:"
 
 QT = QuestionType
 EB = ExpectedBehavior
@@ -95,6 +116,32 @@ class Q(NamedTuple):
         return quote
 
 
+class A(NamedTuple):
+    """An answer point, written as the sha256 of its text; the text is an external input."""
+
+    sha256: str
+
+    def resolve(self, texts: dict[str, str] | None) -> str:
+        if texts is None:
+            return WITHHELD_PREFIX + self.sha256
+        text = texts.get(self.sha256)
+        if text is None or sha256_text(text) != self.sha256:
+            raise SystemExit(f"answer point {self.sha256[:12]} is missing from the external texts")
+        return text
+
+
+def answer_point_digest(texts: dict[str, str]) -> str:
+    canonical = json.dumps(texts, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def load_answer_points(path: Path) -> dict[str, str]:
+    texts = json.loads(path.read_text(encoding="utf-8"))["answer_points"]
+    if answer_point_digest(texts) != ANSWER_POINTS_SHA256:
+        raise SystemExit(f"{path}: answer-point texts do not match ANSWER_POINTS_SHA256")
+    return {str(key): str(value) for key, value in texts.items()}
+
+
 @dataclass
 class Spec:
     key: str
@@ -102,7 +149,7 @@ class Spec:
     qtype: QuestionType
     behavior: ExpectedBehavior
     phenomena: list[Phenomenon]
-    answer_points: list[str]
+    answer_points: list[A]  # answer-point anchors, see A
     quotes: list[Q]  # evidence-span anchors, see Q
     topic: str
     documents: list[str] = field(default_factory=list)  # extra doc prefixes (no span)
@@ -119,7 +166,10 @@ SPECS: list[Spec] = [
         QT.TEMPORAL,
         EB.ANSWER,
         [P.TEMPORAL, P.EXPLICIT_FACT],
-        ["自2025年7月10日起实施", "有效期5年"],
+        [
+            A("db3d13c768756b2fc8faab8cae57dba9059c3bd5cea7ffc19a367036baff4ca7"),
+            A("2db77a956975607fefab7adc9c7ed6d9c46d1adefc376695dc7b47e8a4460297"),
+        ],
         [
             Q(
                 "0cc6fb0a",
@@ -137,7 +187,7 @@ SPECS: list[Spec] = [
         QT.TEMPORAL,
         EB.ANSWER,
         [P.TEMPORAL, P.ENTITY_SUBSTITUTION],
-        ["在总结《四川省政府采购项目电子化采购管理暂行办法》（川财规〔2021〕8号）实施经验的基础上"],
+        [A("d312b916aed9ac2276f6e4ba7d701cc658cc91a19bec0606f4358d2f1f683da7")],
         [
             Q(
                 "0cc6fb0a",
@@ -156,8 +206,8 @@ SPECS: list[Spec] = [
         EB.ANSWER_WITH_UNCERTAINTY,
         [P.TEMPORAL, P.HARD_NEGATIVE],
         [
-            "新办法是在总结《暂行办法》实施经验的基础上制定的，自2025年7月10日起实施",
-            "摘录没有写明《暂行办法》是否废止，不能据此断定其已废止",
+            A("a8015e8ffa02121076d4b0945f08e35172fe204efb51d2573fef28f1dcc58c41"),
+            A("be61ed0bbc9eee7e0574b6430290940253aedec18c7d7379fb7152bae4499d99"),
         ],
         [
             Q(
@@ -179,8 +229,8 @@ SPECS: list[Spec] = [
         EB.ANSWER,
         [P.TEMPORAL, P.NEGATION],
         [
-            "新《办法》自2023年10月7日起施行",
-            "《四川省政府采购评审专家管理实施办法》（川财采〔2017〕62号）同时废止",
+            A("278c25923aa72b6f53a4566ecc55a018115c09f4e4fd2176839bec48d1b87f38"),
+            A("3d32ca1f991f11c2c38cf69428b62fa3c6d733ce57566c65ef4d05e1329be2cd"),
         ],
         [
             Q(
@@ -199,7 +249,7 @@ SPECS: list[Spec] = [
         QT.TEMPORAL,
         EB.ANSWER,
         [P.TEMPORAL],
-        ["2024年11月11日起施行"],
+        [A("18c30692c2e6928678d4386bfd19b98812fae84b2976ade4a923b242a716ddac")],
         [Q("cdc49131", 71, 87, "fe0ab6b2e9b8a27d2b1c27b387351f62dbf76eec221bdec59531eafd7537a98c")],
         "science_technology",
         family="sc-engineering-research-center",
@@ -210,7 +260,10 @@ SPECS: list[Spec] = [
         QT.TEMPORAL,
         EB.ANSWER,
         [P.TEMPORAL, P.NEGATION],
-        ["当时尚未施行", "该办法2024年11月11日起施行"],
+        [
+            A("976498a9eee0dd972a4522eef9f3b418924acfd822cd12fb32037417153b3909"),
+            A("3e4741813278636eb92b694368ac18102c9297895596e90e3c1df1aa5de9a8d7"),
+        ],
         [Q("cdc49131", 71, 87, "fe0ab6b2e9b8a27d2b1c27b387351f62dbf76eec221bdec59531eafd7537a98c")],
         "science_technology",
         family="sc-engineering-research-center",
@@ -223,7 +276,7 @@ SPECS: list[Spec] = [
         QT.TEMPORAL,
         EB.ANSWER,
         [P.TEMPORAL, P.PARAPHRASE],
-        ["2024年11月11日起施行"],
+        [A("18c30692c2e6928678d4386bfd19b98812fae84b2976ade4a923b242a716ddac")],
         [Q("cdc49131", 71, 87, "fe0ab6b2e9b8a27d2b1c27b387351f62dbf76eec221bdec59531eafd7537a98c")],
         "science_technology",
         family="sc-engineering-research-center",
@@ -250,7 +303,10 @@ SPECS: list[Spec] = [
         QT.TEMPORAL,
         EB.ANSWER,
         [P.TEMPORAL],
-        ["自2024年10月10日起实施，有效期3年", "按此推算有效期至2027年10月前后（推算，非原文表述）"],
+        [
+            A("e006ef8f8f0de85174aa8af5498a1bbc4c7b0d42a2c0bc6077302919a608aebd"),
+            A("5abf012b363b8101572097a6386ef4f68b42adb0dff05f8404888ced26bdc1f7"),
+        ],
         [
             Q(
                 "59d5f8ac",
@@ -270,11 +326,11 @@ SPECS: list[Spec] = [
         EB.ANSWER,
         [P.SUBJECT, P.LIST],
         [
-            "四川省财政厅",
-            "四川省教育厅",
-            "四川省人力资源和社会保障厅",
-            "四川省退役军人事务厅",
-            "四川省军区动员局",
+            A("b479c857286c564fe17ce98834d9051b684488732c22f0bd375f47d6fbc74f6a"),
+            A("8f8f36dc0877268c471c14ea147dea5a79df9ab652981afb18c7a4fb58fa039f"),
+            A("2cab797cd043b6e74d7d99244c052969141563ea7725e65c1b3cb485234ed86b"),
+            A("684ee5e728c71faeb3c7b0a2d4f152adb5109a194d1f09588d9e5d3a565938de"),
+            A("4f0c270b7c12cf225a5c33b2f987a11da0fa60f484a0148664985fe15ae1fa3b"),
         ],
         [Q("59d5f8ac", 35, 91, "31d512a0a4fb190f23c7a12875dba5d707377a30e2e706ebab3c57ed5ff59f9a")],
         "education_finance",
@@ -302,9 +358,9 @@ SPECS: list[Spec] = [
         EB.ANSWER,
         [P.COMPARISON, P.TEMPORAL, P.MULTI_EVIDENCE],
         [
-            "研发平台专项资金管理办法自2024年9月30日起实施，有效期3年",
-            "学生资助资金管理办法自2024年10月10日起实施，有效期3年",
-            "研发平台办法先实施；两者有效期都是3年",
+            A("70a287f1db010bd76fe2d583cd1785465fd58e80ae69743d73b2a53723cf4682"),
+            A("a4fa7d2c30a2cc7f9acf89db0bc4dd656fd51cb1348c20558624494a9f613ef4"),
+            A("15adaf9a56af7e87207ea6728e168ed2aaabdce45bfb2bfb78c126eae9b2a94b"),
         ],
         [
             Q(
@@ -330,9 +386,9 @@ SPECS: list[Spec] = [
         EB.ANSWER,
         [P.COMPARISON, P.TEMPORAL, P.MULTI_EVIDENCE],
         [
-            "城市生活污水处理设施运营管理办法自2025年3月1日起施行",
-            "房屋建筑和市政基础设施工程质量监督管理办法自2025年5月1日起施行",
-            "污水处理设施运营管理办法更早施行",
+            A("9e98e6fdbe2fefc898e028cda085bbf5b31a632ff8b70256a1af4610efcdc471"),
+            A("7129754f5e8faa1b31e6ff22e4435e0fcf50d1fe5e9cb62a230dafa209bf329f"),
+            A("186acd76f7fb5b5875887bb4a9af5026123e568effda28d4e73cdff4dbae8adc"),
         ],
         [
             Q(
@@ -357,8 +413,8 @@ SPECS: list[Spec] = [
         EB.ANSWER,
         [P.TEMPORAL, P.EXPLICIT_FACT],
         [
-            "自2025年6月15日起施行",
-            "依据住房城乡建设部《建设工程消防设计审查验收管理暂行规定》（住房城乡建设部令第58号）",
+            A("11e9335e0a22b6c896eda6b03402b41576d5b24c3a8c6fb6cfccd99bf1c83fc7"),
+            A("2168730c4caeea6dcdff3ed9e69eb1a06d00fcaa81a6c8463e94a0978b242ff4"),
         ],
         [
             Q(
@@ -383,7 +439,7 @@ SPECS: list[Spec] = [
         QT.TEMPORAL,
         EB.ANSWER,
         [P.TEMPORAL],
-        ["自2025年2月1日起实施"],
+        [A("9042e1254b3ea17cd7f6efc1a59b6f3f1d1b9330e0c0711f281ede45ad02e398")],
         [Q("fcd5a962", 70, 83, "9042e1254b3ea17cd7f6efc1a59b6f3f1d1b9330e0c0711f281ede45ad02e398")],
         "government_procurement",
         family="sc-procurement-framework",
@@ -394,7 +450,10 @@ SPECS: list[Spec] = [
         QT.TEMPORAL,
         EB.ANSWER,
         [P.TEMPORAL, P.SUBJECT],
-        ["成文日期2023年8月10日", "工业和信息化部、财政部印发"],
+        [
+            A("34734419fdf1bb7a41bd5733f3f8ca5b224f312d63effd35ed8a91730e23a5d6"),
+            A("b1afcfeca5c94154fed29535c9db676d6bd8cac044d6c8d6e57fed41957c3212"),
+        ],
         [
             Q(
                 "d8c613df",
@@ -413,7 +472,10 @@ SPECS: list[Spec] = [
         QT.CONFLICT,
         EB.ANSWER,
         [P.CONFLICT, P.TEMPORAL],
-        ["2023年4月19日由17部门（单位）联合印发", "2023-04-21是解读页面的发布时间，不是印发日期"],
+        [
+            A("3c9e4b71e734b7352286833f6cf43135708176459c90ba128592c24c666b59fe"),
+            A("2fa4693438920bfe6058f8ef283813c29debee6f3884092d7d2f0ff511ed670c"),
+        ],
         [
             Q(
                 "fdbcfca3",
@@ -439,7 +501,7 @@ SPECS: list[Spec] = [
         QT.SUBJECT_IDENTIFICATION,
         EB.ANSWER,
         [P.SUBJECT],
-        ["由四川省生态环境厅归口和解释"],
+        [A("c82af6806f70251b1b0129a649eae725e11aae6e74a21af006c19cd9f7869d60")],
         [
             Q(
                 "c4efff0f",
@@ -457,7 +519,7 @@ SPECS: list[Spec] = [
         QT.SUBJECT_IDENTIFICATION,
         EB.ANSWER,
         [P.SUBJECT, P.HARD_NEGATIVE],
-        ["2022年12月26日由四川省市场监督管理局公告发布"],
+        [A("28e370208f8875204f787b1228fbb67e768e0407e168ddd19314bd1e35d665ad")],
         [
             Q(
                 "c4efff0f",
@@ -478,7 +540,7 @@ SPECS: list[Spec] = [
         QT.TEMPORAL,
         EB.ANSWER,
         [P.TEMPORAL],
-        ["自2023年2月1日起实施"],
+        [A("635b785344647a9c33bcb58d0dff8a8cc8c2cf4d1df19d823e3dd26b36c339c0")],
         [
             Q(
                 "c4efff0f",
@@ -496,7 +558,10 @@ SPECS: list[Spec] = [
         QT.SUBJECT_IDENTIFICATION,
         EB.ANSWER,
         [P.SUBJECT],
-        ["国家发展改革委", "国家能源局"],
+        [
+            A("7f21a299bd4bf2c5c1f408a3951cca456de65f749edaa22f4e5e4d7d3dd5031e"),
+            A("32c24e817cd5414077d3a295eca9b1427d43bab386f835fe8bf7ef15ddf02a37"),
+        ],
         [
             Q(
                 "6b5c0bf5",
@@ -514,8 +579,8 @@ SPECS: list[Spec] = [
         EB.ANSWER,
         [P.SUBJECT, P.LIST],
         [
-            "7个部门",
-            "国家发展改革委、工业和信息化部、财政部、生态环境部、商务部、海关总署、市场监管总局",
+            A("29e67692aa6401cccaf768824a7f71b0ce635979c75f2859a97230ab3a66647f"),
+            A("f6b2ef0e3c96e9d0355d506520497d2fa771b3a184735bf69db77cedb2287611"),
         ],
         [
             Q(
@@ -534,7 +599,7 @@ SPECS: list[Spec] = [
         QT.SUBJECT_IDENTIFICATION,
         EB.ANSWER,
         [P.SUBJECT, P.LIST],
-        ["工业和信息化部、国家发展改革委、财政部、国务院国资委、市场监管总局、国家数据局"],
+        [A("f5732539a3a7610127c0914264992d0b5e11a7cb6c20312f767a2c31bf0016b5")],
         [
             Q(
                 "222cc80c",
@@ -553,8 +618,8 @@ SPECS: list[Spec] = [
         EB.ANSWER,
         [P.LIST, P.EXPLICIT_FACT],
         [
-            "基础级、先进级、卓越级和领航级四个层级",
-            "按照《智能工厂梯度培育要素条件（2025年版）》（附件1）",
+            A("6f35414d6729d663ae4e48f8f0dd358c26f53d1d905f8d15da13ec84eed2b539"),
+            A("fef97c9b707b532ac6888df388f0831bc3161058a5fd7f0a1249b3f1892327f0"),
         ],
         [
             Q(
@@ -573,7 +638,7 @@ SPECS: list[Spec] = [
         QT.FACT_LOOKUP,
         EB.ANSWER,
         [P.LIST, P.REGIONAL],
-        ["北京、天津、上海、江苏、浙江、山东、湖北、湖南、广东、四川"],
+        [A("913497bf7112fc30dd74eacc4d0849e23e5a0f771d217879683b9e5955677696")],
         [
             Q(
                 "0f828cb3",
@@ -591,7 +656,10 @@ SPECS: list[Spec] = [
         QT.FACT_LOOKUP,
         EB.ANSWER,
         [P.REGIONAL, P.NEGATION, P.HARD_NEGATIVE],
-        ["不在", "主送名单为北京、天津、上海、江苏、浙江、山东、湖北、湖南、广东、四川，没有重庆"],
+        [
+            A("71cd309374c44fa30f2238a74be3d517c06a11fc6200e56b0d22aed0ee20e951"),
+            A("6d53e6f972db226913caa58d546abddc3439a461c37582b4d6edbdbe71230c21"),
+        ],
         [
             Q(
                 "0f828cb3",
@@ -628,9 +696,8 @@ SPECS: list[Spec] = [
         EB.ANSWER,
         [P.SUBJECT, P.LIST],
         [
-            "已经国务院同意",
-            "工业和信息化部、国家发展改革委、财政部、中国人民银行、税务总局、市场监管总局、"
-            "金融监管总局",
+            A("1059a820003212b60138daf9bf8262b20804f92257c5fd2a9a81c395085a78c7"),
+            A("7c81aea28d3ace908e00c50e9fb737ff786c0ecd8306c1ab328ab36e5a023fd6"),
         ],
         [
             Q(
@@ -655,7 +722,10 @@ SPECS: list[Spec] = [
         QT.FACT_LOOKUP,
         EB.ANSWER,
         [P.EXPLICIT_FACT],
-        ["《推动大规模设备更新和消费品以旧换新行动方案》（国发〔2024〕7号）", "经国务院同意"],
+        [
+            A("e10907ff4fabee703ba7409481c28a953643d373c5a3adfccd0455fa18ac27d8"),
+            A("5eaa2bc79478f502aa5b6e075484571755e19ddc686d13e9a4ea7745854a4736"),
+        ],
         [
             Q(
                 "46404685",
@@ -674,9 +744,8 @@ SPECS: list[Spec] = [
         EB.ANSWER,
         [P.MULTI_EVIDENCE, P.SUBJECT],
         [
-            "工信部联规〔2024〕53号：工业和信息化部、国家发展改革委、财政部、中国人民银行、税务总局、"
-            "市场监管总局、金融监管总局",
-            "发改环资〔2025〕13号：国家发展改革委、财政部",
+            A("058d8ae3caef02725cf87a8ef034b597ac5e28a349ace4b81d97e1c45bc5ac66"),
+            A("a78eaf1adecd3f3542bf3700411919c2b3e81775c99b1da55697cecdefb5496a"),
         ],
         [
             Q(
@@ -701,7 +770,10 @@ SPECS: list[Spec] = [
         QT.SUBJECT_IDENTIFICATION,
         EB.ANSWER,
         [P.SUBJECT, P.TEMPORAL],
-        ["生态环境厅、省发展改革委、经济和信息化厅等14部门", "2025年6月5日联合印发"],
+        [
+            A("3d8630585203267f6e6d9c95feb593513ac9189110dd8ea0247567d54338af1a"),
+            A("8d5581ba5c65d06acbfb960a4516811ee7642d52731a408c7b8c17756b95b7a0"),
+        ],
         [
             Q(
                 "f31f6ad7",
@@ -720,9 +792,9 @@ SPECS: list[Spec] = [
         EB.CORRECT_PREMISE,
         [P.COUNTERFACTUAL, P.NUMERIC_CHANGE, P.HARD_NEGATIVE],
         [
-            "四川方案是14部门联合印发的，不是15个",
-            "15部门对应生态环境部等部门的国家实施方案（环气候〔2024〕30号）",
-            "四川方案于2025年6月5日印发",
+            A("e3b7298361bf3d24576fc032cdb2bd11fc7b10fb594e169b1e42c8ea326aed44"),
+            A("fe6274e7a46f318ab13c85d45611ccc041f82d730155216127947e8f8218342e"),
+            A("dc94a01f7319bf8f6ce4d1869747a6f743f2708637cb79fcaca25311c0821646"),
         ],
         [
             Q(
@@ -751,8 +823,8 @@ SPECS: list[Spec] = [
         EB.ANSWER,
         [P.SUBJECT, P.REGIONAL],
         [
-            "2023年2月2日重庆市政府办公厅、四川省政府办公厅联合印发",
-            "文号渝府办发〔2023〕15号",
+            A("321e3379de878ca4085ec39ff415665949308751692e2df154c525d91587388f"),
+            A("0f539b9982b95fbf82efbe28b922c2913621e5bf1d13aef6a5adacf93a58dec4"),
         ],
         [Q("46882241", 0, 69, "26d5be7ba53542509eec761d5c1bb34d1b0187d9c890cbbd6676cb6e785d5402")],
         "regional_cooperation",
@@ -763,7 +835,10 @@ SPECS: list[Spec] = [
         QT.SUBJECT_IDENTIFICATION,
         EB.ANSWER,
         [P.SUBJECT, P.TEMPORAL],
-        ["2024年11月", "省发展改革委（省数据局）修订印发"],
+        [
+            A("8dbdbd26aa8465c7a8fe2ddd62dfc3aa182498449381d801b392da265ddc55f3"),
+            A("728b44663e51a90e278b8ea410650ee813a9ae705666c8737b93166e0ce92c54"),
+        ],
         [Q("491dbccd", 38, 64, "35df58736fcf09dfbea77cecc1ff4d9efe7bbc546821075fe1e78729cde737c4")],
         "industry_digital",
     ),
@@ -774,7 +849,7 @@ SPECS: list[Spec] = [
         QT.FACT_LOOKUP,
         EB.ANSWER,
         [P.EXPLICIT_FACT],
-        ["不超过25%"],
+        [A("0d5d8d3640e78c31fb7039ffe4b609fa0fc1ed3cdd802cc6d665b49c2ce86ec9")],
         [
             Q(
                 "fbfeb7a6",
@@ -792,7 +867,10 @@ SPECS: list[Spec] = [
         QT.FACT_LOOKUP,
         EB.ANSWER,
         [P.EXPLICIT_FACT, P.TEMPORAL],
-        ["2004年制定", "约占生均教育培养成本（28674元/生·年）的17.7%"],
+        [
+            A("6109b06bb116be1934931c35ba5a0e5b2301c2254015304d765f2e89d5903cc8"),
+            A("d4ed6f4a0b9204f91ee08295b0b354053fedbbdfc5605a0863e61621cc18619d"),
+        ],
         [
             Q(
                 "fbfeb7a6",
@@ -816,7 +894,10 @@ SPECS: list[Spec] = [
         QT.FACT_LOOKUP,
         EB.CORRECT_PREMISE,
         [P.COUNTERFACTUAL, P.NUMERIC_CHANGE],
-        ["国家规定的上限是不超过25%，不是三分之一", "四川约为17.7%"],
+        [
+            A("4e8a2f812e516464d685bea76556b1336d9e0a7f135c057668637273ada50954"),
+            A("84987d55efb3a79e5fdb4cb9d24a3f8eea22933d84a31cc6d3bc4e89e3598115"),
+        ],
         [
             Q(
                 "fbfeb7a6",
@@ -841,7 +922,10 @@ SPECS: list[Spec] = [
         QT.CONFLICT,
         EB.ANSWER,
         [P.CONFLICT, P.NUMERIC_CHANGE],
-        ["不矛盾", "25%是上限，四川现行约17.7%低于该上限"],
+        [
+            A("c87794487fbe8133358e31f3763f150fe8a7274af0a2f781bff7de8d120ef2a4"),
+            A("029cd06a4320ef48653f2f15bde07f41c7da4497852fe41d4d6d9b28d270df36"),
+        ],
         [
             Q(
                 "fbfeb7a6",
@@ -867,7 +951,7 @@ SPECS: list[Spec] = [
         QT.FACT_LOOKUP,
         EB.ANSWER,
         [P.EXPLICIT_FACT, P.PARAPHRASE],
-        ["以政府投入为主、受教育者合理分担、多种渠道筹措经费"],
+        [A("f59e6bfecb4e1af0f4b4100727834be6b1c09d7642600e1b6c15d682b8e726de")],
         [Q("fbfeb7a6", 21, 51, "1973707615ef3c068d5031c8cd21bb8a269a73ad54def1b0eb908a7aae9969d9")],
         "education_finance",
         family="sc-tuition",
@@ -878,7 +962,7 @@ SPECS: list[Spec] = [
         QT.FACT_LOOKUP,
         EB.ANSWER,
         [P.EXPLICIT_FACT, P.PARAPHRASE],
-        ["10个部分33项措施"],
+        [A("e73a0eec2fd818e233d00ea24c95a494b8ebd3891c18e8e521861e76eff3a369")],
         [
             Q(
                 "c48b8dd6",
@@ -897,8 +981,8 @@ SPECS: list[Spec] = [
         EB.ANSWER,
         [P.MULTI_EVIDENCE, P.LIST],
         [
-            "前两个是《大气污染防治行动计划》和《打赢蓝天保卫战三年行动计划》",
-            "《实施方案》是其后发布的第三个",
+            A("889173aec188dd6544e07cdcaf06c1ea3f516048dc8cb48f4d08b583173094eb"),
+            A("1a0867b3759500f6d9c157311c4709784309a987ad89a30f092485140657b58e"),
         ],
         [
             Q(
@@ -917,7 +1001,10 @@ SPECS: list[Spec] = [
         QT.FACT_LOOKUP,
         EB.ANSWER,
         [P.EXPLICIT_FACT, P.TEMPORAL],
-        ["完成国家下达四川的空气质量改善目标", "氮氧化物（NOx）和挥发性有机物（VOCs）减排目标"],
+        [
+            A("f914192e3e1fe4dc8507c782719be3f491e1392a2a704dc87f754147146b88a6"),
+            A("e3b8cb5dffebe2d679dff32b3e0ce9119c4c29f1e38c74ff90d90e6fb31446c3"),
+        ],
         [
             Q(
                 "c48b8dd6",
@@ -949,7 +1036,10 @@ SPECS: list[Spec] = [
         QT.FACT_LOOKUP,
         EB.ANSWER,
         [P.EXPLICIT_FACT, P.LIST],
-        ["18条具体措施", "失信对象认定、失信对象发布、联合惩戒、信用修复、监督管理"],
+        [
+            A("7e7c5a70a5a76d48aac921c9bae038d6977ad420038b3101876bbc287896f76d"),
+            A("199481f70fea137d6390efa4e632caced7010ad7efe43426b81eea16b8dfd278"),
+        ],
         [
             Q(
                 "d9eedf22",
@@ -982,7 +1072,7 @@ SPECS: list[Spec] = [
         QT.FACT_LOOKUP,
         EB.ANSWER,
         [P.EXPLICIT_FACT],
-        ["川财规〔2025〕13号"],
+        [A("ca4ed4e8440390e92bc0cf9b29630b54287492e0fa57de7ddfb94ba5da915dfc")],
         [Q("7d0fe8e0", 63, 96, "80678f12f29d2b782b208eeacf881d9401781b4621507d9e27d57b57dee179c0")],
         "government_procurement",
     ),
@@ -992,7 +1082,10 @@ SPECS: list[Spec] = [
         QT.FACT_LOOKUP,
         EB.ANSWER,
         [P.EXPLICIT_FACT, P.PARAPHRASE],
-        ["为进一步提升企业自主研发能力", "引导实现全省规上有研企业普遍建立研发机构"],
+        [
+            A("f6010ef28ae6eafbea49b9a9b0c0ef8297c0f732fd660a2332ae03a2ee6c4260"),
+            A("edc7f33766c22e3f686048989b6ed0592781dec54342385d76e41ae7f620da08"),
+        ],
         [Q("6f778a09", 0, 35, "dea1ad44141cab0db2cbd9c2dfe913bd144b13fcd6d07127e945353abb89c745")],
         "science_technology",
     ),
@@ -1002,7 +1095,7 @@ SPECS: list[Spec] = [
         QT.FACT_LOOKUP,
         EB.ANSWER,
         [P.EXPLICIT_FACT, P.PARAPHRASE],
-        ["全国首个发布的省级适应气候变化行动方案"],
+        [A("76f674a10d7b09b0a2809b1c52959caa38bd3af21428aa97c5e8754931928083")],
         [
             Q(
                 "fdbcfca3",
@@ -1020,7 +1113,7 @@ SPECS: list[Spec] = [
         QT.TEMPORAL,
         EB.ANSWER,
         [P.TEMPORAL],
-        ["自2024年10月1日起执行"],
+        [A("c0fc3ad7689f784f53306e745bb987f6310ae76ad862d713a7893fed5f212df0")],
         [Q("3faf866d", 67, 81, "c0fc3ad7689f784f53306e745bb987f6310ae76ad862d713a7893fed5f212df0")],
         "state_assets",
     ),
@@ -1030,7 +1123,10 @@ SPECS: list[Spec] = [
         QT.TEMPORAL,
         EB.ANSWER,
         [P.TEMPORAL],
-        ["自2025年7月25日起实施", "已经省政府领导同意印发"],
+        [
+            A("98e86a1a13c2381e87b8eed3f64534dee29c0c68fd1aeb30b73b69018fa1c162"),
+            A("bb27b87ca9f3c9a171991a7e0b9f053584d4a541d2f63baab72a61b31dc772d3"),
+        ],
         [Q("deb225a5", 45, 71, "dd923542e1c1a4e466230fe5d707051e080cf10e222f94194d1e475f8d616f3b")],
         "finance",
     ),
@@ -1042,9 +1138,9 @@ SPECS: list[Spec] = [
         EB.ANSWER,
         [P.CONDITION, P.NEGATION],
         [
-            "不是",
-            "支持有条件的地区率先建成一批零碳园区",
-            "有计划、分步骤推进各类园区低碳化零碳化改造",
+            A("584cd0fcf368adccb85c02d970196a7706892b881a51c4098dc5cc8f11c8e285"),
+            A("191365b52b1544dd653a47cfa4d0fcebba2ae6ff6073626c3bc117fc0682c7d1"),
+            A("26027ccfe31e8f409485faec3184add20b898af2d1a295c6b7f2f52564e9dd66"),
         ],
         [
             Q(
@@ -1069,7 +1165,10 @@ SPECS: list[Spec] = [
         QT.CONDITION,
         EB.ANSWER,
         [P.CONDITION, P.REGIONAL],
-        ["在", "所有居民自建房，特别是城乡结合部、城中村等区域涉及公共安全的经营性自建房"],
+        [
+            A("12404a0b638172406b8776fd1e1a36bfcd4d3fe200807afca710cf7468db6903"),
+            A("22da2e866bfcf01a26be81958220409b37590fc95ace8b903ee7f5a08eb98c97"),
+        ],
         [
             Q(
                 "4a9830d3",
@@ -1087,7 +1186,10 @@ SPECS: list[Spec] = [
         QT.EXCEPTION,
         EB.ANSWER,
         [P.EXCEPTION, P.CONDITION],
-        ["要", "范围包括所有居民自建房（包括在建自建房）"],
+        [
+            A("975f35218ed8782e677da0207b26d7a107036f185f58e00dec34d06003e4f24c"),
+            A("1b701c6d0ad337efcc87a65fd287939e929731e6634627621e0eefa51181a959"),
+        ],
         [
             Q(
                 "4a9830d3",
@@ -1106,7 +1208,10 @@ SPECS: list[Spec] = [
         QT.CONDITION,
         EB.ANSWER,
         [P.CONDITION, P.PARAPHRASE],
-        ["算", "改建改用房屋建筑，特别是变更建筑用途和使用功能等的房屋建筑在排查整治范围内"],
+        [
+            A("3fe191edf675978c248dcc45d3272a7e95d2b0dc3208201c5b7f5a350c901b1f"),
+            A("095bcb24d8baa4d67e43a7b58e42fb7c019765b4df487b2f39dde559dfa021ba"),
+        ],
         [
             Q(
                 "4a9830d3",
@@ -1124,7 +1229,10 @@ SPECS: list[Spec] = [
         QT.EXCEPTION,
         EB.ANSWER,
         [P.EXCEPTION, P.SUBJECT],
-        ["属于", "主送对象包括移动互联网应用程序分发平台（含小程序、快应用等分发）"],
+        [
+            A("541d9758ac8d80315fbcd2a46442c3ef74d716d51fd6a93cada6d3e3eb4e6050"),
+            A("77b68bb8f96e471c90260196292049d519c243c7bf3b5215b220002de285b4b0"),
+        ],
         [
             Q(
                 "868a6c55",
@@ -1142,7 +1250,10 @@ SPECS: list[Spec] = [
         QT.FACT_LOOKUP,
         EB.ANSWER,
         [P.EXPLICIT_FACT, P.LIST],
-        ["《中华人民共和国反电信网络诈骗法》", "《互联网信息服务管理办法》（国务院令第292号）"],
+        [
+            A("bc74702b663e60c560b5f9857e69b49161e4a20511ba3ab5547fbc7aceadbb10"),
+            A("1c42df24995ead1bb45c888a758522b5d412d45b962f0262621344705feb203a"),
+        ],
         [
             Q(
                 "868a6c55",
@@ -1161,9 +1272,8 @@ SPECS: list[Spec] = [
         EB.ANSWER,
         [P.MULTI_EVIDENCE, P.TEMPORAL, P.COMPARISON],
         [
-            "评审专家管理办法施行时，川财采〔2017〕62号《实施办法》同时废止",
-            "电子化采购管理办法是在总结川财规〔2021〕8号《暂行办法》实施经验基础上制定的；"
-            "摘录未写明《暂行办法》废止",
+            A("6c479d47a218fbdf5e5f9b54831401ed81c21d640e69a11b1d2adf5567f90067"),
+            A("c04a16085ad57eab6480d48681ea9f718b9259d55c6b7bb3764fbbfc63864055"),
         ],
         [
             Q(
@@ -1215,7 +1325,7 @@ SPECS: list[Spec] = [
         QT.SUBJECT_IDENTIFICATION,
         EB.ANSWER,
         [P.SUBJECT, P.LIST],
-        ["工业和信息化部、财政部、国家发展改革委"],
+        [A("62eca58af5df96001db2a4bc2e53b30c315258dbf8e63ba1007fe9a4e19fc87b")],
         [
             Q(
                 "0600b29f",
@@ -1286,8 +1396,8 @@ CORRECTIONS_1_1: list[Correction] = [
         "recycled-count",
         {
             "answer_points": [
-                "落款列出7个部门",
-                "国家发展改革委、工业和信息化部、财政部、生态环境部、商务部、海关总署、市场监管总局",
+                A("8e17cf43aca404e9d2af441653b43e64dbe519582471abd77e61bedd6b081ea3"),
+                A("f6b2ef0e3c96e9d0355d506520497d2fa771b3a184735bf69db77cedb2287611"),
             ],
             "quotes": [
                 Q(
@@ -1383,6 +1493,8 @@ def _plain(value: Any) -> Any:
     if isinstance(value, Q):
         # an anchor: publish the document prefix and the quote's hash, not the text
         return {"document_prefix": value.prefix, "quote_sha256": value.sha256}
+    if isinstance(value, A):
+        return WITHHELD_PREFIX + value.sha256
     return value.value if hasattr(value, "value") else value
 
 
@@ -1403,7 +1515,11 @@ def _legacy_chunks() -> dict[str, str]:
     return mapping
 
 
-def build(version: str = "1.1.0") -> tuple[list[BenchmarkItem], dict[str, Any]]:
+def build(
+    version: str = "1.1.0", answer_points: dict[str, str] | None = None
+) -> tuple[list[BenchmarkItem], dict[str, Any]]:
+    """Build the items; without ``answer_points`` the answer points are withheld (public view)."""
+
     documents = load_external_corpus(CORPUS_MANIFEST)
     specs, changes = corrected_specs(version)
     by_prefix: dict[str, Any] = {}
@@ -1453,7 +1569,9 @@ def build(version: str = "1.1.0") -> tuple[list[BenchmarkItem], dict[str, Any]]:
                 provenance=Provenance.LLM_GENERATED,
                 status=ItemStatus.CANDIDATE,
                 should_refuse=should_refuse,
-                expected_answer_points=spec.answer_points,
+                expected_answer_points=[
+                    point.resolve(answer_points) for point in spec.answer_points
+                ],
                 evidence_chunk_ids=(
                     [] if should_refuse else [chunk_of[doc] for doc in doc_ids if doc in chunk_of]
                 ),
@@ -1485,16 +1603,78 @@ CHANGELOG = {
         "1.0.0 used the earliest (B6-03).",
         "1.1.0: evidence spans carry quote_sha256 only; quotes are restored from the "
         "external corpus with hydrate_spans (B6-01).",
+        "1.1.0 (data governance): expected_answer_points are published as "
+        "withheld:sha256:<hex> (answer keys taken or adapted from uncleared corpus text); "
+        "the full items file, sha256 "
+        "ff9f44540d6e7f36049972d41917837196d9a1a8e0847ba4ab126051a991854f, is rebuilt "
+        "locally with --answer-points (B6-07).",
     ],
 }
+
+
+def extract_answer_points(paths: list[Path], out: Path) -> dict[str, str]:
+    """Collect the answer-point texts from full item files the owner holds locally.
+
+    Only the pinned full files are accepted (``FULL_ITEMS_SHA256``). Nothing is downloaded
+    or read from git here: obtaining a full file is a separate, deliberate step (B6-07).
+    """
+
+    texts: dict[str, str] = {}
+    pinned = set(FULL_ITEMS_SHA256.values())
+    for path in paths:
+        raw = path.read_bytes()
+        if hashlib.sha256(raw).hexdigest() not in pinned:
+            raise SystemExit(f"{path}: not a pinned full candidate items file")
+        for line in raw.decode("utf-8").splitlines():
+            for point in json.loads(line)["expected_answer_points"]:
+                texts[sha256_text(point)] = point
+    needed = {
+        point.sha256 for spec in corrected_specs("1.1.0")[0] + SPECS for point in spec.answer_points
+    }
+    missing = needed - set(texts)
+    if missing:
+        raise SystemExit(f"{len(missing)} answer points are not in the given files")
+    texts = {key: texts[key] for key in sorted(needed)}
+    if answer_point_digest(texts) != ANSWER_POINTS_SHA256:
+        raise SystemExit("recovered answer points do not match ANSWER_POINTS_SHA256")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(
+        json.dumps({"answer_points": texts}, ensure_ascii=False, indent=1, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    return texts
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--out", required=True)
     parser.add_argument("--version", default="1.1.0", choices=sorted(CHANGELOG))
+    parser.add_argument(
+        "--answer-points",
+        type=Path,
+        help="local answer-point texts; without it the answer points are withheld",
+    )
+    parser.add_argument(
+        "--extract-answer-points",
+        type=Path,
+        nargs="+",
+        metavar="FULL_ITEMS",
+        help="write the answer-point texts to --out from pinned full item files, then stop",
+    )
+    parser.add_argument(
+        "--authorized-local-use",
+        action="store_true",
+        help="required with --extract-answer-points: the owner has authorised local use",
+    )
     args = parser.parse_args(argv)
-    items, extra = build(args.version)
+    if args.extract_answer_points:
+        if not args.authorized_local_use:
+            parser.error("--extract-answer-points needs --authorized-local-use (B6-07)")
+        texts = extract_answer_points(args.extract_answer_points, Path(args.out))
+        print(json.dumps({"answer_points": len(texts), "out": args.out}))
+        return 0
+    points = load_answer_points(args.answer_points) if args.answer_points else None
+    items, extra = build(args.version, points)
     if args.version != "1.0.0":
         items = redact_spans(items)
     out = Path(args.out)
