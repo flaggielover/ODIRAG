@@ -34,10 +34,12 @@ from app.benchmark.schema import (
     Annotation,
     BenchmarkItem,
     EvidenceSpan,
+    adjudication_verdict_error,
     annotations_disagree,
     disagreeing_label_fields,
     label_value,
     revalidated,
+    unanimous_verdict,
 )
 
 PACKET_SCHEMA = "odirag-annotation-packet-v1"
@@ -166,6 +168,9 @@ def adjudication_packet(items: Sequence[BenchmarkItem], adjudicator_id: str) -> 
                 "item_id": item.item_id,
                 "question": item.question,
                 "disagreeing_fields": disagreeing_fields(item),
+                # B6-02-R: when the verdicts agree only the other fields are open;
+                # the decision must repeat this verdict.
+                "unanimous_verdict": unanimous_verdict(item.annotations),
                 "annotations": [
                     annotation.model_dump(mode="json", exclude={"annotated_at"})
                     for annotation in item.annotations
@@ -194,6 +199,9 @@ def apply_adjudications(
             raise AnnotationError(f"{item.item_id}: already adjudicated")
         if adjudicator_id in {a.annotator_id for a in item.annotations}:
             raise AnnotationError(f"{item.item_id}: adjudicator also annotated this item")
+        verdict_error = adjudication_verdict_error(item.annotations, str(decision["verdict"]))
+        if verdict_error is not None:
+            raise AnnotationError(f"{item.item_id}: {verdict_error}")
         resolved = [field for field in _DECISION_FIELDS if decision.get(field) is not None]
         try:
             item.adjudication = Adjudication(

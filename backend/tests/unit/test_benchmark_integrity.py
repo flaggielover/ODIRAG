@@ -15,6 +15,8 @@ names are counted separately from book-title marks.
 B6-02: one promotion rule for the schema, the annotation workflow and direct
 JSON loading. Final labels must come from a valid double annotation or an
 independent adjudication, and every label must equal what they decided.
+B6-02-R: verdict agreement is checked on its own, so a dispute on another
+field never lets an adjudication overturn a unanimous verdict.
 """
 
 from __future__ import annotations
@@ -159,6 +161,145 @@ def test_adjudication_cannot_overturn_a_unanimous_verdict() -> None:
         ),
         "cannot overturn a unanimous verdict",
     )
+
+
+# --------------------------------------------------------------------------- #
+# B6-02-R: verdict agreement is judged on the verdict alone. A dispute on
+# another field opens that field to adjudication, never a unanimous verdict.
+# --------------------------------------------------------------------------- #
+def _cli_module() -> Any:
+    import importlib.util
+    import sys
+
+    script = Path(__file__).resolve().parents[3] / "scripts/eval/benchmark_v2.py"
+    spec = importlib.util.spec_from_file_location("benchmark_v2_cli", script)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _cli_check(tmp_path: Path, payload: dict[str, Any]) -> None:
+    items = tmp_path / "items.jsonl"
+    items.write_text(json.dumps(payload, ensure_ascii=False) + "\n", encoding="utf-8")
+    _cli_module().main(["check", "--items", str(items)])
+
+
+def test_unanimous_reject_is_not_reopened_by_an_answer_point_dispute(tmp_path: Path) -> None:
+    # Both annotators REJECT; they only word the answer points differently.
+    payload = _payload(
+        annotations=[
+            _ann("a1", verdict="REJECT"),
+            _ann("a2", verdict="REJECT", answer_points=["十万元"]),
+        ],
+        adjudication={
+            "adjudicator_id": "lead",
+            "verdict": "PASS",
+            "rationale": "picks the first wording",
+            "answer_points": ["二十万元"],
+        },
+    )
+    match = r"cannot overturn a unanimous verdict \(annotators: REJECT, adjudication: PASS\)"
+    _rejected(payload, match)
+    _rejected(_payload(**{**payload, "split": "dev"}), match)
+    with pytest.raises(ValueError, match=match):
+        _cli_check(tmp_path, payload)
+    # Keeping the verdict settles the wording but the item stays REJECTed.
+    kept = {**payload["adjudication"], "verdict": "REJECT"}
+    _rejected({**payload, "adjudication": kept}, "final verdict is REJECT")
+
+
+def test_unanimous_pass_is_not_rewritten_through_another_field(tmp_path: Path) -> None:
+    annotations = [_ann("a1"), _ann("a2", evidence_chunk_ids=["c-2"])]
+    for verdict in ("FIX", "REJECT"):
+        _rejected(
+            _payload(
+                annotations=annotations,
+                adjudication={
+                    "adjudicator_id": "lead",
+                    "verdict": verdict,
+                    "rationale": "r",
+                    "evidence_chunk_ids": ["c-1"],
+                },
+            ),
+            rf"cannot overturn a unanimous verdict \(annotators: PASS, adjudication: {verdict}\)",
+        )
+    # The legitimate use: settle the disputed field and keep the verdict.
+    item = BenchmarkItem.model_validate(
+        _payload(
+            annotations=annotations,
+            adjudication={
+                "adjudicator_id": "lead",
+                "verdict": "PASS",
+                "rationale": "c-1 states the cap",
+                "evidence_chunk_ids": ["c-1"],
+            },
+        )
+    )
+    assert promotion_errors(item) == []
+    # The annotation workflow (and so the apply-adjudications CLI) refuses the
+    # overturn before writing anything.
+    candidate = BenchmarkItem.model_validate(
+        _payload(split="dev", status="candidate", annotations=annotations)
+    )
+    packet = adjudication_packet([candidate], "lead")
+    assert packet["tasks"][0]["unanimous_verdict"] == "PASS"
+    packet["tasks"][0]["decision"].update(
+        verdict="REJECT", rationale="r", evidence_chunk_ids=["c-1"]
+    )
+    with pytest.raises(AnnotationError, match="cannot overturn a unanimous verdict"):
+        apply_adjudications([candidate], packet)
+    items_file = tmp_path / "merged.jsonl"
+    items_file.write_text(items_to_jsonl([candidate]), encoding="utf-8")
+    packet_file = tmp_path / "adj.json"
+    packet_file.write_text(json.dumps(packet, ensure_ascii=False), encoding="utf-8")
+    out = tmp_path / "final.jsonl"
+    with pytest.raises(AnnotationError, match="cannot overturn a unanimous verdict"):
+        _cli_module().main(
+            [
+                "apply-adjudications",
+                "--items",
+                str(items_file),
+                "--packet",
+                str(packet_file),
+                "--out",
+                str(out),
+            ]
+        )
+    assert not out.exists()
+
+
+def test_a_split_verdict_is_still_decided_by_independent_adjudication(tmp_path: Path) -> None:
+    annotations = [_ann("a1"), _ann("a2", verdict="REJECT")]
+    _rejected(_payload(annotations=annotations), r"requires adjudication \(verdict\)")
+    passed = _payload(
+        annotations=annotations,
+        adjudication={"adjudicator_id": "lead", "verdict": "PASS", "rationale": "c-1 holds"},
+    )
+    assert promotion_errors(BenchmarkItem.model_validate(passed)) == []
+    assert load_items(json.dumps(passed, ensure_ascii=False))[0].adjudication is not None
+    _cli_check(tmp_path, passed)
+    _rejected(
+        {**passed, "adjudication": {**passed["adjudication"], "verdict": "REJECT"}},
+        "final verdict is REJECT",
+    )
+    _rejected(
+        {**passed, "adjudication": {**passed["adjudication"], "adjudicator_id": "a2"}},
+        "adjudicator must not be one of the item's annotators",
+    )
+    # The workflow path reaches the same decision.
+    candidate = BenchmarkItem.model_validate(
+        _payload(split="dev", status="candidate", annotations=annotations)
+    )
+    packet = adjudication_packet([candidate], "lead")
+    assert packet["tasks"][0]["unanimous_verdict"] is None
+    packet["tasks"][0]["decision"].update(verdict="PASS", rationale="c-1 holds")
+    (final,) = apply_adjudications([candidate], packet)
+    promoted = BenchmarkItem.model_validate(
+        final.model_dump(mode="json") | {"status": "accepted", "split": "test"}
+    )
+    assert promotion_errors(promoted) == []
 
 
 @pytest.mark.parametrize(

@@ -358,6 +358,38 @@ def annotations_disagree(annotations: list[Annotation]) -> bool:
     return bool(disagreeing_label_fields(annotations))
 
 
+def unanimous_verdict(annotations: list[Annotation]) -> str | None:
+    """The verdict every annotator gave, or ``None`` when the verdicts differ.
+
+    Verdict agreement is judged on the verdict alone: a disagreement on another
+    label field (answer points, evidence, ...) leaves a unanimous verdict
+    unanimous, so it can never open the verdict to adjudication (B6-02-R).
+    """
+
+    verdicts = {a.verdict for a in annotations}
+    return next(iter(verdicts)) if len(verdicts) == 1 else None
+
+
+def adjudication_verdict_error(
+    annotations: list[Annotation], adjudicated_verdict: str
+) -> str | None:
+    """Why an adjudicated verdict is not allowed (``None``: it is).
+
+    An adjudicator decides a verdict only when the annotators' verdicts differ;
+    when they agree, the adjudicator may settle other disputed fields but must
+    keep that verdict. One rule for the schema, ``load_items`` and the
+    ``apply-adjudications`` workflow.
+    """
+
+    unanimous = unanimous_verdict(annotations)
+    if unanimous is not None and adjudicated_verdict != unanimous:
+        return (
+            f"an adjudication cannot overturn a unanimous verdict "
+            f"(annotators: {unanimous}, adjudication: {adjudicated_verdict})"
+        )
+    return None
+
+
 def promotion_errors(item: BenchmarkItem) -> list[str]:
     """Why ``item`` may not be ``accepted`` or placed in ``test`` (empty: it may).
 
@@ -365,8 +397,10 @@ def promotion_errors(item: BenchmarkItem) -> list[str]:
       enters ``test``; ``test`` items must be ``accepted``.
     * ``accepted`` needs two distinct annotators; the adjudicator, when there
       is one, must not be one of them.
-    * Any disagreement on a label field needs an adjudication that decides it;
-      an adjudication cannot overturn a unanimous judgement.
+    * Any disagreement on a label field needs an adjudication that decides it.
+      Verdict agreement is checked on its own: when the annotators' verdicts
+      agree, an adjudication (opened by a dispute on another field) must keep
+      that verdict, so a unanimous REJECT can never become PASS (B6-02-R).
     * The final verdict (consensus or adjudication) must not be REJECT.
     * Every final label of the item (refusal, evidence chunks, evidence spans,
       question type, answer points) must equal the consensus or adjudicated
@@ -402,8 +436,9 @@ def promotion_errors(item: BenchmarkItem) -> list[str]:
     if adjudication is not None:
         if adjudication.adjudicator_id in annotators:
             errors.append(f"{prefix} the adjudicator must not be one of the item's annotators")
-        if not disagreement and adjudication.verdict != annotations[0].verdict:
-            errors.append(f"{prefix} an adjudication cannot overturn a unanimous verdict")
+        verdict_error = adjudication_verdict_error(annotations, adjudication.verdict)
+        if verdict_error is not None:
+            errors.append(f"{prefix} {verdict_error}")
     final_verdict = adjudication.verdict if adjudication is not None else annotations[0].verdict
     if final_verdict == "REJECT":
         errors.append(f"{prefix} the final verdict is REJECT")

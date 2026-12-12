@@ -63,7 +63,7 @@
   - 证据 span F1 均值 ≥ 0.7。
   - 未达到门槛时，先修订本规范再重标，**不得**通过删除难题来提高一致性。
 - 分歧由第三人仲裁，必须写 rationale。分歧指以下任一字段不一致：verdict、拒答、证据 chunk、证据 span、题型、答案要点。仲裁者可以看到两份标注，但不能修改原始标注，只能写入 `adjudication`。
-- 仲裁者不能是该题的标注者。仲裁必须对**每个**有分歧的字段写出决定值（`adjudication-packet` 的 `decision` 中对应字段）；只给 verdict 不能解决证据或题型的分歧。仲裁不能推翻两位标注者一致的 verdict。最终 verdict 为 REJECT 的题不能进入 accepted 或 test。
+- 仲裁者不能是该题的标注者。仲裁必须对**每个**有分歧的字段写出决定值（`adjudication-packet` 的 `decision` 中对应字段）；只给 verdict 不能解决证据或题型的分歧。仲裁不能推翻两位标注者一致的 verdict：verdict 是否一致单独判断，其他字段（例如答案要点）有分歧时，仲裁只决定这些字段，verdict 必须沿用两位标注者的一致结论（`adjudication-packet` 的 `unanimous_verdict` 给出该值）。两人一致 REJECT 的题，不会因答案要点不同而被仲裁改为 PASS。最终 verdict 为 REJECT 的题不能进入 accepted 或 test。
 - 条目的最终标签必须等于共识值或仲裁值。schema、直接加载 JSON、`apply-adjudications`、`consensus` 与写出文件，都执行同一套检查（`promotion_errors`）。
 - 工作量估算：每题双标约 3–4 分钟，加上约 20% 题目需要仲裁，每题约 5 分钟。150 题约 2–3 人日。
 
