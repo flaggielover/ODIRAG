@@ -40,9 +40,11 @@ Usage (repo root; needs the external corpus text, see the corpus README):
   PYTHONPATH=backend python scripts/eval/build_candidate_items.py \
       --out data/evaluation/v2/candidate_v1_1
   # full items, local only; needs the answer-point texts (see the candidate README)
+  # and --authorized-local-use, which every full-text option requires (B6-07-R). The
+  # flag records the operator's confirmation; it is not a legal clearance.
   PYTHONPATH=backend python scripts/eval/build_candidate_items.py \
       --answer-points data/external/benchmark_v2/candidate_v1/answer_points.json \
-      --out data/external/benchmark_v2/candidate_v1_1
+      --authorized-local-use --out data/external/benchmark_v2/candidate_v1_1
 """
 
 from __future__ import annotations
@@ -135,7 +137,21 @@ def answer_point_digest(texts: dict[str, str]) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def load_answer_points(path: Path) -> dict[str, str]:
+AUTHORIZATION_REQUIRED = (
+    "reading the full answer-point texts needs --authorized-local-use: the operator confirms "
+    "local use is permitted (this flag records that confirmation; it is not a legal clearance)"
+)
+
+
+def require_authorized_local_use(authorized_local_use: bool) -> None:
+    """Refuse before any full answer-point file is opened, parsed or written (B6-07-R)."""
+
+    if not authorized_local_use:
+        raise SystemExit(AUTHORIZATION_REQUIRED)
+
+
+def load_answer_points(path: Path, *, authorized_local_use: bool) -> dict[str, str]:
+    require_authorized_local_use(authorized_local_use)
     texts = json.loads(path.read_text(encoding="utf-8"))["answer_points"]
     if answer_point_digest(texts) != ANSWER_POINTS_SHA256:
         raise SystemExit(f"{path}: answer-point texts do not match ANSWER_POINTS_SHA256")
@@ -1612,13 +1628,16 @@ CHANGELOG = {
 }
 
 
-def extract_answer_points(paths: list[Path], out: Path) -> dict[str, str]:
+def extract_answer_points(
+    paths: list[Path], out: Path, *, authorized_local_use: bool
+) -> dict[str, str]:
     """Collect the answer-point texts from full item files the owner holds locally.
 
     Only the pinned full files are accepted (``FULL_ITEMS_SHA256``). Nothing is downloaded
     or read from git here: obtaining a full file is a separate, deliberate step (B6-07).
     """
 
+    require_authorized_local_use(authorized_local_use)
     texts: dict[str, str] = {}
     pinned = set(FULL_ITEMS_SHA256.values())
     for path in paths:
@@ -1652,28 +1671,46 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--answer-points",
         type=Path,
-        help="local answer-point texts; without it the answer points are withheld",
+        help=(
+            "local full answer-point texts (needs --authorized-local-use); without it the "
+            "public view is built, with every answer point withheld"
+        ),
     )
     parser.add_argument(
         "--extract-answer-points",
         type=Path,
         nargs="+",
         metavar="FULL_ITEMS",
-        help="write the answer-point texts to --out from pinned full item files, then stop",
+        help=(
+            "write the answer-point texts to --out from pinned full item files, then stop "
+            "(needs --authorized-local-use)"
+        ),
     )
     parser.add_argument(
         "--authorized-local-use",
         action="store_true",
-        help="required with --extract-answer-points: the owner has authorised local use",
+        help=(
+            "required by every option that reads full answer-point texts (--answer-points, "
+            "--extract-answer-points): the operator confirms local use is permitted. It "
+            "records that confirmation only and is not a legal clearance to redistribute"
+        ),
     )
     args = parser.parse_args(argv)
+    # B6-07-R: checked before any full answer-point file is opened, parsed or written.
+    if (args.extract_answer_points or args.answer_points) and not args.authorized_local_use:
+        option = "--extract-answer-points" if args.extract_answer_points else "--answer-points"
+        parser.error(f"{option} needs --authorized-local-use (B6-07-R)")
     if args.extract_answer_points:
-        if not args.authorized_local_use:
-            parser.error("--extract-answer-points needs --authorized-local-use (B6-07)")
-        texts = extract_answer_points(args.extract_answer_points, Path(args.out))
+        texts = extract_answer_points(
+            args.extract_answer_points, Path(args.out), authorized_local_use=True
+        )
         print(json.dumps({"answer_points": len(texts), "out": args.out}))
         return 0
-    points = load_answer_points(args.answer_points) if args.answer_points else None
+    points = (
+        load_answer_points(args.answer_points, authorized_local_use=True)
+        if args.answer_points
+        else None
+    )
     items, extra = build(args.version, points)
     if args.version != "1.0.0":
         items = redact_spans(items)

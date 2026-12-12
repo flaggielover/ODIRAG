@@ -335,3 +335,41 @@ Legacy 集，预测 should_refuse（多数类 0.90）：
 - 曝光扫描（16 字窗口）：构建脚本和 `items.jsonl` 从各 909 字降到各 44 字，全部是题面中出现的文件名称；`corrections.json` 从 82 字降到 0。
 - 测试夹具同时改写：`test_benchmark_v21.py` 中的一条新闻导语、一个真实标准号、一个真实文号和一处实施期限子句，以及 `test_benchmark_integrity.py` 中两条真实文件标题，都换成合成文本，测试语义不变。
 - 本轮发现的既有不一致（**不是**本轮引入）：`candidate_v1_1/README.md` 写的检查命令带 `--isolate-by topic`，但已提交的 `check_report.json` 是不带该参数生成的，其 `independence` 为 27 组、最大组 6、单例组 11；带该参数时为 12 组、最大组 14、单例组 4。§3.2 两个数字都报告了。README 已改为与已提交报告一致的命令，并注明按主题隔离的结果。
+
+## 11. 第五轮定向整改（只处理 B6-02-R、B6-07-R）
+
+### 11.1 B6-02-R：一致的 verdict 不能被仲裁改写
+
+- 缺陷（`backend/app/benchmark/schema.py`，修复前约第 405 行）：判断“仲裁能否改变 verdict”时，用的是**任一**标签字段是否有分歧，而不是 verdict 本身是否一致。两名标注者都给 REJECT、只是答案要点写法不同，这道题就算“有分歧”；第三方仲裁给 PASS 后，`promotion_errors()` 返回空，条目可以进入 accepted/test。
+- 修复前复现（旧 HEAD `6819219`，脚本 `r5/repro_b602.py`）：
+  - REJECT+REJECT，答案要点不同，仲裁 PASS：`model_validate` 与 `load_items` 都接受，`promotion_errors=[]`；
+  - PASS+PASS，答案要点不同，仲裁 FIX：同样被接受。
+- 修复（最小改动）：
+  - 新增 `unanimous_verdict()`，只看 verdict 是否一致；新增 `adjudication_verdict_error()`，verdict 一致时仲裁必须沿用该 verdict。
+  - `promotion_errors()`（schema 校验，因而包括 `load_items` 和 CLI `check`）和 `apply_adjudications()`（CLI `apply-adjudications`，在写出任何文件之前）都调用这同一条规则。
+  - `adjudication-packet` 每个任务增加 `unanimous_verdict` 字段，告诉仲裁人 verdict 是否已锁定。
+  - 其他字段的分歧仍然必须由仲裁逐项决定；独立标注、最终标签必须等于共识值或仲裁值、证据校验、最终 REJECT 不得晋级等约束都没有改动。
+- 修复后：上面两种情况都被拒绝，报错为 `an adjudication cannot overturn a unanimous verdict (annotators: REJECT, adjudication: PASS)`。
+- 回归测试（`test_benchmark_integrity.py`，B6-02-R 部分）：
+  1. REJECT+REJECT，答案要点不同，仲裁 PASS：schema、`load_items`、CLI `check` 都拒绝晋级（test 和 dev 两种 split）；仲裁沿用 REJECT 时，因最终 verdict 为 REJECT 仍不能晋级。
+  2. PASS+PASS，证据不同，仲裁改成 FIX 或 REJECT：拒绝；仲裁沿用 PASS 并决定证据：通过。工作流和 CLI `apply-adjudications` 在写出之前就拒绝，输出文件不会生成。
+  3. PASS+REJECT：没有仲裁时要求仲裁；独立仲裁 PASS 通过（schema、`load_items`、CLI、工作流都通过）；仲裁 REJECT 不能晋级；仲裁人是原标注者时拒绝。
+  - 在旧代码上运行，这三个测试都失败：前两个因为缺陷本身；第三个是因为它断言了新增的 `unanimous_verdict` 字段，它涉及的合法仲裁路径在旧代码上本来就能通过。
+
+### 11.2 B6-07-R：读取完整答案要点的入口都先检查授权
+
+- 缺陷（`scripts/eval/build_candidate_items.py`，修复前约第 1676 行）：`--extract-answer-points` 会检查 `--authorized-local-use`，但 `--answer-points` 不检查，会直接读取、解析输入文件，并在哈希匹配时生成完整题目。
+- 修复前复现（合成文件，没有恢复任何真实语料）：
+  - 不带授权参数，传入合成文件：脚本读取并解析它，报 `answer-point texts do not match ANSWER_POINTS_SHA256`；
+  - 传入不存在的路径：报 `FileNotFoundError`。两种结果都说明，读取发生在任何授权检查之前。
+- 修复：
+  - CLI 解析参数后立即检查：只要给了 `--answer-points` 或 `--extract-answer-points` 而没有 `--authorized-local-use`，就以 argparse 错误（退出码 2）结束，不打开、不解析、不写出任何文件。
+  - 函数入口 `load_answer_points()`、`extract_answer_points()` 增加必填关键字参数 `authorized_local_use`，在读取文件之前先检查。
+  - CLI help、脚本 docstring、`candidate_v1_1/README.md` 都已写明：该参数只表示操作者确认可以本地使用，**不等于已取得法律授权**，也不使文本可以再分发。
+  - 没有外部答案文件时，公开视图照常构建：重新构建与已提交的 `items.jsonl` 逐字节相同。带授权参数的完整构建仍得到 `ff9f4454…`。
+- 回归测试（`test_benchmark_release_boundary.py`）：
+  - 三条 CLI 路径不带授权参数都以退出码 2 结束；两个函数入口在未授权时都报错；用监视器确认整个过程没有读取任何文件，也没有生成输出目录。
+  - 带授权参数时，合成文件会被读取，但仍要过哈希固定检查。
+  - 把哈希固定值临时换成合成映射的摘要后，授权路径能正确加载合成文件。
+  - help 和 README 中，每条读取完整答案要点的命令都带有授权参数，并写明“不是法律授权”。
+

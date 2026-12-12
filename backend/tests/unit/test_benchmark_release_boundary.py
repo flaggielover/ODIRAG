@@ -21,6 +21,7 @@ import re
 import sys
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -140,7 +141,7 @@ def test_answer_point_texts_are_pinned(build_module: ModuleType, tmp_path: Path)
     wrong = tmp_path / "answer_points.json"
     wrong.write_text(json.dumps({"answer_points": {"0" * 64: "x"}}), encoding="utf-8")
     with pytest.raises(SystemExit):
-        build_module.load_answer_points(wrong)
+        build_module.load_answer_points(wrong, authorized_local_use=True)
 
 
 def test_extraction_needs_authorization_and_pinned_full_files(
@@ -157,6 +158,72 @@ def test_extraction_needs_authorization_and_pinned_full_files(
             ["--extract-answer-points", str(junk), "--authorized-local-use", "--out", str(out)]
         )
     assert not out.exists()
+
+
+def test_every_full_answer_point_entry_checks_authorization_before_reading(
+    build_module: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # B6-07-R. Synthetic files only; no real answer-point text is restored here.
+    synthetic = {"answer_points": {"0" * 64: "合成答案要点"}}
+    points = tmp_path / "synthetic_answer_points.json"
+    points.write_text(json.dumps(synthetic, ensure_ascii=False), encoding="utf-8")
+    opened: list[str] = []
+    real_read_text, real_read_bytes = Path.read_text, Path.read_bytes
+
+    def spy_text(self: Path, *args: Any, **kwargs: Any) -> str:
+        opened.append(self.name)
+        return real_read_text(self, *args, **kwargs)
+
+    def spy_bytes(self: Path) -> bytes:
+        opened.append(self.name)
+        return real_read_bytes(self)
+
+    monkeypatch.setattr(Path, "read_text", spy_text)
+    monkeypatch.setattr(Path, "read_bytes", spy_bytes)
+    out = tmp_path / "out"
+    for argv in (
+        ["--answer-points", str(points), "--out", str(out)],
+        ["--answer-points", str(tmp_path / "absent.json"), "--out", str(out)],
+        ["--extract-answer-points", str(points), "--out", str(out / "points.json")],
+    ):
+        with pytest.raises(SystemExit) as refused:
+            build_module.main(argv)
+        assert refused.value.code == 2  # argparse error before anything is read
+    for call in (
+        lambda: build_module.load_answer_points(points, authorized_local_use=False),
+        lambda: build_module.extract_answer_points(
+            [points], out / "points.json", authorized_local_use=False
+        ),
+    ):
+        with pytest.raises(SystemExit, match="needs --authorized-local-use"):
+            call()
+    assert opened == []
+    assert not out.exists()
+    # With the flag the file is read, and still checked against the pin.
+    with pytest.raises(SystemExit, match="do not match ANSWER_POINTS_SHA256"):
+        build_module.main(
+            ["--answer-points", str(points), "--authorized-local-use", "--out", str(out)]
+        )
+    assert opened == [points.name]
+    assert not out.exists()
+    pinned = build_module.answer_point_digest(synthetic["answer_points"])
+    monkeypatch.setattr(build_module, "ANSWER_POINTS_SHA256", pinned)
+    loaded = build_module.load_answer_points(points, authorized_local_use=True)
+    assert loaded == synthetic["answer_points"]
+
+
+def test_the_authorization_flag_is_documented_as_confirmation_not_clearance(
+    build_module: ModuleType, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit):
+        build_module.main(["--help"])
+    help_text = " ".join(capsys.readouterr().out.split())
+    assert "needs --authorized-local-use" in help_text
+    assert "not a legal clearance" in help_text
+    readme = (CANDIDATE / "README.md").read_text(encoding="utf-8")
+    for line in readme.splitlines():
+        if "build_candidate_items.py" in line and "-answer-points" in line:
+            assert "--authorized-local-use" in line, line
 
 
 def test_public_items_withhold_every_answer_point(build_module: ModuleType) -> None:
@@ -252,7 +319,9 @@ def test_legacy_draft_is_read_only_for_its_id_mapping(
 )
 @pytest.mark.parametrize("version", sorted(PINNED))
 def test_anchored_build_reproduces_the_pinned_items(build_module: ModuleType, version: str) -> None:
-    items, _ = build_module.build(version, build_module.load_answer_points(ANSWER_POINTS))
+    items, _ = build_module.build(
+        version, build_module.load_answer_points(ANSWER_POINTS, authorized_local_use=True)
+    )
     if version != "1.0.0":
         items = build_module.redact_spans(items)
     text = build_module.items_to_jsonl(items)

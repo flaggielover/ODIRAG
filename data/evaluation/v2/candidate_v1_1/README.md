@@ -47,6 +47,12 @@ CI or the tests downloads or restores it.
 PYTHONPATH=backend python scripts/eval/build_candidate_items.py --extract-answer-points candidate_items_1.0.0.jsonl candidate_items_1.1.0.jsonl --authorized-local-use --out data/external/benchmark_v2/candidate_v1/answer_points.json
 ```
 
+Every option that reads full answer-point texts (`--extract-answer-points`, `--answer-points`)
+refuses to run without `--authorized-local-use`, before any file is opened (B6-07-R). The flag
+records the operator's confirmation that local use is permitted. It is not a legal clearance and
+does not make the texts redistributable. Without either option the build writes the public view
+and needs no answer-point file.
+
 Only the two pinned full files are accepted, and the extracted mapping is checked against
 `ANSWER_POINTS_SHA256`. Experiments that score answers (Phase 4/5 offline scripts) need the full
 file. They pin its sha256 and refuse the public view.
@@ -60,10 +66,10 @@ Public view (the tracked files):
 PYTHONPATH=backend python scripts/eval/build_candidate_items.py --out data/evaluation/v2/candidate_v1_1
 ```
 
-Full items, local only (needs the answer-point file above):
+Full items, local only (needs the answer-point file above and `--authorized-local-use`):
 
 ```bash
-PYTHONPATH=backend python scripts/eval/build_candidate_items.py --answer-points data/external/benchmark_v2/candidate_v1/answer_points.json --out data/external/benchmark_v2/candidate_v1_1
+PYTHONPATH=backend python scripts/eval/build_candidate_items.py --answer-points data/external/benchmark_v2/candidate_v1/answer_points.json --authorized-local-use --out data/external/benchmark_v2/candidate_v1_1
 ```
 
 Check. It gives the same report on the public view and on the full file:
