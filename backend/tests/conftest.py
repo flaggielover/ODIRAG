@@ -75,7 +75,11 @@ def test_settings() -> Settings:
         database_url=_test_database_url(),
         redis_url="redis://127.0.0.1:1/0",
         qdrant_url="http://127.0.0.1:1",
-        dependency_timeout_seconds=0.1,
+        # Redis and Qdrant point at port 1 and are refused at once, so a longer
+        # timeout costs nothing; 0.1 s was shorter than one full (generation 2)
+        # garbage collection of the test process (measured 180-300 ms), so the
+        # database probe of the health tests timed out whenever one landed in it.
+        dependency_timeout_seconds=1.0,
         health_check_qdrant=False,
         jwt_secret_key="test-jwt-secret-that-is-longer-than-thirty-two-characters",
         admin_username="admin",
