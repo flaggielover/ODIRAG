@@ -1,32 +1,53 @@
-"""Offline experiment for Phase 5 policy intelligence.
+"""Offline experiment for Phase 5 policy intelligence (v2, PR #9 round 2).
 
-Inputs (both from the Phase 2 branch, ``data/evaluation/v2/``):
+Inputs are pinned (``KNOWN_INPUTS``); an unknown file is refused unless
+``--allow-unpinned`` is given, and is then marked unpinned in the output:
 
-* ``--corpus``  real public-government excerpts (JSONL, 91 documents);
-* ``--items``   Phase 2 *candidate* questions. Their expected answers were
-  written by an AI assistant and have NOT been verified by independent human
-  annotators: every number below that uses them is a development result
-  against candidate labels, not a validated test score.
+* ``--corpus`` real public-government excerpts, 91 documents: either the
+  candidate corpus 1.0.0 ``documents.jsonl`` (text + metadata) or the 1.1.0
+  external ``texts.jsonl`` joined with ``--corpus-metadata`` (titles, kinds,
+  regions; every text is checked against ``content_sha256``);
+* ``--items`` Phase 2 *candidate* questions (1.0.0 or 1.1.0). Their expected
+  answers were written by an AI assistant and have NOT been verified by
+  independent human annotators: every number below that uses them is a
+  development result against candidate labels, not a validated test score;
+* ``--regression-set`` the synthetic dev regression set of PR #9 round 2;
+* ``--v1-results`` (optional) the frozen v1 result file, to list what changed.
 
 What is measured
 
-1. coverage: which facts and relations the extractor states / derives on the
-   real corpus;
-2. integrity: every evidence span is an exact substring at its offsets, every
-   derived fact cites its premises, every repeal relation quotes a repeal verb;
+1. coverage of facts and relations on the real corpus;
+2. integrity: evidence spans are exact substrings, derived facts cite premises,
+   repeal relations quote a repeal verb;
 3. metadata agreement: lead-issuer admin level vs the corpus' region field;
-4. probes: structured checks derived from the temporal / comparison /
-   conflict / issuer candidate items (stated value, status and evidence);
-5. baselines: "first date in the text" for dates and "a newer version or a
-   based-on document means repeal" for repeal questions;
-6. subject linking: does the question link to the source policy?
+4. probes on candidate items. v2 changed four probe expectations; each row
+   says whether it changed and why, and whether the v2 output still agrees
+   with the candidate answer;
+5. baselines ("first date in the text"; "newer version or based-on means
+   repealed"), paired on agreement with the candidate answer;
+6. subject linking (one fixed rule, no tuning);
+7. identity groups (titles shared by several policies) and conflicts;
+8. the synthetic dev regression set;
+9. per-document field changes against the v1 result file.
 
-Run from the repository root::
+The output holds no corpus text: evidence carries offsets, ``quote_sha256``
+and ``quote_chars``; free-text values (scope, rules, conditions, repealed
+parts) are replaced by their sha256. (The v1 result file holds quotes; it is
+kept unchanged as a frozen result and flagged in the research report.)
 
+Usage (repository root)::
+
+    # candidate 1.0.0 (inputs recovered from Phase 2 commit 1e341cc)
     PYTHONPATH=backend python scripts/eval/policy_intelligence_offline.py \
-        --corpus data/evaluation/v2/candidate_corpus_v1/documents.jsonl \
-        --items data/evaluation/v2/candidate_v1/items.jsonl \
-        --out docs/research/phase5/results/policy_intelligence_v1.json
+        --corpus candidate_corpus_1.0.0_documents.jsonl --items candidate_items_1.0.0.jsonl \
+        --regression-set data/evaluation/v2/policy_intelligence/regression_dev_v1.jsonl \
+        --v1-results docs/research/phase5/results/policy_intelligence_v1.json \
+        --out docs/research/phase5/results/policy_intelligence_v2_inputs-1.0.0.json
+    # candidate 1.1.0 (external corpus text + metadata on the Phase 2 branch)
+    PYTHONPATH=backend python scripts/eval/policy_intelligence_offline.py \
+        --corpus data/external/benchmark_v2/candidate_corpus_v1/texts.jsonl \
+        --corpus-metadata data/evaluation/v2/candidate_corpus_v1/documents.metadata.jsonl \
+        --items data/evaluation/v2/candidate_v1_1/items.jsonl --regression-set ... --out ...
 """
 
 from __future__ import annotations
@@ -53,19 +74,110 @@ from app.policy_intelligence import (
     RelationKind,
     TemporalStatus,
     detect_conflicts,
+    identity_groups,
     parse_as_of,
 )
+from app.policy_intelligence.regression import check_case
 
+REPO = Path(__file__).resolve().parents[2]
 REFERENCE_DATE = date(2026, 12, 11)  # "现在" in candidate questions; recorded in the output
 _DATE = re.compile(r"(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日|(\d{4})-(\d{1,2})-(\d{1,2})")
+KNOWN_INPUTS = {
+    "8f6abd75a38f6aa3644295286c80081bf0d0605f4ba42c84aa1adcc774775344": (
+        "corpus",
+        "candidate corpus 1.0.0 documents.jsonl (text and metadata; Phase 2 commit 1e341cc)",
+    ),
+    "f363045bb4ac1bd08f859a06e744b069382c10fe33cac27b5cc50e3fa5ee0c08": (
+        "corpus",
+        "candidate corpus 1.1.0 external texts.jsonl (text only)",
+    ),
+    "d5a16aa1349657371112b17f070ded8e73d85334e06f9509c5308e162be9101f": (
+        "corpus_metadata",
+        "candidate corpus 1.1.0 documents.metadata.jsonl (no text)",
+    ),
+    "cce39fd529ea8acf87015ad9b00148fdb5addcc30937dc8cb7486fe10d8584ae": (
+        "items",
+        "candidate items 1.0.0",
+    ),
+    "ff9f44540d6e7f36049972d41917837196d9a1a8e0847ba4ab126051a991854f": (
+        "items",
+        "candidate items 1.1.0 (quote_sha256 spans)",
+    ),
+    "48e07aa6e873ff23c50bde454b77bd21438a76760da7beeb19e2bf2369e96edb": (
+        "regression_set",
+        "synthetic policy-intelligence dev regression set v1 (PR #9 round 2)",
+    ),
+    "4d295453319624b813ce7c45beab24b601f9ca3ec6788ae58de0f1a03a679297": (
+        "v1_results",
+        "frozen Phase 5 v1 result file (round 1, commit e903cbe)",
+    ),
+}
+FREE_TEXT_FIELDS = {"scope", "scope_exclusions", "effective_rule", "precedence_rule"}
+FREE_TEXT_KEYS = {"parts", "condition", "rule", "raw"}
 
 
 def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def text_sha(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
 def load_jsonl(path: Path) -> list[dict[str, Any]]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
+
+
+def check_input(path: Path, role: str, allow_unpinned: bool) -> dict[str, Any]:
+    digest = sha256(path)
+    known = KNOWN_INPUTS.get(digest)
+    if known is not None and known[0] != role:
+        raise SystemExit(f"{path} is a pinned {known[0]} file, not {role}")
+    if known is None and not allow_unpinned:
+        raise SystemExit(f"{path}: sha256 {digest} is not a pinned {role} input")
+    return {
+        "file": path.name,
+        "sha256": digest,
+        "pinned": known is not None,
+        "description": known[1] if known else "unpinned",
+    }
+
+
+def load_documents(corpus: Path, metadata: Path | None) -> list[dict[str, Any]]:
+    rows = load_jsonl(corpus)
+    if metadata is None:
+        if rows and "document_kind" not in rows[0]:
+            raise SystemExit("a text-only corpus needs --corpus-metadata")
+        return rows
+    meta = {row["document_id"]: row for row in load_jsonl(metadata)}
+    documents = []
+    for row in rows:
+        info = meta[row["document_id"]]
+        if text_sha(row["text"]) != info["content_sha256"]:
+            raise SystemExit(f"text of {row['document_id']} does not match content_sha256")
+        documents.append({**info, "text": row["text"]})
+    return documents
+
+
+def redact(value: Any) -> Any:
+    """Drop corpus text from an output structure; offsets and hashes stay."""
+
+    if isinstance(value, dict):
+        out: dict[str, Any] = {}
+        for key, item in value.items():
+            if key == "quote" and isinstance(item, str):
+                out["quote_sha256"] = text_sha(item)
+                out["quote_chars"] = len(item)
+            elif key in FREE_TEXT_KEYS and isinstance(item, (str, dict)):
+                out[f"{key}_sha256"] = text_sha(json.dumps(item, ensure_ascii=False))
+            else:
+                out[key] = redact(item)
+        if out.get("field") in FREE_TEXT_FIELDS and "value" in out:
+            out["value_sha256"] = text_sha(json.dumps(out.pop("value"), ensure_ascii=False))
+        return out
+    if isinstance(value, list):
+        return [redact(item) for item in value]
+    return value
 
 
 def wilson(successes: int, total: int, z: float = 1.959964) -> list[float] | None:
@@ -86,7 +198,7 @@ def mcnemar_exact(b: int, c: int) -> float:
         return 1.0
     k = min(b, c)
     tail = sum(math.comb(n, i) for i in range(k + 1)) / 2**n
-    return min(1.0, 2 * tail)
+    return float(min(1.0, 2 * tail))
 
 
 # ---------------------------------------------------------------- probes
@@ -105,6 +217,8 @@ class Probe:
     description: str
     check: Callable[[Context], tuple[bool, str]]
     baseline: Callable[[Context], bool] | None = None
+    changed: str | None = None  # why the v2 expectation differs from v1
+    diverges_from_candidate: bool = False  # v2 output deliberately differs from the answer
 
 
 def fact_is(doc: str, name: str, value: Any, status: FactStatus = FactStatus.STATED):  # type: ignore[no-untyped-def]
@@ -118,6 +232,25 @@ def fact_is(doc: str, name: str, value: Any, status: FactStatus = FactStatus.STA
             for item in fact.evidence
         )
         return ok and cited and bool(fact.evidence), f"{name}={fact.value!r} ({fact.status.value})"
+
+    return check
+
+
+def window_end_is(doc: str, expected: date):  # type: ignore[no-untyped-def]
+    def check(ctx: Context) -> tuple[bool, str]:
+        fact = ctx.by_doc[doc].get("validity_window")
+        if fact is None:
+            return False, "validity_window not derived"
+        ok = fact.value["nominal_end"] == expected and fact.status is FactStatus.DERIVED
+        return ok and len(fact.evidence) == 2, f"nominal_end={fact.value['nominal_end']} (derived)"
+
+    return check
+
+
+def note_contains(title: str, as_of: date, fragment: str):  # type: ignore[no-untyped-def]
+    def check(ctx: Context) -> tuple[bool, str]:
+        notes = ctx.kb.status_as_of(title, as_of).notes
+        return any(fragment in note for note in notes), f"note with {fragment!r}"
 
     return check
 
@@ -165,7 +298,10 @@ def status_is(title: str, as_of: date | str, expected: set[TemporalStatus]):  # 
     return check
 
 
-def all_of(*checks):  # type: ignore[no-untyped-def]
+Check = Callable[["Context"], tuple[bool, str]]
+
+
+def all_of(*checks: Check) -> Check:
     def check(ctx: Context) -> tuple[bool, str]:
         results = [item(ctx) for item in checks]
         return all(ok for ok, _ in results), "; ".join(detail for _, detail in results)
@@ -260,12 +396,19 @@ PROBES = [
     Probe(
         "cand-v1-experts-repeal",
         "temporal_status",
-        "川财采〔2017〕62号 repealed from 2023-10-07 per statement",
+        "川财采〔2017〕62号: repeal reported by an interpretation page -> repeal_unresolved",
         all_of(
-            status_is("川财采〔2017〕62号", date(2023, 10, 7), {S.REPEALED_PER_STATEMENT}),
+            status_is("川财采〔2017〕62号", date(2023, 10, 7), {S.REPEAL_UNRESOLVED}),
+            note_contains("川财采〔2017〕62号", date(2023, 10, 7), "转述"),
             fact_is(EXPERTS, "effective_on", date(2023, 10, 7)),
         ),
         baseline_supersession("评审专家管理实施办法", expected_repealed=True),
+        changed=(
+            "P9-02: v1 expected repealed_per_statement. The source is an interpretation page "
+            "that reports the repeal; the repealing act itself is not in the corpus, so v2 "
+            "returns repeal_unresolved with the evidence"
+        ),
+        diverges_from_candidate=True,
     ),
     Probe(
         "cand-v1-erc-start",
@@ -284,16 +427,22 @@ PROBES = [
         "cand-v1-erc-validity-unanswerable",
         "abstention",
         "validity not stated -> no validity / expiry fact",
-        absent(ERC, "validity_years", "expires_on"),
+        absent(ERC, "validity_years", "validity_period", "validity_window", "expires_on"),
     ),
     Probe(
         "cand-v1-student-aid-expiry",
         "extraction",
-        "expiry 2027-10-09 marked derived (effective + 3 years - 1 day)",
+        "derived validity window, nominal end 2027-10-09; no exact expires_on",
         all_of(
             fact_is(AID, "effective_on", date(2024, 10, 10)),
             fact_is(AID, "validity_years", 3),
-            fact_is(AID, "expires_on", date(2027, 10, 9), FactStatus.DERIVED),
+            window_end_is(AID, date(2027, 10, 9)),
+            absent(AID, "expires_on"),
+        ),
+        changed=(
+            "P9-01: v1 expected a derived exact expires_on 2027-10-09; v2 derives a validity "
+            "window with a nominal end and an unverified counting convention (the candidate "
+            "answer itself says 2027年10月前后, 推算)"
         ),
     ),
     Probe(
@@ -352,12 +501,17 @@ PROBES = [
     Probe(
         "cand-v1-electronics-date",
         "extraction",
-        "issued 2023-08-10 by 工业和信息化部, 财政部",
+        "signed (成文) 2023-08-10 by 工业和信息化部, 财政部; no 印发 date stated",
         all_of(
-            fact_is(ELECTRONICS, "issued_on", date(2023, 8, 10)),
+            fact_is(ELECTRONICS, "signed_on", date(2023, 8, 10)),
+            absent(ELECTRONICS, "issued_on"),
             issuers_include(ELECTRONICS, ["工业和信息化部", "财政部"], exact=True),
         ),
         baseline_first_date(ELECTRONICS, date(2023, 8, 10)),
+        changed=(
+            "P9-01: v1 stored the signature date as issued_on; v2 stores it as signed_on "
+            "(the candidate question asks for the 成文日期)"
+        ),
     ),
     Probe(
         "cand-v1-climate-date-conflict",
@@ -372,12 +526,13 @@ PROBES = [
     Probe(
         "cand-v1-ghg-publisher",
         "extraction",
-        "issued 2022-12-26 by 四川省市场监督管理局",
+        "released (公告发布) 2022-12-26 by 四川省市场监督管理局",
         all_of(
-            fact_is(GHG, "issued_on", date(2022, 12, 26)),
+            fact_is(GHG, "released_on", date(2022, 12, 26)),
             issuers_include(GHG, ["四川省市场监督管理局"], exact=True),
         ),
         baseline_first_date(GHG, date(2022, 12, 26)),
+        changed="P9-01: v1 stored 公告发布 as issued_on; v2 keeps 发布 apart (released_on)",
     ),
     Probe(
         "cand-v1-ghg-start",
@@ -459,7 +614,7 @@ PROBES = [
         "cand-v1-meeting-validity-unanswerable",
         "abstention",
         "validity not stated -> no validity / expiry fact",
-        absent(MEETING, "validity_years", "expires_on"),
+        absent(MEETING, "validity_years", "validity_period", "validity_window", "expires_on"),
     ),
 ]
 
@@ -495,13 +650,12 @@ def integrity(records: list[PolicyRecord], texts: dict[str, str]) -> dict[str, A
             for item in fact.evidence:
                 spans += 1
                 bad_spans += texts[item.document_id][item.start : item.end] != item.quote
-        for item in record.relations:
-            spans += 1
-            bad_spans += texts[item.evidence.document_id][
-                item.evidence.start : item.evidence.end
-            ] != (item.evidence.quote)
-            if item.kind is RelationKind.REPEALS and not re.search(
-                r"废止|失效|停止执行", item.evidence.quote
+        for relation in record.relations:
+            for item in (relation.evidence, *relation.transition):
+                spans += 1
+                bad_spans += texts[item.document_id][item.start : item.end] != item.quote
+            if relation.kind is RelationKind.REPEALS and not re.search(
+                r"废止|失效|停止执行", relation.evidence.quote
             ):
                 repeal_without_verb += 1
     return {
@@ -517,13 +671,13 @@ def region_agreement(
     records: list[PolicyRecord], docs: dict[str, dict[str, Any]]
 ) -> dict[str, Any]:
     expected = {"全国": "national", "四川省": "provincial"}
-    rows = Counter()
+    rows: Counter[str] = Counter()
     for record in records:
         level = record.value("admin_level")
         region = docs[record.document_id].get("region")
         if level is None:
             rows["no_level_extracted"] += 1
-        elif expected.get(region) == level:
+        elif expected.get(str(region)) == level:
             rows["agree"] += 1
         else:
             rows[f"disagree:{region}->{level}"] += 1
@@ -568,23 +722,186 @@ def linking(
     }
 
 
-def git_version() -> str:
-    try:
+def identity_report(records: list[PolicyRecord]) -> list[dict[str, Any]]:
+    return identity_groups(records)
+
+
+def regression(path: Path) -> dict[str, Any]:
+    rows = [row for case in load_jsonl(path) for row in check_case(case)]
+    by_case: dict[str, bool] = {}
+    by_finding: dict[str, list[int]] = {}
+    for row in rows:
+        by_case[row["case_id"]] = by_case.get(row["case_id"], True) and row["pass"]
+        tally = by_finding.setdefault(row["finding"], [0, 0])
+        tally[0] += row["pass"]
+        tally[1] += 1
+    return {
+        "label_status": (
+            "synthetic_regression_only: written after the fixes to encode the v2 design; "
+            "a pass here is by construction and says nothing about generalisation"
+        ),
+        "expectations": len(rows),
+        "expectations_pass": sum(row["pass"] for row in rows),
+        "cases": len(by_case),
+        "cases_pass": sum(by_case.values()),
+        "by_finding": {key: {"pass": a, "n": n} for key, (a, n) in sorted(by_finding.items())},
+        "failures": [row for row in rows if not row["pass"]],
+    }
+
+
+def _flat(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True)
+
+
+def changes_vs_v1(records: list[PolicyRecord], v1_path: Path) -> dict[str, Any]:
+    """Per field: documents whose value was added, removed or changed since v1."""
+
+    old = {row["document_id"]: row for row in json.loads(v1_path.read_text())["records"]}
+    tally: Counter[str] = Counter()
+    rows = []
+    for record in records:
+        before = {name: fact["value"] for name, fact in old[record.document_id]["facts"].items()}
+        after = {name: fact.as_dict()["value"] for name, fact in record.facts.items()}
+        for name in sorted(set(before) | set(after)):
+            if name not in after:
+                change = "removed"
+            elif name not in before:
+                change = "added"
+            elif _flat(before[name]) != _flat(after[name]):
+                change = "changed"
+            else:
+                continue
+            tally[f"{name}:{change}"] += 1
+            if name not in FREE_TEXT_FIELDS:
+                rows.append(
+                    {
+                        "document_id": record.document_id,
+                        "field": name,
+                        "change": change,
+                        "v1": before.get(name),
+                        "v2": after.get(name),
+                    }
+                )
+        old_relations = [
+            (item["kind"], item["target_title"], item["target_number"])
+            for item in old[record.document_id]["relations"]
+        ]
+        new_relations = [
+            (item.kind.value, item.target_title, item.target_number) for item in record.relations
+        ]
+        if old_relations != new_relations:
+            tally["relations:changed"] += 1
+        for item in record.relations:
+            if item.kind is RelationKind.REPEALS:
+                tally[f"repeal:{item.modality.value}:{item.scope.value}"] += 1
+    return {"counts": dict(sorted(tally.items())), "rows": rows}
+
+
+def lineage() -> dict[str, Any]:
+    def git(*args: str) -> str:
         return subprocess.run(
-            ["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True, check=True
+            ["git", *args], cwd=REPO, capture_output=True, text=True, check=False
         ).stdout.strip()
-    except (OSError, subprocess.CalledProcessError):
-        return "unknown"
+
+    return {
+        "commit": git("rev-parse", "HEAD") or None,
+        "dirty": bool(git("status", "--porcelain", "--", "backend/app", "scripts/eval")),
+    }
+
+
+def run_probes(ctx: Context) -> dict[str, Any]:
+    rows: list[dict[str, Any]] = []
+    for probe in PROBES:
+        assert probe.item_id in ctx.items, probe.item_id
+        ok, detail = probe.check(ctx)
+        agrees = ok and not probe.diverges_from_candidate
+        base = None if probe.baseline is None else bool(probe.baseline(ctx))
+        rows.append(
+            {
+                "item_id": probe.item_id,
+                "capability": probe.capability,
+                "probe": probe.description,
+                "expectation_changed_in_v2": probe.changed,
+                "pass": ok,
+                "agrees_with_candidate_answer": agrees,
+                "detail": detail,
+                "baseline_agrees_with_candidate_answer": base,
+            }
+        )
+    by_capability: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        entry = by_capability.setdefault(row["capability"], {"n": 0, "pass": 0})
+        entry["n"] += 1
+        entry["pass"] += row["pass"]
+    for entry in by_capability.values():
+        entry["ci95"] = wilson(entry["pass"], entry["n"])
+    unchanged = [row for row in rows if row["expectation_changed_in_v2"] is None]
+    paired = [row for row in rows if row["baseline_agrees_with_candidate_answer"] is not None]
+    b = sum(
+        1
+        for row in paired
+        if row["agrees_with_candidate_answer"] and not row["baseline_agrees_with_candidate_answer"]
+    )
+    c = sum(
+        1
+        for row in paired
+        if row["baseline_agrees_with_candidate_answer"] and not row["agrees_with_candidate_answer"]
+    )
+    passed = sum(row["pass"] for row in rows)
+    agree = sum(row["agrees_with_candidate_answer"] for row in rows)
+    return {
+        "n": len(rows),
+        "pass": passed,
+        "pass_rate": round(passed / len(rows), 4),
+        "ci95": wilson(passed, len(rows)),
+        "unchanged_expectations": {
+            "n": len(unchanged),
+            "pass": sum(row["pass"] for row in unchanged),
+        },
+        "changed_expectations": [
+            {"item_id": row["item_id"], "why": probe.changed, "pass": row["pass"]}
+            for row, probe in zip(rows, PROBES, strict=True)
+            if probe.changed is not None
+        ],
+        "agrees_with_candidate_answer": {"n": len(rows), "agree": agree},
+        "by_capability": by_capability,
+        "paired_with_baseline_on_candidate_agreement": {
+            "n": len(paired),
+            "system_agree": sum(row["agrees_with_candidate_answer"] for row in paired),
+            "baseline_agree": sum(
+                bool(row["baseline_agrees_with_candidate_answer"]) for row in paired
+            ),
+            "system_only": b,
+            "baseline_only": c,
+            "mcnemar_exact_p": round(mcnemar_exact(b, c), 6),
+        },
+        "rows": rows,
+    }
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--corpus", type=Path, required=True)
+    parser.add_argument("--corpus-metadata", type=Path)
     parser.add_argument("--items", type=Path, required=True)
+    parser.add_argument("--regression-set", type=Path, required=True)
+    parser.add_argument("--v1-results", type=Path)
     parser.add_argument("--out", type=Path)
+    parser.add_argument("--allow-unpinned", action="store_true")
     args = parser.parse_args()
 
-    docs_list = load_jsonl(args.corpus)
+    inputs = {
+        "corpus": check_input(args.corpus, "corpus", args.allow_unpinned),
+        "items": check_input(args.items, "items", args.allow_unpinned),
+        "regression_set": check_input(args.regression_set, "regression_set", args.allow_unpinned),
+    }
+    if args.corpus_metadata:
+        inputs["corpus_metadata"] = check_input(
+            args.corpus_metadata, "corpus_metadata", args.allow_unpinned
+        )
+    if args.v1_results:
+        inputs["v1_results"] = check_input(args.v1_results, "v1_results", args.allow_unpinned)
+    docs_list = load_documents(args.corpus, args.corpus_metadata)
     docs = {doc["document_id"]: doc for doc in docs_list}
     texts = {doc_id: doc["text"] for doc_id, doc in docs.items()}
     items_list = load_jsonl(args.items)
@@ -604,35 +921,7 @@ def main() -> None:
     extraction_ms = (time.perf_counter() - started) * 1000
     kb = PolicyKnowledgeBase(records)
     ctx = Context(kb, {record.document_id: record for record in records}, texts, items)
-
-    probe_rows = []
-    for probe in PROBES:
-        assert probe.item_id in items, probe.item_id
-        ok, detail = probe.check(ctx)
-        base = None if probe.baseline is None else bool(probe.baseline(ctx))
-        probe_rows.append(
-            {
-                "item_id": probe.item_id,
-                "capability": probe.capability,
-                "question": items[probe.item_id]["question"],
-                "candidate_answer_points": items[probe.item_id]["expected_answer_points"],
-                "probe": probe.description,
-                "pass": ok,
-                "detail": detail,
-                "baseline_pass": base,
-            }
-        )
-    by_capability: dict[str, dict[str, Any]] = {}
-    for row in probe_rows:
-        entry = by_capability.setdefault(row["capability"], {"n": 0, "pass": 0})
-        entry["n"] += 1
-        entry["pass"] += row["pass"]
-    for entry in by_capability.values():
-        entry["ci95"] = wilson(entry["pass"], entry["n"])
-    paired = [row for row in probe_rows if row["baseline_pass"] is not None]
-    b = sum(1 for row in paired if row["pass"] and not row["baseline_pass"])
-    c = sum(1 for row in paired if row["baseline_pass"] and not row["pass"])
-    passed = sum(row["pass"] for row in probe_rows)
+    probes = run_probes(ctx)
 
     policy_items = [
         item
@@ -642,54 +931,54 @@ def main() -> None:
     ]
     conflicts = detect_conflicts(records)
     result = {
-        "experiment": "policy_intelligence_offline",
-        "code_version": git_version(),
+        "experiment": "policy_intelligence_offline_v2",
+        "lineage": lineage(),
         "extractor": extractor.name,
         "reference_date_for_now": REFERENCE_DATE.isoformat(),
-        "inputs": {
-            "corpus": {"file": args.corpus.name, "sha256": sha256(args.corpus), "docs": len(docs)},
-            "items": {"file": args.items.name, "sha256": sha256(args.items), "items": len(items)},
-        },
+        "inputs": inputs,
+        "documents": len(docs),
+        "items": len(items),
         "label_status": (
             "candidate labels authored by an AI assistant; not independently human-verified; "
-            "development results only"
+            "development results only. Probes are in-sample checks written against these "
+            "items: not entailment, not generalisation, not gold."
         ),
+        "redistribution": "no corpus text: quotes and free-text values are sha256 only",
+        "external_model_calls": 0,
         "extraction_ms_total": round(extraction_ms, 1),
         "coverage": coverage(records),
         "integrity": integrity(records, texts),
         "region_agreement": region_agreement(records, docs),
-        "conflicts_in_corpus": [conflict.as_dict() for conflict in conflicts],
-        "probes": {
-            "n": len(probe_rows),
-            "pass": passed,
-            "pass_rate": round(passed / len(probe_rows), 4),
-            "ci95": wilson(passed, len(probe_rows)),
-            "by_capability": by_capability,
-            "paired_with_baseline": {
-                "n": len(paired),
-                "system_pass": sum(row["pass"] for row in paired),
-                "baseline_pass": sum(bool(row["baseline_pass"]) for row in paired),
-                "system_only": b,
-                "baseline_only": c,
-                "mcnemar_exact_p": round(mcnemar_exact(b, c), 6),
-            },
-            "rows": probe_rows,
-        },
+        "identity_groups": identity_report(records),
+        "conflicts_in_corpus": redact([conflict.as_dict() for conflict in conflicts]),
+        "probes": probes,
         "subject_linking": linking(kb, policy_items, records),
-        "records": [record.as_dict() for record in records],
+        "regression_set": regression(args.regression_set),
+        "changes_vs_v1": (
+            None if args.v1_results is None else changes_vs_v1(records, args.v1_results)
+        ),
+        "records": redact([record.as_dict() for record in records]),
     }
-    text = json.dumps(result, ensure_ascii=False, indent=2)
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)
-        args.out.write_text(text + "\n", encoding="utf-8")
+        args.out.write_text(json.dumps(result, ensure_ascii=False, indent=1) + "\n", "utf-8")
     summary = {key: result[key] for key in ("coverage", "integrity", "region_agreement")}
-    summary["probes"] = {k: v for k, v in result["probes"].items() if k != "rows"}
+    summary["probes"] = {k: v for k, v in probes.items() if k != "rows"}
     summary["linking"] = {k: v for k, v in result["subject_linking"].items() if k != "per_item"}
+    summary["regression_set"] = {
+        k: v for k, v in result["regression_set"].items() if k != "failures"
+    }
+    summary["identity_groups"] = len(result["identity_groups"])
     summary["conflicts"] = len(conflicts)
-    print(json.dumps(summary, ensure_ascii=False, indent=2))
-    for row in probe_rows:
+    if result["changes_vs_v1"] is not None:
+        summary["changes_vs_v1"] = result["changes_vs_v1"]["counts"]
+    print(json.dumps(summary, ensure_ascii=False, indent=1))
+    for row in probes["rows"]:
         print(
-            ("PASS" if row["pass"] else "FAIL"), row["baseline_pass"], row["item_id"], row["detail"]
+            "PASS" if row["pass"] else "FAIL",
+            "changed" if row["expectation_changed_in_v2"] else "-",
+            row["item_id"],
+            row["detail"],
         )
 
 
