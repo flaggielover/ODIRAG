@@ -127,7 +127,7 @@ def test_document_attribution_is_not_treated_as_a_legal_relation() -> None:
     gate = EvidenceSufficiencyGate()
     hit = _hit(
         "miit",
-        "为落实有关法律法规要求，现组织开展移动互联网应用程序备案工作。",
+        "为落实有关法律法规要求，决定组织开展移动互联网应用程序备案工作。",
         title="工业和信息化部关于开展移动互联网应用程序备案工作的通知",
     )
 
@@ -248,7 +248,7 @@ def test_scope_semantic_binding_still_rejects_a_distinct_wrong_target() -> None:
     gate = EvidenceSufficiencyGate()
     hit = _hit(
         "engineering",
-        "工程研究中心管理办法规范四川省工程研究中心建设及运行管理。",
+        "工程研究中心管理办法适用于四川省内工程研究中心的建设及运行管理。",
         title="工程研究中心管理办法",
     )
 
@@ -325,14 +325,14 @@ def test_negative_scope_claim_requires_explicit_negative_evidence() -> None:
 def test_formal_addressee_list_is_supported_as_scope() -> None:
     gate = EvidenceSufficiencyGate()
     content = (
-        "工业和信息化质量工作通知的适用对象包括各省、自治区、直辖市及计划单列市"
+        "工业和信息化质量工作通知的适用对象包括各市（州）、县（市、区）及开发区"
         "工业和信息化主管部门，以及有关行业协会。"
     )
 
     decision = gate.validate_answer(
         query="工业和信息化质量工作通知的适用对象是什么？",
         answer=(
-            "通知的适用对象包括各省、自治区、直辖市及计划单列市工业和信息化"
+            "通知的适用对象包括各市（州）、县（市、区）及开发区工业和信息化"
             "主管部门，以及有关行业协会。"
         ),
         cited_hits=[_hit("addressee", content, title="工业和信息化质量工作通知")],
@@ -558,16 +558,15 @@ def test_supported_legal_basis_accepts_an_equivalent_evidence_anchor() -> None:
     gate = EvidenceSufficiencyGate()
     hit = _hit(
         "legal-basis",
-        "为落实《中华人民共和国反电信网络诈骗法》"
-        "《互联网信息服务管理办法》等法律法规要求，现组织开展APP备案工作。",
+        "为落实《甲国网络安全示范法》"
+        "《乙类信息服务管理办法》等法律法规要求，部署开展APP备案工作。",
         title="移动互联网应用程序备案工作的通知",
     )
 
     decision = gate.validate_answer(
         query="移动互联网应用程序备案工作的通知首先明确了什么事项？",
         answer=(
-            "文件指出备案工作的法律法规依据是《中华人民共和国反电信网络诈骗法》"
-            "和《互联网信息服务管理办法》。"
+            "文件指出备案工作的法律法规依据是《甲国网络安全示范法》" "和《乙类信息服务管理办法》。"
         ),
         cited_hits=[hit],
     )
@@ -754,9 +753,9 @@ def test_scope_can_bind_title_entity_to_an_explicit_scope_section() -> None:
             "各省相关部门要根据工作实际认真组织实施，推动各项政策措施落地见效。",
         ),
         (
-            "《再生材料应用推广行动方案》的文件编号是什么？",
-            "根据《再生材料应用推广行动方案》正文内容，文件编号为发改环资〔2025〕1681号。",
-            "关于印发《再生材料应用推广行动方案》的通知 发改环资〔2025〕1681号。",
+            "《丁类材料推广行动方案》的文件编号是什么？",
+            "根据《丁类材料推广行动方案》正文内容，文件编号为丁发改环资〔2025〕16号。",
+            "关于印发《丁类材料推广行动方案》的通知 丁发改环资〔2025〕16号。",
         ),
         (
             "实施细则总则明确了哪些事项？",

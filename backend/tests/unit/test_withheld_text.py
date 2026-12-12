@@ -205,3 +205,76 @@ def test_tools_fall_back_to_the_withheld_view_only_for_fields_it_keeps(tmp_path:
         readable_source(original, REPO, ("question", "expected_answer"))
     unrelated = tmp_path / "other.json"
     assert readable_source(unrelated, REPO, ("expected_answer",)) == unrelated
+
+
+def _withheld_text_tool() -> ModuleType:
+    path = REPO / "scripts/governance/withheld_text.py"
+    spec = importlib.util.spec_from_file_location("withheld_text", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_restore_is_never_implicit() -> None:
+    # round 4: restoring unreleased text needs an explicit statement of authorisation
+    tool = _withheld_text_tool()
+    for argv in (["restore"], ["restore", "--from-git"], ["restore", "--write-texts"]):
+        with pytest.raises(SystemExit) as refused:
+            tool.main(argv)
+        assert refused.value.code == 2
+
+
+def _strings(value: object) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [s for key, item in value.items() for s in [key, *_strings(item)]]
+    if isinstance(value, list):
+        return [s for item in value for s in _strings(item)]
+    return []
+
+
+def test_no_tracked_file_holds_a_withheld_value() -> None:
+    """Hash-only guard: no committed JSON value or Python string is a withheld text."""
+
+    import ast
+
+    listed = subprocess.run(
+        ["git", "-C", str(REPO), "ls-files", "-z"], capture_output=True, check=False
+    )
+    if listed.returncode != 0:
+        pytest.skip("not a git checkout: the tracked file list is unavailable")
+    withheld: set[str] = set()
+    for artifact in load_registry(REGISTRY.read_text(encoding="utf-8")):
+        raw = (REPO / artifact.withheld_path).read_text(encoding="utf-8")
+        withheld.update(
+            token.value[len(PLACEHOLDER_PREFIX) :]
+            for token in string_tokens(raw)
+            if token.value.startswith(PLACEHOLDER_PREFIX)
+        )
+    assert len(withheld) >= 90
+    leaks: dict[str, int] = {}
+    for name in listed.stdout.decode("utf-8").split("\0"):
+        path = REPO / name
+        if not name or not path.is_file():
+            continue
+        if name.endswith(".json"):
+            strings = _strings(json.loads(path.read_text(encoding="utf-8")))
+        elif name.endswith(".jsonl"):
+            lines = path.read_text(encoding="utf-8").splitlines()
+            strings = [s for line in lines if line.strip() for s in _strings(json.loads(line))]
+        elif name.endswith(".py"):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            strings = [
+                node.value
+                for node in ast.walk(tree)
+                if isinstance(node, ast.Constant) and isinstance(node.value, str)
+            ]
+        else:
+            continue
+        found = {_sha(text) for text in strings} & withheld
+        if found:
+            leaks[name] = len(found)
+    assert not leaks, f"withheld texts found in tracked files: {leaks}"

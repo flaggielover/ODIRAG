@@ -8,12 +8,19 @@ texts files are git-ignored; nothing this tool writes outside the withheld files
 Restoring makes every historical tool work unchanged (legacy import, audits, the Phase 2
 candidate builders), because the original file is reproduced byte for byte and hash-checked.
 
+Restoring is never automatic. No CI job, setup step, test or other tool calls it, and it needs
+``--authorized-local-use``: the person running it states that the project owner has authorised
+local use of the unreleased text. The restored files stay local (git-ignored). Publishing them
+needs the release preconditions in ``docs/governance/DATA_GOVERNANCE.md`` (redistribution basis,
+legal review and privacy review), none of which this flag stands for.
+
 Usage (repository root)::
 
     # bring the originals back from git history (needs the commit, e.g. a full clone)
-    PYTHONPATH=backend python scripts/governance/withheld_text.py restore --from-git
+    PYTHONPATH=backend python scripts/governance/withheld_text.py restore --from-git \
+        --authorized-local-use
     # or from local texts files previously written with --write-texts
-    PYTHONPATH=backend python scripts/governance/withheld_text.py restore
+    PYTHONPATH=backend python scripts/governance/withheld_text.py restore --authorized-local-use
     # check the committed withheld files, and the originals if present
     PYTHONPATH=backend python scripts/governance/withheld_text.py verify
     # regenerate the withheld files from local originals (owner-side)
@@ -134,11 +141,21 @@ def main(argv: list[str] | None = None) -> int:
         help="read the originals from git (default: the registry's commit)",
     )
     rest.add_argument("--write-texts", action="store_true", help="also write the texts files")
+    rest.add_argument(
+        "--authorized-local-use",
+        action="store_true",
+        help="required: the owner has authorised local use of the unreleased text",
+    )
     held = sub.add_parser("withhold", help="regenerate the withheld files from local originals")
     held.add_argument("--write-texts", action="store_true")
     sub.add_parser("verify", help="check withheld files and any local originals")
     parser.add_argument("--only", action="append", help="limit to these artifact names")
     args = parser.parse_args(argv)
+    if args.command == "restore" and not args.authorized_local_use:
+        parser.error(
+            "restore needs --authorized-local-use: the restored text has no confirmed "
+            "redistribution basis and stays local (docs/governance/DATA_GOVERNANCE.md)"
+        )
     artifacts = load_registry(REGISTRY.read_text(encoding="utf-8"))
     if args.only:
         artifacts = [artifact for artifact in artifacts if artifact.name in set(args.only)]

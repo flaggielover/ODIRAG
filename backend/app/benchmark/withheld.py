@@ -239,7 +239,8 @@ def readable_source(
             if blocked:
                 raise WithheldTextError(
                     f"{artifact.original_path} is withheld and {blocked} are needed; restore it "
-                    "with scripts/governance/withheld_text.py"
+                    "locally with scripts/governance/withheld_text.py restore "
+                    "--authorized-local-use (owner authorisation required; never automatic)"
                 )
             return repo / artifact.withheld_path
     return path
