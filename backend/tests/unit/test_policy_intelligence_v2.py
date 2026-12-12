@@ -7,7 +7,10 @@ wording, so the tests check the rule rather than one string.
 
 from __future__ import annotations
 
+import json
 from datetime import date
+from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -28,6 +31,7 @@ from app.policy_intelligence.extraction import (
     cn_number,
     jurisdiction,
 )
+from app.policy_intelligence.regression import check_case
 from app.policy_intelligence.render import render_fact, render_status
 
 X = PolicyFactExtractor()
@@ -131,6 +135,20 @@ def test_effect_modality(text: str, field: str, modality: str) -> None:
     assert fact.attributes["modality"] == modality
     if modality != "definite":
         assert record.get("effective_on") is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # found on the real corpus: 若干措施 is a title word, 已经…同意印发 a completed approval
+        "《若干措施》（以下简称《若干措施》）已经省政府领导同意印发，自2025年7月25日起实施。",
+        "《甲办法》 经省政府同意，本办法自2025年7月25日起实施。",
+    ],
+)
+def test_completed_approval_and_title_words_are_not_conditions(text: str) -> None:
+    title = "《若干措施》" if "若干" in text else "《甲办法》"
+    fact = rec(text, title=title).get("effective_on")
+    assert fact is not None and fact.attributes["modality"] == "definite"
 
 
 def test_draft_title_makes_every_effect_proposed() -> None:
@@ -453,3 +471,29 @@ def test_extractor_version_and_default_off() -> None:
 
     assert X.name == "policy-facts-v2"
     assert PolicyIntelligenceConfig().enabled is False
+
+
+# ------------------------------------------------------ P9-04 regression set
+REGRESSION_SET = (
+    Path(__file__).resolve().parents[3]
+    / "data/evaluation/policy_intelligence/regression_dev_v1.jsonl"
+)
+
+
+def _cases() -> list[dict[str, Any]]:
+    lines = REGRESSION_SET.read_text(encoding="utf-8").splitlines()
+    return [json.loads(line) for line in lines if line]
+
+
+def test_regression_set_is_marked_synthetic() -> None:
+    cases = _cases()
+    assert len(cases) >= 20 and len({case["case_id"] for case in cases}) == len(cases)
+    for case in cases:
+        assert case["label_status"].startswith("synthetic_regression_only")
+        assert case["finding"] in {"P9-01", "P9-02", "P9-03"}
+
+
+@pytest.mark.parametrize("case", _cases(), ids=lambda case: case["case_id"])
+def test_regression_case(case: dict[str, Any]) -> None:
+    failed = [row for row in check_case(case) if not row["pass"]]
+    assert not failed, failed
