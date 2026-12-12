@@ -388,7 +388,7 @@ def test_adjudication_workflow_records_decided_labels_and_rejects_self_adjudicat
     forged = adjudication_packet([candidate], "lead")
     forged["adjudicator_id"] = "a1"  # an edited packet must not slip through either
     forged["tasks"][0]["decision"].update(verdict="PASS", rationale="mine")
-    with pytest.raises(AnnotationError, match="adjudicator also annotated"):
+    with pytest.raises(AnnotationError, match=r"adjudicator must not be one of the item"):
         apply_adjudications([candidate], forged)
     packet = adjudication_packet([candidate], "lead")
     assert packet["schema"] == ADJUDICATION_SCHEMA

@@ -34,7 +34,7 @@ from app.benchmark.schema import (
     Annotation,
     BenchmarkItem,
     EvidenceSpan,
-    adjudication_verdict_error,
+    annotation_integrity_errors,
     annotations_disagree,
     disagreeing_label_fields,
     label_value,
@@ -149,7 +149,13 @@ def merge_annotations(
             except ValueError as exc:
                 raise AnnotationError(f"{item.item_id}: invalid judgement: {exc}") from exc
             item.annotations.append(annotation)
-    return [by_id[item.item_id] for item in items]
+    merged = []
+    for item in items:
+        try:
+            merged.append(revalidated(by_id[item.item_id]))
+        except ValueError as exc:
+            raise AnnotationError(f"{item.item_id}: merged item is invalid: {exc}") from exc
+    return merged
 
 
 def disagreeing_fields(item: BenchmarkItem) -> list[str]:
@@ -197,14 +203,9 @@ def apply_adjudications(
             raise AnnotationError(f"unknown item {task.get('item_id')!r}")
         if item.adjudication is not None:
             raise AnnotationError(f"{item.item_id}: already adjudicated")
-        if adjudicator_id in {a.annotator_id for a in item.annotations}:
-            raise AnnotationError(f"{item.item_id}: adjudicator also annotated this item")
-        verdict_error = adjudication_verdict_error(item.annotations, str(decision["verdict"]))
-        if verdict_error is not None:
-            raise AnnotationError(f"{item.item_id}: {verdict_error}")
         resolved = [field for field in _DECISION_FIELDS if decision.get(field) is not None]
         try:
-            item.adjudication = Adjudication(
+            adjudication = Adjudication(
                 adjudicator_id=adjudicator_id,
                 verdict=decision["verdict"],
                 rationale=decision.get("rationale") or "",
@@ -214,7 +215,13 @@ def apply_adjudications(
             )
         except ValueError as exc:
             raise AnnotationError(f"{item.item_id}: invalid decision: {exc}") from exc
-        _apply_labels(item, item.adjudication)
+        # The same record-integrity rule the schema applies to every item,
+        # checked before the item is touched (round 6).
+        integrity = annotation_integrity_errors(item.annotations, adjudication)
+        if integrity:
+            raise AnnotationError(f"{item.item_id}: {'; '.join(integrity)}")
+        item.adjudication = adjudication
+        _apply_labels(item, adjudication)
         try:
             by_id[item.item_id] = revalidated(item)
         except ValueError as exc:

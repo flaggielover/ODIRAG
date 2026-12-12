@@ -373,3 +373,50 @@ Legacy 集，预测 should_refuse（多数类 0.90）：
   - 把哈希固定值临时换成合成映射的摘要后，授权路径能正确加载合成文件。
   - help 和 README 中，每条读取完整答案要点的命令都带有授权参数，并写明“不是法律授权”。
 
+## 12. 第六轮：标注记录一致性与晋升约束分离
+
+### 12.1 问题
+
+§11.1 的修复只放在 `promotion_errors()` 里，而这个函数在条目既不是 accepted、也不在 test 时提前返回。结果：
+
+- accepted/test 条目会拒绝越权仲裁；
+- dev/train 的 candidate 或 rejected 条目，在 schema 构造、直接加载 JSON 和 CLI `check` 时，仍然**接受**改写一致 verdict 的仲裁记录；
+- `apply-adjudications` 对同样的操作却会拒绝。
+
+同一种仲裁记录，在不同入口得到不同结论。
+
+修复前复现（旧 HEAD `a162190`，合成数据）：REJECT+REJECT→PASS、PASS+PASS→REJECT、FIX+FIX→PASS 三种情况，在 dev/candidate 和 dev/rejected 下，构造、JSON 加载、CLI `check` 全部接受，只有 `apply_adjudications` 拒绝；accepted/test 下四个入口都拒绝。
+
+### 12.2 不变量
+
+两类性质不同的约束分开实现：
+
+- **A. 记录一致性**（`annotation_integrity_errors(annotations, adjudication)`），适用于**所有** split/status：
+  1. 同一标注者只能有一条标注（与 `merge_annotations` 的现有规定一致）；
+  2. 仲裁记录必须有它所仲裁的标注；
+  3. 仲裁者不能是该题的标注者；
+  4. 标注者 verdict 一致时，仲裁必须沿用该 verdict；只有 verdict 本身存在分歧时，独立仲裁者才能决定 verdict。
+- **B. 晋升约束**（`promotion_errors(item)`），只在条目声明 accepted 或放入 test 时检查：
+  - 非独立来源不能进入 test，test 必须是 accepted；
+  - 需要两名不同标注者；
+  - 有分歧必须经仲裁逐项决定；
+  - 最终 verdict 不能是 REJECT；
+  - 最终标签必须等于共识值或仲裁值。
+- `item_rule_errors(item)` = A + B。`BenchmarkItem` 的校验器调用它，因此构造、`load_items`、CLI `check`、`items_to_jsonl` 写出都走这条路径。`apply_adjudications` 在修改条目之前，先对拟写入的仲裁记录调用 A，再整体重新校验。`merge_annotations` 现在也会重新校验合并结果。`splits._test_eligible` 改用 A + B，因为 `model_copy` 会跳过校验器。
+- 不强制未完成标注的候选满足 accepted 的要求：无标注、单人标注、有分歧但尚未仲裁的 candidate 照常可以保存。一致 REJECT 的题可以作为被拒绝的候选保存，但不能晋级，也不能被仲裁改成 PASS。
+- 不在本轮范围内、也没有改动的：verdict 以外字段的仲裁规则，仍按原有晋升约束检查（有分歧的字段必须由仲裁决定，最终标签等于共识值或仲裁值）。
+
+### 12.3 验证
+
+- 新增 `backend/tests/unit/test_benchmark_adjudication_integrity.py`，共 350 个参数化用例：
+  - 合法的 split/status 组合共 7 种：train、dev 各配 candidate、accepted、rejected，加上 test/accepted；
+  - 标注组合：REJECT+REJECT、PASS+PASS、FIX+FIX、PASS+REJECT；
+  - 其他字段：一致、答案要点分歧、证据分歧；
+  - 仲裁：无、合法、改写一致 verdict、非独立仲裁者；
+  - 入口：schema 构造、`load_items`、CLI `check`、`apply_adjudications`、CLI `apply-adjudications`。
+  - 断言：各入口给出的 A 类结论相同，且与直接调用 `annotation_integrity_errors` 一致；不声明晋升的条目只要记录自洽就一律接受；工作流被拒绝时不生成输出文件。
+  - 另外覆盖：重复标注者、无标注的仲裁记录、`merge_annotations` 拒绝重复标注、`_test_eligible` 识别被 `model_copy` 伪造的仲裁记录。已跟踪的 candidate_v1_1 和 legacy_phase_j 数据仍能加载，重新序列化逐字节相同，哈希与 manifest 一致。
+- 修复前，旧代码上这组测试有 156 个失败。旧代码没有 `annotation_integrity_errors`，运行时用返回空列表的桩代替；关键证据仍是 §12.1 的复现表。
+- 修复后，本分支全量测试：1405 passed / 10 skipped / 6 xfailed。
+- 已有测试只改了一处：`apply_adjudications` 拒绝非独立仲裁者时，报错文字统一为 schema 的 `the adjudicator must not be one of the item's annotators`，拒绝行为不变。
+- B6-07-R 的授权机制没有改动。

@@ -245,7 +245,7 @@ class BenchmarkItem(BaseModel):
             parse_iso_date(self.published_on, what=f"{self.item_id}: published_on")
         # One rule set for every entry point: the constructor, ``load_items``
         # (direct JSON), the CLI and the annotation workflow all end here.
-        errors = promotion_errors(self)
+        errors = item_rule_errors(self)
         if errors:
             raise ValueError("; ".join(errors))
         if self.status is ItemStatus.ACCEPTED:
@@ -377,8 +377,7 @@ def adjudication_verdict_error(
 
     An adjudicator decides a verdict only when the annotators' verdicts differ;
     when they agree, the adjudicator may settle other disputed fields but must
-    keep that verdict. One rule for the schema, ``load_items`` and the
-    ``apply-adjudications`` workflow.
+    keep that verdict.
     """
 
     unanimous = unanimous_verdict(annotations)
@@ -390,18 +389,62 @@ def adjudication_verdict_error(
     return None
 
 
+def annotation_integrity_errors(
+    annotations: list[Annotation], adjudication: Adjudication | None
+) -> list[str]:
+    """Why the annotation and adjudication records contradict themselves.
+
+    These rules are about the records, not about promotion, so they hold for
+    every item whatever its split or status (round 6): a ``dev`` candidate or
+    a rejected item may be unannotated or half-annotated, but the records it
+    does carry must be coherent.
+
+    * One judgement per annotator (``merge_annotations`` refuses a second one).
+    * An adjudication settles annotations: it needs at least one to settle.
+    * The adjudicator is independent: not one of the item's annotators.
+    * The adjudication keeps a unanimous verdict; only a real verdict split
+      lets the adjudicator decide the verdict (B6-02-R).
+
+    Empty means coherent. One rule for the constructor, ``load_items``, the
+    CLI ``check`` and the ``apply-adjudications`` workflow.
+    """
+
+    errors: list[str] = []
+    annotators = [a.annotator_id for a in annotations]
+    if len(set(annotators)) != len(annotators):
+        errors.append("an annotator judged the item more than once")
+    if adjudication is None:
+        return errors
+    if not annotations:
+        errors.append("an adjudication needs the annotations it settles")
+        return errors
+    if adjudication.adjudicator_id in annotators:
+        errors.append("the adjudicator must not be one of the item's annotators")
+    verdict_error = adjudication_verdict_error(annotations, adjudication.verdict)
+    if verdict_error is not None:
+        errors.append(verdict_error)
+    return errors
+
+
+def is_promotion(item: BenchmarkItem) -> bool:
+    """The item claims ``accepted`` status or a place in ``test``."""
+
+    return item.status is ItemStatus.ACCEPTED or item.split is Split.TEST
+
+
 def promotion_errors(item: BenchmarkItem) -> list[str]:
     """Why ``item`` may not be ``accepted`` or placed in ``test`` (empty: it may).
 
+    Only checked when the item claims either (:func:`is_promotion`); the
+    record-integrity rules of :func:`annotation_integrity_errors` are separate
+    and apply to every item (:func:`item_rule_errors` runs both).
+
     * Non-independent provenance (synthetic, LLM-generated, legacy) never
       enters ``test``; ``test`` items must be ``accepted``.
-    * ``accepted`` needs two distinct annotators; the adjudicator, when there
-      is one, must not be one of them.
+    * ``accepted`` needs two distinct annotators.
     * Any disagreement on a label field needs an adjudication that decides it.
-      Verdict agreement is checked on its own: when the annotators' verdicts
-      agree, an adjudication (opened by a dispute on another field) must keep
-      that verdict, so a unanimous REJECT can never become PASS (B6-02-R).
-    * The final verdict (consensus or adjudication) must not be REJECT.
+    * The final verdict (consensus or adjudication) must not be REJECT: a
+      unanimous REJECT stays a recorded, rejected candidate.
     * Every final label of the item (refusal, evidence chunks, evidence spans,
       question type, answer points) must equal the consensus or adjudicated
       value; a label no annotator or adjudicator gave is not supported.
@@ -417,13 +460,11 @@ def promotion_errors(item: BenchmarkItem) -> list[str]:
             )
         if item.status is not ItemStatus.ACCEPTED:
             errors.append(f"{prefix} test items must be accepted")
-    if item.status is not ItemStatus.ACCEPTED and item.split is not Split.TEST:
+    if not is_promotion(item):
         return errors
     annotations = item.annotations
-    annotators = [a.annotator_id for a in annotations]
-    if len(set(annotators)) != len(annotators):
-        errors.append(f"{prefix} an annotator judged the item more than once")
-    if len(set(annotators)) < 2:
+    annotators = {a.annotator_id for a in annotations}
+    if len(annotators) < 2:
         errors.append(f"{prefix} accepted and test items need two independent annotators")
         return errors
     disagreement = disagreeing_label_fields(annotations)
@@ -433,12 +474,6 @@ def promotion_errors(item: BenchmarkItem) -> list[str]:
             f"{prefix} annotator disagreement requires adjudication ({', '.join(disagreement)})"
         )
         return errors
-    if adjudication is not None:
-        if adjudication.adjudicator_id in annotators:
-            errors.append(f"{prefix} the adjudicator must not be one of the item's annotators")
-        verdict_error = adjudication_verdict_error(annotations, adjudication.verdict)
-        if verdict_error is not None:
-            errors.append(f"{prefix} {verdict_error}")
     final_verdict = adjudication.verdict if adjudication is not None else annotations[0].verdict
     if final_verdict == "REJECT":
         errors.append(f"{prefix} the final verdict is REJECT")
@@ -458,6 +493,18 @@ def promotion_errors(item: BenchmarkItem) -> list[str]:
         if actual != supported:
             errors.append(f"{prefix} final {field} is not the consensus or adjudicated value")
     return errors
+
+
+def item_rule_errors(item: BenchmarkItem) -> list[str]:
+    """Every annotation rule ``item`` breaks: record integrity (always) and
+    promotion (when it claims ``accepted`` or ``test``)."""
+
+    prefix = f"{item.item_id}:"
+    integrity = [
+        f"{prefix} {error}"
+        for error in annotation_integrity_errors(item.annotations, item.adjudication)
+    ]
+    return integrity + promotion_errors(item)
 
 
 class BenchmarkManifest(BaseModel):

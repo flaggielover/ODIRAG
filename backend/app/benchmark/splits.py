@@ -23,8 +23,8 @@ from app.benchmark.schema import (
     FREEFORM_TEMPLATE,
     BenchmarkItem,
     Split,
+    item_rule_errors,
     parse_iso_date,
-    promotion_errors,
 )
 from app.benchmark.text import jaccard, shingles
 
@@ -195,7 +195,7 @@ def _test_eligible(item: BenchmarkItem) -> bool:
     """The item could be validated as an accepted ``test`` item."""
 
     candidate = item.model_copy(update={"split": Split.TEST})
-    return not promotion_errors(candidate)
+    return not item_rule_errors(candidate)
 
 
 class TemporalSide(StrEnum):
