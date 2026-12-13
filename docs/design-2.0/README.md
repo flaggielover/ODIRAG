@@ -55,3 +55,5 @@ For this change, a separate unmocked run used the repository's FastAPI app in te
 A local Chromium build sample at 1440 × 900 and 390 × 900 measured LCP of 872 ms and 836 ms and CLS of 0 and 0.021 respectively. In roughly 2.5 seconds the visible canvas painted 75 and 74 times, with zero redraws in each 550 ms offscreen sample. These single cold-page observations do not establish a field performance percentile.
 
 Chromium screenshots and axe-core 4.14.1 checks covered 18 page states at 390, 820 and 1440 px, using the local demo stack. The WCAG 2 A/AA and 2.1 AA rule groups reported no violations in those 54 scans. The sweep included the initial and answered chat states. Automated checks cannot establish full WCAG conformance or cover every dialog, screen reader and user-generated document.
+
+The three-width sweep used reduced motion for stable captures. A separate 320 px check with motion enabled exposed low contrast during scroll entry. The reveal now uses position alone, keeping text fully opaque throughout.

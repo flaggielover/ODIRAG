@@ -147,3 +147,11 @@ test('窄屏菜单与任务操作可用键盘访问', async ({ page }) => {
   await expect(page.getByRole('button', { name: '重试' })).toBeVisible()
   expect(await page.locator('.table-scroll').evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0)
 })
+
+test('滚动展示时文字始终保持完整对比度', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await page.setViewportSize({ width: 320, height: 690 })
+  await page.goto('/overview')
+  await expect(page.locator('.architecture > div').first()).toHaveCSS('opacity', '1')
+  await expect(page.locator('.figures')).toHaveCSS('opacity', '1')
+})
