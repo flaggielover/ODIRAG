@@ -194,8 +194,8 @@ retrieved, the passages used and the checks passed.</p>
 request: foundation work on reliability, security and performance; corpus data
 governance; a leakage-aware evaluation benchmark (Chapter 11); claim-level answer verification; adaptive
 retrieval; and policy-specific reasoning about issue dates, validity and repeal. The last three are
-a <strong>Research Preview</strong>: merged, tested and documented, but off by default until validated in a real
-environment.</p>
+a <strong>Research Preview</strong>, a release stage rather than an academic programme: merged, tested and
+documented, but off by default until validated in a real environment.</p>
 <div class="kpis">
 <div class="kpi"><b>2,214</b><span>backend tests passed in CI on the baseline commit (SQLite; 2,224 on PostgreSQL 16 + Redis 7)</span></div>
 <div class="kpi"><b>87%</b><span>backend coverage, statements and branches combined (20,918 statements)</span></div>
@@ -508,7 +508,7 @@ top 20, 4-vCPU container; see Chapter 13.</p>
 <div class="boundary">
 <p><span class="callout-head">Boundaries</span>
 The evidence gate is lexical: evidence that repeats the question's terms without answering can
-fool it, and it can refuse valid paraphrases; the verification research found it to be the main
+fool it, and it can refuse valid paraphrases; offline verification testing found it to be the main
 source of false refusals. Refusing is the safer failure, but the cost is real (Chapter 7).</p>
 </div></div>
 <div class="chapter" data-src="06_adaptive_retrieval.md"><h1 id="adaptive-retrieval" data-label="6 Adaptive retrieval" data-title="Adaptive retrieval"><span class="h-num">6</span>Adaptive retrieval</h1>
@@ -577,7 +577,7 @@ similarity) or ask a second model "is this supported?". The first misses single 
 details; the second is costly, non-deterministic and itself needs verifying. Neither says <em>which</em>
 statement failed or why.</p>
 <h2 id="claim-level-verification" data-label="7.1 Claim-level verification" data-title="Claim-level verification"><span class="h-num">7.1</span>Claim-level verification <span class="badge badge-off">Off by default</span></h2>
-<p>The research verifier <code>claims-rules-v2</code> splits an answer into <strong>atomic claims</strong>, each one statement
+<p>The preview verifier <code>claims-rules-v2</code> splits an answer into <strong>atomic claims</strong>, each one statement
 bound to the citations it carries. Hedges and meta-statements are separated from factual claims.
 Every factual claim is checked by deterministic rule families: coverage of key terms; values
 (exact, upper bound, lower bound, range); dates with direction; exclusive sets; exceptions;
@@ -588,7 +588,7 @@ relations; and whether the cited chunk is the one that supports the claim. A cla
 <p><strong>How the layers relate.</strong> In production only the lexical verifier decides, and only in LLM mode.
 An optional shadow hook, empty by default, can run the composite <code>lexical+rules-v0</code> (lexical
 support plus number, negation and who-did-what checks) on the same input within 250 ms and 24,000
-characters; it never changes the answer. The research tier adds <code>claims-rules-v2</code> and a hybrid
+characters; it never changes the answer. The preview tier adds <code>claims-rules-v2</code> and a hybrid
 policy, <code>hybrid-v2</code>, that sends at most four uncertain claims to a natural-language inference (NLI)
 model or an LLM judge under a fixed budget (8 calls, 6,000 prompt characters, 300 output tokens,
 20 s). Escalation fails closed on error or timeout; citation failures are never escalated.</p>
@@ -860,7 +860,7 @@ the policy. Both must be re-checked on the human-annotated set.</p>
 </div>
 <div class="boundary">
 <p><span class="callout-head">Boundaries</span>
-<span class="badge badge-limited">Not validated in a real environment</span> The human-annotated Benchmark V2 test split has zero items so far; all research results in
+<span class="badge badge-limited">Not validated in a real environment</span> The human-annotated Benchmark V2 test split has zero items so far; all Research Preview results in
 this document come from development or synthetic sets. The last live quality evaluation (pre-2.0,
 100 legacy Gold questions) was recorded as partial, with the answer-quality guard failing.</p>
 </div></div>
@@ -927,7 +927,7 @@ stayed behind switches, so merging it did not change default behaviour.</p>
 <p>Measured with cloc on an archive of the baseline commit, the repository holds 710 files. Python
 dominates: the backend (37,532 lines of code in 224 files), its tests (23,124 lines in 128 files)
 and engineering scripts. The console adds 5,499 lines of Vue, TypeScript and CSS. About 143,000
-lines in 127 Markdown and result files are design records, research reports and acceptance
+lines in 127 Markdown and result files are design records, preview test reports and acceptance
 evidence.</p>
 <figure class="chart" id="chart03_code_size"><img src="../charts/svg/chart03_code_size.svg" alt="Source size by area"/><figcaption><span class="fig-no">Chart 3</span><span class="fig-title">Source size by area</span><span class="fig-cap">Lines of code per area. Documentation (Markdown and result files) and data files are excluded from the bars and reported in the text.</span><span class="fig-cond"><b>Conditions.</b> cloc 1.98 on git archive of 883016d.</span></figcaption></figure>
 
@@ -1153,7 +1153,7 @@ formal data release. None has been completed.</p>
 </tr>
 <tr>
 <td>Research Preview</td>
-<td>Merged, tested, documented code that is off by default until validated in a real environment.</td>
+<td>A release stage, not academic research: merged, tested, documented code that is off by default until validated in a real environment.</td>
 </tr>
 </tbody>
 </table>
@@ -1235,7 +1235,8 @@ formal data release. None has been completed.</p>
 </tbody>
 </table>
 <h2 id="c-reproducing-this-document" class="unnumbered" data-label="C. Reproducing this document" data-title="C. Reproducing this document">C. Reproducing this document</h2>
-<p>Rebuild from the sources in <code>docs/whitepaper/</code> (details in its README):</p>
+<p>Rebuild from the sources in <code>docs/whitepaper/</code>; system packages, fonts and the pinned Python
+environment (<code>requirements.txt</code>) are listed in its README:</p>
 <pre><code class="language-bash">python docs/whitepaper/tools/collect_stats.py --commit 883016d \
        --out docs/whitepaper/data/repo_stats.json      # git and cloc statistics
 python docs/whitepaper/diagrams/render_all.py          # 27 diagrams: SVG + PNG + catalog

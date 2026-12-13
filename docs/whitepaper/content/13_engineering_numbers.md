@@ -19,7 +19,7 @@ stayed behind switches, so merging it did not change default behaviour.
 Measured with cloc on an archive of the baseline commit, the repository holds 710 files. Python
 dominates: the backend (37,532 lines of code in 224 files), its tests (23,124 lines in 128 files)
 and engineering scripts. The console adds 5,499 lines of Vue, TypeScript and CSS. About 143,000
-lines in 127 Markdown and result files are design records, research reports and acceptance
+lines in 127 Markdown and result files are design records, preview test reports and acceptance
 evidence.
 
 ::chart chart03_code_size

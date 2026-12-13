@@ -71,8 +71,9 @@ with unsafe settings.
 
 **ODIRAG 2.0.** Six reviewed pull requests (137 commits) added foundation work on reliability,
 security and performance, corpus data governance, a leakage-aware evaluation benchmark, and
-three Research Preview modules that are off by default: claim-level answer verification, adaptive
-retrieval and policy intelligence about issue dates, validity and repeal. Measured offline, the new
+three Research Preview modules (a release stage: merged and tested, but off by default):
+claim-level answer verification, adaptive retrieval and policy intelligence about issue dates,
+validity and repeal. Measured offline, the new
 BM25 scorer searches a 30,000-chunk synthetic corpus 59 times faster at the median with identical
 results. CI on the baseline commit passes 2,214 backend tests with 87% statement-and-branch coverage.
 
@@ -104,7 +105,7 @@ every preview switched off, build that test split, and enable only what measurab
 - **Quality-gated:** 2,214 backend tests (87% coverage), Vitest and Playwright, PostgreSQL
   integration, release-transaction fault injection.
 - **Research Preview (off by default):** claim-level verification, adaptive retrieval, policy
-  intelligence.
+  intelligence. Research Preview is a release stage, not academic research.
 
 **Status:** ODIRAG 2.0 passes CI and is not yet released or deployed.
 
@@ -172,7 +173,7 @@ ninety percent you get by always guessing the common answer. The set was rewardi
 evidence use.
 
 What I'm most careful about is honesty on status. Version 2.0 passes CI with over two thousand
-backend tests, but it hasn't been deployed yet. Three research modules are merged but switched off,
+backend tests, but it hasn't been deployed yet. Three preview modules are merged but switched off,
 and when an experiment showed adaptive retrieval didn't beat a simply larger fixed search, I
 withdrew that claim. The next step is a human-annotated test set, and then enabling only what
 measurably helps.

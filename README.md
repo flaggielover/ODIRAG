@@ -42,6 +42,10 @@ environment**, and **planned**.
 | Research Preview | Claim-level answer verification, adaptive retrieval, policy intelligence (dates, validity, repeal) | Off by default |
 | Prompt-injection screening | Untrusted-content policy for retrieved text (observe / experimental enforce modes) | Off by default |
 
+ODIRAG is an engineering project. *Research Preview* is a release stage, not an academic
+programme: merged, tested features that stay off until they are validated in a real environment.
+Benchmarks and offline experiments are quality-assurance tools for deciding what to enable.
+
 ## Architecture
 
 ```text
@@ -170,7 +174,7 @@ deploy/               local and single-node production topologies, monitoring
 deployment/           container entrypoint, demo initializer, Nginx configuration
 runbooks/             deployment, rollback, backup, recovery and incident procedures
 scripts/              startup, seed, evaluation, governance, performance and load-test commands
-docs/                 design records, research reports, governance and the whitepaper
+docs/                 design records, Research Preview test reports, governance and the whitepaper
 .github/workflows/    CI, PostgreSQL integration, release and production deploy workflows
 ```
 

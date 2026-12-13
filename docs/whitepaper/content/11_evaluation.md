@@ -54,7 +54,7 @@ the policy. Both must be re-checked on the human-annotated set.
 
 <div class="boundary" markdown="1">
 <span class="callout-head">Boundaries</span>
-{LIMITED} The human-annotated Benchmark V2 test split has zero items so far; all research results in
+{LIMITED} The human-annotated Benchmark V2 test split has zero items so far; all Research Preview results in
 this document come from development or synthetic sets. The last live quality evaluation (pre-2.0,
 100 legacy Gold questions) was recorded as partial, with the answer-quality guard failing.
 </div>

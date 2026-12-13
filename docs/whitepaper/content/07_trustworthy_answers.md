@@ -20,7 +20,7 @@ statement failed or why.
 
 ## Claim-level verification {OFF}
 
-The research verifier `claims-rules-v2` splits an answer into **atomic claims**, each one statement
+The preview verifier `claims-rules-v2` splits an answer into **atomic claims**, each one statement
 bound to the citations it carries. Hedges and meta-statements are separated from factual claims.
 Every factual claim is checked by deterministic rule families: coverage of key terms; values
 (exact, upper bound, lower bound, range); dates with direction; exclusive sets; exceptions;
@@ -32,7 +32,7 @@ relations; and whether the cited chunk is the one that supports the claim. A cla
 **How the layers relate.** In production only the lexical verifier decides, and only in LLM mode.
 An optional shadow hook, empty by default, can run the composite `lexical+rules-v0` (lexical
 support plus number, negation and who-did-what checks) on the same input within 250 ms and 24,000
-characters; it never changes the answer. The research tier adds `claims-rules-v2` and a hybrid
+characters; it never changes the answer. The preview tier adds `claims-rules-v2` and a hybrid
 policy, `hybrid-v2`, that sends at most four uncertain claims to a natural-language inference (NLI)
 model or an LLM judge under a fixed budget (8 calls, 6,000 prompt characters, 300 output tokens,
 20 s). Escalation fails closed on error or timeout; citation failures are never escalated.

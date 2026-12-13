@@ -17,7 +17,7 @@
 | Leakage component | A group of benchmark items linked by a shared document, chunk, family, template or near-duplicate question; it never spans splits. |
 | SSRF | Server-side request forgery: tricking a server into fetching internal addresses. |
 | SBOM | Software bill of materials: the list of components inside a released image. |
-| Research Preview | Merged, tested, documented code that is off by default until validated in a real environment. |
+| Research Preview | A release stage, not academic research: merged, tested, documented code that is off by default until validated in a real environment. |
 
 ## B. Key defaults {: .unnumbered }
 

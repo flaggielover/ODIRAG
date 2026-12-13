@@ -14,8 +14,8 @@ ODIRAG 2.0 is the second major development cycle. It added six bodies of work, e
 request: foundation work on reliability, security and performance; corpus data
 governance; a leakage-aware evaluation benchmark (Chapter 11); claim-level answer verification; adaptive
 retrieval; and policy-specific reasoning about issue dates, validity and repeal. The last three are
-a **Research Preview**: merged, tested and documented, but off by default until validated in a real
-environment.
+a **Research Preview**, a release stage rather than an academic programme: merged, tested and
+documented, but off by default until validated in a real environment.
 
 <div class="kpis">
 <div class="kpi"><b>2,214</b><span>backend tests passed in CI on the baseline commit (SQLite; 2,224 on PostgreSQL 16 + Redis 7)</span></div>

@@ -65,6 +65,6 @@ top 20, 4-vCPU container; see Chapter 13.
 <div class="boundary" markdown="1">
 <span class="callout-head">Boundaries</span>
 The evidence gate is lexical: evidence that repeats the question's terms without answering can
-fool it, and it can refuse valid paraphrases; the verification research found it to be the main
+fool it, and it can refuse valid paraphrases; offline verification testing found it to be the main
 source of false refusals. Refusing is the safer failure, but the cost is real (Chapter 7).
 </div>
