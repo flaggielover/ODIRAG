@@ -2,6 +2,13 @@
 
 Authoritative status: 2026-08-17 (Asia/Shanghai)
 
+> **Public-copy note.** Host-level infrastructure details are replaced by descriptive
+> placeholders: `<production-host-ip>` (the host's public IPv4 address), `<deploy-root>` (the
+> release root directory on the production host) and `<ssh-management-port>` (the non-standard,
+> public-key-only SSH port). The public service domain and the published image digests are kept:
+> the domain is the intentionally public entry point, and digests are non-secret identifiers that
+> tie this evidence to specific images. All verdicts and evidence are otherwise unchanged.
+
 ## Final Verdict
 
 `PHASE_1_OVERALL=PASS-LIVE`
@@ -32,8 +39,8 @@ in this file. Detailed evidence remains in the phase reports and Git history:
 ```text
 release=v0.1.0-r6
 source_commit=31694f725cbe7f1ee9efcb4291175e734de1d3c9
-current=/opt/odirag/releases/v0.1.0-r6
-previous=/opt/odirag/releases/v0.1.0-r4
+current=<deploy-root>/releases/v0.1.0-r6
+previous=<deploy-root>/releases/v0.1.0-r4
 transaction_journal=absent
 backend_digest=sha256:144d2107497ed338ca7d18d7cd4354ff79eed7285dd8e870c4b0771431bd5ae8
 frontend_digest=sha256:db49c94c0effd455a07a9670c620b312905f561e63370aa3e9e41e524de010a2
@@ -51,7 +58,7 @@ application_services=8/8 healthy
 | Software supply chain | PASS-LIVE | Public GitHub repository, CI, GHCR immutable digests, SPDX SBOM, BuildKit provenance, and authenticated transactional deploy/rollback. |
 | Public ingress | PASS-LIVE | DNS, UFW, Nginx, Let's Encrypt, TLS 1.2/1.3, HTTP redirect, security headers. |
 | Public application | PASS-LIVE | Real browser frontend/API, Grounded RAG, citation/support validation, out-of-scope refusal. |
-| Attack surface | PASS-LIVE | Only 80/443/22022 externally reachable; application internals, state stores, monitoring and exporters remain private. |
+| Attack surface | PASS-LIVE | Only 80, 443 and `<ssh-management-port>` externally reachable; application internals, state stores, monitoring and exporters remain private. |
 | Engineering regression | PASS-LIVE | 531 backend tests, Ruff, Black, mypy, frontend lint/type/unit/E2E/build, Compose/Nginx/workflow validation. |
 
 ## Frozen Data Invariants
@@ -80,14 +87,14 @@ postgres_qdrant_id_set_equal=true
 
 ## Public Service Contract
 
-- DNS A record: `rag.suzheodirag.top -> 45.192.110.8`.
+- DNS A record: `rag.suzheodirag.top -> <production-host-ip>`.
 - HTTP permanently redirects to the exact trusted HTTPS hostname.
 - HTTPS root, liveness, readiness, and gateway health return 200.
 - Trusted certificate: Let's Encrypt, SAN `rag.suzheodirag.top`, valid through
   2026-11-14T18:04:45Z.
 - TLS 1.0/1.1 rejected; TLS 1.2/1.3 accepted.
 - Automatic renewal timer and Nginx reload hook are installed and tested.
-- Public ports: 80 and 443. Management: 22022, public-key only.
+- Public ports: 80 and 443. Management: SSH on `<ssh-management-port>`, public-key only.
 - Databases, Qdrant, backend, Prometheus, Grafana, Alertmanager, Blackbox, and
   exporters are not publicly reachable.
 - Temporary passwordless production sudo has been revoked; `sudo -n true` returns
