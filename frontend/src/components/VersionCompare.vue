@@ -1,7 +1,11 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-const props = defineProps<{ versions: { version: number; content: string }[] }>()
-const selected = ref([0, 1])
+const props = defineProps<{
+  versions: { version: number; content: string; start?: string }[]
+  initialRight?: number
+}>()
+const right = props.initialRight ?? 1
+const selected = ref([right === 0 ? 1 : right - 1, right])
 const sync = ref(true)
 const panes = ref<HTMLElement[]>([])
 const lines = computed(() =>
@@ -24,7 +28,10 @@ function scroll(source: HTMLElement) {
     </header>
     <div v-for="(text, side) in lines" :key="side">
       <select v-model="selected[side]" class="select" :aria-label="side ? '右侧版本' : '左侧版本'">
-        <option v-for="(item, i) in versions" :key="item.version" :value="i">版本 {{ item.version }}</option>
+        <option v-for="(item, i) in versions" :key="item.version" :value="i">
+          版本 {{ item.version
+          }}{{ item.start === undefined ? '' : item.start ? ' · ' + item.start.slice(0, 4) : ' · 草案' }}
+        </option>
       </select>
       <article ref="panes" tabindex="0" @scroll="scroll($event.target as HTMLElement)">
         <p v-for="(line, i) in text" :key="i" :class="{ diff: !sets[1 - side]?.has(line) }">{{ line }}</p>
