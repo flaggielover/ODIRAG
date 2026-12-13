@@ -1,0 +1,456 @@
+{
+  "generator": "docs/whitepaper/tools/collect_stats.py",
+  "tool": "cloc 1.98",
+  "method": "git archive of the commit, then cloc per category; blank, comment and code lines as classified by cloc. JSON/Markdown are reported separately as data and documentation, not as code.",
+  "overall": {
+    "files": 710,
+    "code": 237831,
+    "comment": 4323,
+    "blank": 16308,
+    "languages": {
+      "JSON": {
+        "nFiles": 75,
+        "blank": 0,
+        "comment": 0,
+        "code": 137500
+      },
+      "Python": {
+        "nFiles": 409,
+        "blank": 10761,
+        "comment": 4212,
+        "code": 72905
+      },
+      "Markdown": {
+        "nFiles": 101,
+        "blank": 4205,
+        "comment": 0,
+        "code": 14825
+      },
+      "Bourne Shell": {
+        "nFiles": 28,
+        "blank": 290,
+        "comment": 36,
+        "code": 2962
+      },
+      "TypeScript": {
+        "nFiles": 31,
+        "blank": 266,
+        "comment": 35,
+        "code": 2864
+      },
+      "Vuejs Component": {
+        "nFiles": 23,
+        "blank": 238,
+        "comment": 6,
+        "code": 2430
+      },
+      "YAML": {
+        "nFiles": 28,
+        "blank": 145,
+        "comment": 26,
+        "code": 2077
+      },
+      "CSS": {
+        "nFiles": 1,
+        "blank": 299,
+        "comment": 0,
+        "code": 1721
+      },
+      "PowerShell": {
+        "nFiles": 2,
+        "blank": 17,
+        "comment": 0,
+        "code": 163
+      },
+      "Dockerfile": {
+        "nFiles": 2,
+        "blank": 23,
+        "comment": 2,
+        "code": 97
+      },
+      "TOML": {
+        "nFiles": 1,
+        "blank": 11,
+        "comment": 0,
+        "code": 83
+      },
+      "make": {
+        "nFiles": 1,
+        "blank": 29,
+        "comment": 1,
+        "code": 76
+      },
+      "Text": {
+        "nFiles": 4,
+        "blank": 6,
+        "comment": 0,
+        "code": 48
+      },
+      "INI": {
+        "nFiles": 1,
+        "blank": 9,
+        "comment": 0,
+        "code": 32
+      },
+      "JavaScript": {
+        "nFiles": 1,
+        "blank": 1,
+        "comment": 5,
+        "code": 17
+      },
+      "Mako": {
+        "nFiles": 1,
+        "blank": 8,
+        "comment": 0,
+        "code": 17
+      },
+      "HTML": {
+        "nFiles": 1,
+        "blank": 0,
+        "comment": 0,
+        "code": 14
+      }
+    }
+  },
+  "categories": {
+    "backend_application": {
+      "label": "Backend application (Python)",
+      "files": 224,
+      "code": 37532,
+      "comment": 2477,
+      "blank": 5131,
+      "languages": {
+        "Python": {
+          "nFiles": 224,
+          "blank": 5131,
+          "comment": 2477,
+          "code": 37532
+        }
+      }
+    },
+    "backend_migrations": {
+      "label": "Database migrations (Alembic)",
+      "files": 17,
+      "code": 2306,
+      "comment": 91,
+      "blank": 207,
+      "languages": {
+        "Python": {
+          "nFiles": 16,
+          "blank": 199,
+          "comment": 91,
+          "code": 2289
+        },
+        "Mako": {
+          "nFiles": 1,
+          "blank": 8,
+          "comment": 0,
+          "code": 17
+        }
+      }
+    },
+    "backend_tests": {
+      "label": "Backend tests (pytest)",
+      "files": 128,
+      "code": 23124,
+      "comment": 936,
+      "blank": 4195,
+      "languages": {
+        "Python": {
+          "nFiles": 125,
+          "blank": 4195,
+          "comment": 936,
+          "code": 22786
+        },
+        "JSON": {
+          "nFiles": 3,
+          "blank": 0,
+          "comment": 0,
+          "code": 338
+        }
+      }
+    },
+    "frontend_application": {
+      "label": "Frontend application (Vue / TypeScript / CSS)",
+      "files": 34,
+      "code": 5499,
+      "comment": 32,
+      "blank": 644,
+      "languages": {
+        "Vuejs Component": {
+          "nFiles": 23,
+          "blank": 238,
+          "comment": 6,
+          "code": 2430
+        },
+        "CSS": {
+          "nFiles": 1,
+          "blank": 299,
+          "comment": 0,
+          "code": 1721
+        },
+        "TypeScript": {
+          "nFiles": 10,
+          "blank": 107,
+          "comment": 26,
+          "code": 1348
+        }
+      }
+    },
+    "frontend_unit_tests": {
+      "label": "Frontend unit tests (Vitest)",
+      "files": 9,
+      "code": 529,
+      "comment": 3,
+      "blank": 78,
+      "languages": {
+        "TypeScript": {
+          "nFiles": 9,
+          "blank": 78,
+          "comment": 3,
+          "code": 529
+        }
+      }
+    },
+    "frontend_e2e_tests": {
+      "label": "Frontend end-to-end tests (Playwright)",
+      "files": 9,
+      "code": 932,
+      "comment": 0,
+      "blank": 82,
+      "languages": {
+        "TypeScript": {
+          "nFiles": 8,
+          "blank": 73,
+          "comment": 0,
+          "code": 902
+        },
+        "Markdown": {
+          "nFiles": 1,
+          "blank": 9,
+          "comment": 0,
+          "code": 30
+        }
+      }
+    },
+    "engineering_scripts": {
+      "label": "Engineering scripts (eval, perf, governance, ops)",
+      "files": 42,
+      "code": 9482,
+      "comment": 704,
+      "blank": 1101,
+      "languages": {
+        "Python": {
+          "nFiles": 38,
+          "blank": 1068,
+          "comment": 693,
+          "code": 9214
+        },
+        "PowerShell": {
+          "nFiles": 2,
+          "blank": 17,
+          "comment": 0,
+          "code": 163
+        },
+        "Bourne Shell": {
+          "nFiles": 2,
+          "blank": 16,
+          "comment": 11,
+          "code": 105
+        }
+      }
+    },
+    "deployment_and_ops": {
+      "label": "Deployment, release and monitoring",
+      "files": 70,
+      "code": 6257,
+      "comment": 66,
+      "blank": 653,
+      "languages": {
+        "Bourne Shell": {
+          "nFiles": 26,
+          "blank": 274,
+          "comment": 25,
+          "code": 2857
+        },
+        "YAML": {
+          "nFiles": 23,
+          "blank": 141,
+          "comment": 23,
+          "code": 1936
+        },
+        "Python": {
+          "nFiles": 6,
+          "blank": 168,
+          "comment": 15,
+          "code": 1084
+        },
+        "JSON": {
+          "nFiles": 9,
+          "blank": 0,
+          "comment": 0,
+          "code": 126
+        },
+        "Dockerfile": {
+          "nFiles": 2,
+          "blank": 23,
+          "comment": 2,
+          "code": 97
+        },
+        "Markdown": {
+          "nFiles": 3,
+          "blank": 18,
+          "comment": 0,
+          "code": 81
+        },
+        "make": {
+          "nFiles": 1,
+          "blank": 29,
+          "comment": 1,
+          "code": 76
+        }
+      }
+    },
+    "configuration": {
+      "label": "Runtime configuration (crawler, prompts, chunking)",
+      "files": 6,
+      "code": 84,
+      "comment": 0,
+      "blank": 6,
+      "languages": {
+        "YAML": {
+          "nFiles": 3,
+          "blank": 0,
+          "comment": 0,
+          "code": 52
+        },
+        "Text": {
+          "nFiles": 3,
+          "blank": 6,
+          "comment": 0,
+          "code": 32
+        }
+      }
+    },
+    "data_files": {
+      "label": "Data files (benchmarks, fixtures, results)",
+      "files": 29,
+      "code": 3723,
+      "comment": 3,
+      "blank": 66,
+      "languages": {
+        "JSON": {
+          "nFiles": 21,
+          "blank": 0,
+          "comment": 0,
+          "code": 3418
+        },
+        "Markdown": {
+          "nFiles": 6,
+          "blank": 62,
+          "comment": 0,
+          "code": 216
+        },
+        "YAML": {
+          "nFiles": 2,
+          "blank": 4,
+          "comment": 3,
+          "code": 89
+        }
+      }
+    },
+    "documentation": {
+      "label": "Documentation (Markdown and result files)",
+      "files": 127,
+      "code": 142934,
+      "comment": 0,
+      "blank": 4116,
+      "languages": {
+        "JSON": {
+          "nFiles": 35,
+          "blank": 0,
+          "comment": 0,
+          "code": 128420
+        },
+        "Markdown": {
+          "nFiles": 91,
+          "blank": 4116,
+          "comment": 0,
+          "code": 14498
+        },
+        "Text": {
+          "nFiles": 1,
+          "blank": 0,
+          "comment": 0,
+          "code": 16
+        }
+      }
+    }
+  },
+  "counts": {
+    "backend_test_files": 121,
+    "frontend_unit_spec_files": 9,
+    "frontend_e2e_spec_files": 7,
+    "vue_components": 23,
+    "alembic_migrations": 15
+  },
+  "git": {
+    "commit": "883016d6b1d4a5bfc6521054481f223e0bb651e5",
+    "all_commits": 198,
+    "non_merge_commits": 189,
+    "first_commit_date": "2026-08-04",
+    "odirag2": {
+      "range": "d85b954..883016d",
+      "non_merge_commits": 137,
+      "merge_commits": 6,
+      "per_pr": [
+        {
+          "merge": "e3bac84",
+          "pr": 5,
+          "title": "ODIRAG 2.0 Foundation",
+          "commits": 52,
+          "merged": "2026-12-11"
+        },
+        {
+          "merge": "77c3a4f",
+          "pr": 10,
+          "title": "Data governance",
+          "commits": 12,
+          "merged": "2026-12-12"
+        },
+        {
+          "merge": "1b1af4e",
+          "pr": 6,
+          "title": "Phase 2 - Benchmark V2",
+          "commits": 22,
+          "merged": "2026-12-12"
+        },
+        {
+          "merge": "7f43da1",
+          "pr": 7,
+          "title": "Phase 3 - Claim-level semantic verification",
+          "commits": 13,
+          "merged": "2026-12-12"
+        },
+        {
+          "merge": "ad79ee5",
+          "pr": 8,
+          "title": "Phase 4 - Adaptive retrieval",
+          "commits": 14,
+          "merged": "2026-12-12"
+        },
+        {
+          "merge": "883016d",
+          "pr": 9,
+          "title": "Phase 5 - Policy intelligence",
+          "commits": 24,
+          "merged": "2026-12-12"
+        }
+      ]
+    },
+    "non_merge_commits_by_month": {
+      "2026-08": 52,
+      "2026-12": 137
+    }
+  }
+}

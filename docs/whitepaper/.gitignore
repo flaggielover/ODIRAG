@@ -1,0 +1,2 @@
+# The built whitepaper is a deliverable: keep dist/ under version control here.
+!dist/
