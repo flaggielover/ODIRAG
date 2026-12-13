@@ -21,6 +21,7 @@ import type { AnswerLineage, ChatResponse, FeedbackType, QueryTrace } from '@/ap
 import JsonPanel from '@/components/JsonPanel.vue'
 import MarkdownContent from '@/components/MarkdownContent.vue'
 import PageHeader from '@/components/PageHeader.vue'
+import QuestionStarters from '@/components/QuestionStarters.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import { formatCost, formatDate, formatDuration } from '@/utils/format'
 import { safeHref } from '@/utils/safeUrl'
@@ -33,6 +34,12 @@ interface ConversationItem {
 }
 
 const query = ref('')
+const composer=ref<HTMLTextAreaElement>()
+async function draft(value:string){
+  query.value=value.slice(0,4000)
+  await nextTick()
+  composer.value?.focus()
+}
 const messages = ref<ConversationItem[]>([])
 const sending = ref(false)
 const showFilters = ref(false)
@@ -307,7 +314,7 @@ async function sendFeedback(traceId: string, feedbackType: FeedbackType): Promis
 
       <form class="chat-composer" @submit.prevent="submit">
         <textarea
-          id="composer"
+          id="composer" ref="composer"
           v-model="query"
           aria-label="输入查询"
           @keydown.meta.enter.prevent="submit"
@@ -327,6 +334,7 @@ async function sendFeedback(traceId: string, feedbackType: FeedbackType): Promis
           <Send :size="17" aria-hidden="true" />
         </button>
       </form>
+      <QuestionStarters v-if="!messages.length && !query.trim()" @draft="draft" />
     </section>
 
     <aside v-if="messages.length" class="trace-inspector panel">

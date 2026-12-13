@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { AlertCircle, KeyRound, LoaderCircle, ShieldCheck, UserRound } from '@lucide/vue'
+import { AlertCircle, Eye, EyeOff, KeyRound, LoaderCircle, ShieldCheck, UserRound } from '@lucide/vue'
 import { onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
@@ -13,6 +13,7 @@ import StatusBadge from '@/components/StatusBadge.vue'
 
 const username = ref('')
 const password = ref('')
+const visible = ref(false)
 const error = ref<string | null>(null)
 const health = ref<HealthResponse | null>(null)
 const router = useRouter()
@@ -30,7 +31,12 @@ async function submit(): Promise<void> {
     const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : '/'
     await router.replace(redirect)
   } catch (caught) {
-    error.value = caught instanceof ApiError ? caught.message : '登录未完成，请重试'
+    error.value =
+      caught instanceof ApiError && caught.status === 401
+        ? '用户名或密码不正确，请检查自动填充的账号和密码。'
+        : caught instanceof ApiError
+          ? caught.message
+          : '登录未完成，请重试'
   }
 }
 </script>
@@ -69,10 +75,18 @@ async function submit(): Promise<void> {
               v-model="password"
               class="input"
               name="password"
-              type="password"
+              :type="visible ? 'text' : 'password'"
               autocomplete="current-password"
               required
             />
+            <button
+              class="icon-button reveal-password"
+              type="button"
+              :aria-label="visible ? '隐藏密码' : '显示密码'"
+              @click="visible = !visible"
+            >
+              <component :is="visible ? EyeOff : Eye" :size="18" />
+            </button>
           </div>
         </div>
 
@@ -89,8 +103,8 @@ async function submit(): Promise<void> {
       </form>
       <p class="health-note">服务状态 <StatusBadge :status="health?.status ?? 'unavailable'" /></p>
     </section>
-    <aside class="login-art" aria-hidden="true">
-      <FieldArt still />
+    <aside class="login-art" aria-label="品牌插画">
+      <FieldArt />
       <p lang="en">Built for knowledge.<br /><em>Grounded in evidence.</em></p>
     </aside>
   </main>
