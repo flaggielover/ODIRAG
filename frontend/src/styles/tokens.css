@@ -46,7 +46,7 @@
   --radius: 10px;
   --rule: 1px solid var(--border);
   --shadow: 0 16px 56px #3328151c;
-  --ease: cubic-bezier(.22,.76,.23,1);
+  --ease: cubic-bezier(0.22, 0.76, 0.23, 1);
   --quick: 180ms;
   --enter: 540ms;
   --focus: #984021;
@@ -56,13 +56,42 @@
   text-rendering: optimizeLegibility;
 }
 
-:root :focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
-:root :disabled { cursor: not-allowed }
-::selection { color: var(--charcoal); background: #f2cbb2 }
-button, a { touch-action: manipulation; transition: background var(--quick),color var(--quick),transform var(--quick) var(--ease) }
-button:not(:disabled):active { transform: translateY(1px) }
-@keyframes arrive { from { opacity: 0; transform: translateY(12px) } }
+:root :focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 3px;
+}
+:root :disabled {
+  cursor: not-allowed;
+}
+::selection {
+  color: var(--charcoal);
+  background: #f2cbb2;
+}
+button,
+a {
+  touch-action: manipulation;
+  transition:
+    background var(--quick),
+    color var(--quick),
+    transform var(--quick) var(--ease);
+}
+button:not(:disabled):active {
+  transform: translateY(1px);
+}
+@keyframes arrive {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+}
 @media (prefers-reduced-motion: no-preference) {
-  html { scroll-behavior: smooth }
-  details[open] > :not(summary), .state-panel, .modal-dialog, .chat-filters { animation: arrive var(--enter) var(--ease) }
+  html {
+    scroll-behavior: smooth;
+  }
+  details[open] > :not(summary),
+  .state-panel,
+  .modal-dialog,
+  .chat-filters {
+    animation: arrive var(--enter) var(--ease);
+  }
 }

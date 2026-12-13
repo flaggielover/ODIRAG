@@ -224,24 +224,24 @@ function isCozeContractConfigured(contract: CozeContract): boolean {
 
   <AsyncState :loading="loading" :error="error" :empty="visibleSources.length === 0" empty-text="没有配置的来源" @retry="load">
     <div class="table-frame">
-      <div class="table-scroll">
+      <div class="table-scroll" tabindex="0">
         <table class="data-table">
           <thead><tr><th>来源</th><th>状态</th><th>抓取 Provider</th><th>地区</th><th>栏目</th><th>最近抓取</th><th>连通性</th><th>操作</th></tr></thead>
           <tbody>
             <tr v-for="source in visibleSources" :key="source.id">
-              <td><a class="cell-primary" :href="safeHref(source.homepage_url)" target="_blank" rel="noopener noreferrer">{{ source.name }}</a><span class="cell-secondary">{{ source.domain }} · {{ source.source_key }}</span></td>
-              <td><StatusBadge :status="source.enabled" /></td>
-              <td><StatusBadge :status="source.crawl_provider === 'coze' || !source.crawl_provider ? 'coze' : source.crawl_provider" /><span class="cell-secondary">{{ providerLabel(source.crawl_provider) }}<template v-if="source.coze_contract_mode"> · {{ source.coze_contract_mode }}</template></span></td>
-              <td>{{ [source.region, source.city].filter(Boolean).join(' / ') || '-' }}</td>
-              <td>{{ source.columns.length }}</td>
-              <td>{{ formatDateTime(source.last_crawl_time) }}</td>
-              <td>
+              <td data-label="来源"><a class="cell-primary" :href="safeHref(source.homepage_url)" target="_blank" rel="noopener noreferrer">{{ source.name }}</a><span class="cell-secondary">{{ source.domain }} · {{ source.source_key }}</span></td>
+              <td data-label="状态"><StatusBadge :status="source.enabled" /></td>
+              <td data-label="抓取 Provider"><StatusBadge :status="source.crawl_provider === 'coze' || !source.crawl_provider ? 'coze' : source.crawl_provider" /><span class="cell-secondary">{{ providerLabel(source.crawl_provider) }}<template v-if="source.coze_contract_mode"> · {{ source.coze_contract_mode }}</template></span></td>
+              <td data-label="地区">{{ [source.region, source.city].filter(Boolean).join(' / ') || '-' }}</td>
+              <td data-label="栏目">{{ source.columns.length }}</td>
+              <td data-label="最近抓取">{{ formatDateTime(source.last_crawl_time) }}</td>
+              <td data-label="连通性">
                 <span v-if="testing?.id === source.id" class="muted">测试中...</span>
                 <template v-else-if="tests[source.id]"><StatusBadge :status="connectivityAvailable(tests[source.id]!) ? 'reachable' : 'unavailable'" /><span class="cell-secondary">{{ tests[source.id]!.provider === 'local' ? 'Local' : 'Coze' }} · {{ formatDuration(connectivityLatency(tests[source.id]!)) }}</span><span v-if="connectivityError(tests[source.id]!)" class="cell-secondary danger">{{ connectivityError(tests[source.id]!) }}</span></template>
                 <template v-else-if="source.last_coze_status"><StatusBadge :status="source.last_coze_status" /><span class="cell-secondary">Coze · {{ source.last_coze_article_count ?? 0 }} 篇</span><span v-if="source.last_coze_error" class="cell-secondary danger">{{ source.last_coze_error }}</span></template>
                 <span v-else class="muted">未测试</span>
               </td>
-              <td><div class="inline-actions"><button class="icon-button" type="button" title="测试 Coze 工作流" aria-label="测试 Coze 工作流" :disabled="Boolean(testing)" @click="testProvider(source, 'coze')"><FlaskConical :size="16" aria-hidden="true" /></button><button class="icon-button" type="button" title="测试本地连通性" aria-label="测试本地连通性" :disabled="Boolean(testing)" @click="testProvider(source, 'local')"><span class="provider-local-dot" aria-hidden="true">L</span></button><button class="icon-button" type="button" title="编辑" aria-label="编辑" @click="openEdit(source)"><Pencil :size="16" aria-hidden="true" /></button><button class="icon-button text-danger" type="button" title="删除" aria-label="删除" @click="deleting = source"><Trash2 :size="16" aria-hidden="true" /></button></div></td>
+              <td data-label="操作"><div class="inline-actions"><button class="icon-button" type="button" title="测试 Coze 工作流" aria-label="测试 Coze 工作流" :disabled="Boolean(testing)" @click="testProvider(source, 'coze')"><FlaskConical :size="16" aria-hidden="true" /></button><button class="icon-button" type="button" title="测试本地连通性" aria-label="测试本地连通性" :disabled="Boolean(testing)" @click="testProvider(source, 'local')"><span class="provider-local-dot" aria-hidden="true">L</span></button><button class="icon-button" type="button" title="编辑" aria-label="编辑" @click="openEdit(source)"><Pencil :size="16" aria-hidden="true" /></button><button class="icon-button text-danger" type="button" title="删除" aria-label="删除" @click="deleting = source"><Trash2 :size="16" aria-hidden="true" /></button></div></td>
             </tr>
           </tbody>
         </table>

@@ -87,8 +87,8 @@ async function reindex(): Promise<void> {
         <span>v{{ document.version }}</span>
       </div>
 
-      <div class="tabs" role="tablist" aria-label="文档详情视图">
-        <button v-for="tab in tabs" :key="tab.id" type="button" role="tab" :aria-selected="activeTab === tab.id" :class="{ active: activeTab === tab.id }" @click="activeTab = tab.id">{{ tab.label }}</button>
+      <div class="tabs" role="group" aria-label="文档详情视图">
+        <button v-for="tab in tabs" :key="tab.id" type="button" :aria-pressed="activeTab === tab.id" :class="{ active: activeTab === tab.id }" @click="activeTab = tab.id">{{ tab.label }}</button>
       </div>
 
       <section v-if="activeTab === 'overview'" class="content-grid content-grid-wide">

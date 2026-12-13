@@ -53,6 +53,11 @@ async function load(): Promise<void> {
 
   <AsyncState :loading="loading" :error="error" @retry="load">
     <template v-if="metrics">
+      <div class="dashboard-start">
+        <RouterLink to="/chat"><img src="/mark.svg" width="32" height="32" alt="">在知识库中提问 <span>→</span></RouterLink>
+        <RouterLink to="/documents">浏览文档 ↗</RouterLink>
+        <RouterLink to="/reviews">人工审核 ↗</RouterLink>
+      </div>
       <section class="metric-grid" aria-label="核心指标">
         <MetricTile
           label="知识库文档"
@@ -89,18 +94,18 @@ async function load(): Promise<void> {
             <h2>最近抓取任务</h2>
             <RouterLink class="text-button" to="/crawl-tasks">查看全部</RouterLink>
           </header>
-          <div class="table-scroll">
+          <div class="table-scroll" tabindex="0">
             <table class="data-table">
               <thead>
                 <tr><th>任务</th><th>状态</th><th>抓取</th><th>成功</th><th>创建时间</th></tr>
               </thead>
               <tbody>
                 <tr v-for="task in tasks" :key="task.id">
-                  <td><span class="cell-primary">#{{ task.id }} · {{ task.task_type }}</span></td>
-                  <td><StatusBadge :status="task.status" /></td>
-                  <td>{{ formatNumber(task.fetched_count) }}</td>
-                  <td>{{ formatNumber(task.success_count) }}</td>
-                  <td>{{ formatDateTime(task.created_at) }}</td>
+                  <td data-label="任务"><RouterLink class="cell-primary" :to="`/crawl-tasks/${task.id}`">#{{ task.id }} · {{ task.task_type }}</RouterLink></td>
+                  <td data-label="状态"><StatusBadge :status="task.status" /></td>
+                  <td data-label="抓取">{{ formatNumber(task.fetched_count) }}</td>
+                  <td data-label="成功">{{ formatNumber(task.success_count) }}</td>
+                  <td data-label="创建时间">{{ formatDateTime(task.created_at) }}</td>
                 </tr>
                 <tr v-if="tasks.length === 0"><td colspan="5" class="muted">暂无抓取任务</td></tr>
               </tbody>

@@ -95,16 +95,16 @@ async function submitDecision(): Promise<void> {
   <AsyncState :loading="loading" :error="error" :empty="pending.length === 0" empty-text="当前没有待审文档" @retry="load">
     <div class="review-layout">
       <section class="table-frame">
-        <div class="table-scroll">
+        <div class="table-scroll" tabindex="0">
           <table class="data-table">
             <thead><tr><th>文档</th><th>规则</th><th>LLM</th><th>创建时间</th><th>操作</th></tr></thead>
             <tbody>
               <tr v-for="item in pending" :key="item.id" :class="{ 'row-selected': selected?.id === item.id }">
-                <td><button class="cell-link" type="button" @click="inspect(item)"><span class="cell-primary">{{ item.title }}</span><span class="cell-secondary">{{ item.document_id }}</span></button></td>
-                <td><StatusBadge :status="item.rule_filter_status" /></td>
-                <td><StatusBadge :status="item.llm_review_status" /></td>
-                <td>{{ formatDateTime(item.created_at) }}</td>
-                <td><div class="inline-actions"><button class="icon-button" type="button" title="查看正文" aria-label="查看正文" @click="inspect(item)"><Eye :size="16" aria-hidden="true" /></button><button class="icon-button" type="button" title="运行自动审核" aria-label="运行自动审核" :disabled="actionId === item.id" @click="runPipeline(item)"><Sparkles :size="16" aria-hidden="true" /></button><button class="icon-button success" type="button" title="批准" aria-label="批准" @click="openDecision(item, 'approve')"><Check :size="16" aria-hidden="true" /></button><button class="icon-button text-danger" type="button" title="拒绝" aria-label="拒绝" @click="openDecision(item, 'reject')"><X :size="16" aria-hidden="true" /></button></div></td>
+                <td data-label="文档"><button class="cell-link" type="button" @click="inspect(item)"><span class="cell-primary">{{ item.title }}</span><span class="cell-secondary">{{ item.document_id }}</span></button></td>
+                <td data-label="规则"><StatusBadge :status="item.rule_filter_status" /></td>
+                <td data-label="LLM"><StatusBadge :status="item.llm_review_status" /></td>
+                <td data-label="创建时间">{{ formatDateTime(item.created_at) }}</td>
+                <td data-label="操作"><div class="inline-actions"><button class="icon-button" type="button" title="查看正文" aria-label="查看正文" @click="inspect(item)"><Eye :size="16" aria-hidden="true" /></button><button class="icon-button" type="button" title="运行自动审核" aria-label="运行自动审核" :disabled="actionId === item.id" @click="runPipeline(item)"><Sparkles :size="16" aria-hidden="true" /></button><button class="icon-button success" type="button" title="批准" aria-label="批准" @click="openDecision(item, 'approve')"><Check :size="16" aria-hidden="true" /></button><button class="icon-button text-danger" type="button" title="拒绝" aria-label="拒绝" @click="openDecision(item, 'reject')"><X :size="16" aria-hidden="true" /></button></div></td>
               </tr>
             </tbody>
           </table>

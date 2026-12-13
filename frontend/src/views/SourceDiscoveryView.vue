@@ -259,19 +259,19 @@ async function retryRun(run: SourceDiscoveryRun): Promise<void> {
     <section class="monitoring-section">
       <div class="section-heading"><div><h2>发现运行</h2><span>{{ runs.length }} 条</span></div></div>
       <div class="table-frame">
-        <div class="table-scroll">
+        <div class="table-scroll" tabindex="0">
           <table class="data-table discovery-runs-table">
             <thead><tr><th>主题</th><th>缺口</th><th>状态</th><th>现有 / 目标</th><th>候选 / 批准 / 激活</th><th>提供方</th><th>创建时间</th><th>操作</th></tr></thead>
             <tbody>
               <tr v-for="item in runs" :key="item.id" :class="{ 'row-selected': selectedRun?.id === item.id }">
-                <td><span class="cell-primary">{{ item.topic }}</span><span class="cell-secondary">{{ item.region ?? '全部地区' }} · #{{ item.id }}</span></td>
-                <td><StatusBadge :status="item.gap_detected ? 'gap_detected' : 'no_gap'" /></td>
-                <td><StatusBadge :status="item.status" /></td>
-                <td>{{ item.existing_source_count }} / {{ item.required_source_count }} 来源<br />{{ item.existing_document_count }} / {{ item.required_document_count }} 文档</td>
-                <td>{{ item.candidate_count }} / {{ item.approved_count }} / {{ item.activated_count }}</td>
-                <td>{{ item.discovery_provider }}</td>
-                <td>{{ formatDateTime(item.created_at) }}</td>
-                <td><div class="inline-actions"><button class="icon-button" type="button" title="查看发现运行" aria-label="查看发现运行" @click="inspectRun(item.id)"><Eye :size="16" aria-hidden="true" /></button><button class="icon-button" type="button" title="重试发现运行" aria-label="重试发现运行" :disabled="item.status !== 'failed' || actionId === -item.id" @click="retryRun(item)"><RotateCcw :size="16" aria-hidden="true" /></button></div></td>
+                <td data-label="主题"><span class="cell-primary">{{ item.topic }}</span><span class="cell-secondary">{{ item.region ?? '全部地区' }} · #{{ item.id }}</span></td>
+                <td data-label="缺口"><StatusBadge :status="item.gap_detected ? 'gap_detected' : 'no_gap'" /></td>
+                <td data-label="状态"><StatusBadge :status="item.status" /></td>
+                <td data-label="现有 / 目标">{{ item.existing_source_count }} / {{ item.required_source_count }} 来源<br />{{ item.existing_document_count }} / {{ item.required_document_count }} 文档</td>
+                <td data-label="候选 / 批准 / 激活">{{ item.candidate_count }} / {{ item.approved_count }} / {{ item.activated_count }}</td>
+                <td data-label="提供方">{{ item.discovery_provider }}</td>
+                <td data-label="创建时间">{{ formatDateTime(item.created_at) }}</td>
+                <td data-label="操作"><div class="inline-actions"><button class="icon-button" type="button" title="查看发现运行" aria-label="查看发现运行" @click="inspectRun(item.id)"><Eye :size="16" aria-hidden="true" /></button><button class="icon-button" type="button" title="重试发现运行" aria-label="重试发现运行" :disabled="item.status !== 'failed' || actionId === -item.id" @click="retryRun(item)"><RotateCcw :size="16" aria-hidden="true" /></button></div></td>
               </tr>
             </tbody>
           </table>
@@ -284,17 +284,17 @@ async function retryRun(run: SourceDiscoveryRun): Promise<void> {
         <div class="section-heading"><div><h2>候选官方来源</h2><span>{{ candidates.length }} 个</span></div></div>
         <div v-if="detailLoading" class="state-panel">正在加载候选来源</div>
         <div v-else class="table-frame">
-          <div class="table-scroll">
+          <div class="table-scroll" tabindex="0">
             <table class="data-table">
               <thead><tr><th>候选</th><th>官方性</th><th>质量</th><th>试抓</th><th>状态</th><th>操作</th></tr></thead>
               <tbody>
                 <tr v-for="candidate in candidates" :key="candidate.id" :class="{ 'row-selected': selectedCandidate?.id === candidate.id }">
-                  <td><button class="cell-link" type="button" @click="inspectCandidate(candidate.id)"><span class="cell-primary">{{ candidate.name }}</span><span class="cell-secondary">{{ candidate.domain }}</span></button></td>
-                  <td><StatusBadge :status="candidate.official_status" /><span class="cell-secondary">{{ candidate.official_score === null ? '-' : formatPercent(candidate.official_score) }}</span></td>
-                  <td>{{ candidate.quality_score === null ? '-' : formatPercent(candidate.quality_score) }}</td>
-                  <td>{{ candidate.trial_success_count }} / {{ candidate.trial_document_count }}</td>
-                  <td><StatusBadge :status="candidate.status" /></td>
-                  <td><div class="inline-actions"><button class="icon-button success" type="button" title="批准候选" aria-label="批准候选" :disabled="candidate.status !== 'pending_approval' || actionId === candidate.id" @click="approve(candidate)"><Check :size="16" aria-hidden="true" /></button><button class="icon-button text-danger" type="button" title="拒绝候选" aria-label="拒绝候选" :disabled="candidate.status !== 'pending_approval' || actionId === candidate.id" @click="openReject(candidate)"><X :size="16" aria-hidden="true" /></button><button class="icon-button" type="button" title="激活来源" aria-label="激活来源" :disabled="candidate.status !== 'approved' || actionId === candidate.id" @click="activate(candidate)"><Zap :size="16" aria-hidden="true" /></button></div></td>
+                  <td data-label="候选"><button class="cell-link" type="button" @click="inspectCandidate(candidate.id)"><span class="cell-primary">{{ candidate.name }}</span><span class="cell-secondary">{{ candidate.domain }}</span></button></td>
+                  <td data-label="官方性"><StatusBadge :status="candidate.official_status" /><span class="cell-secondary">{{ candidate.official_score === null ? '-' : formatPercent(candidate.official_score) }}</span></td>
+                  <td data-label="质量">{{ candidate.quality_score === null ? '-' : formatPercent(candidate.quality_score) }}</td>
+                  <td data-label="试抓">{{ candidate.trial_success_count }} / {{ candidate.trial_document_count }}</td>
+                  <td data-label="状态"><StatusBadge :status="candidate.status" /></td>
+                  <td data-label="操作"><div class="inline-actions"><button class="icon-button success" type="button" title="批准候选" aria-label="批准候选" :disabled="candidate.status !== 'pending_approval' || actionId === candidate.id" @click="approve(candidate)"><Check :size="16" aria-hidden="true" /></button><button class="icon-button text-danger" type="button" title="拒绝候选" aria-label="拒绝候选" :disabled="candidate.status !== 'pending_approval' || actionId === candidate.id" @click="openReject(candidate)"><X :size="16" aria-hidden="true" /></button><button class="icon-button" type="button" title="激活来源" aria-label="激活来源" :disabled="candidate.status !== 'approved' || actionId === candidate.id" @click="activate(candidate)"><Zap :size="16" aria-hidden="true" /></button></div></td>
                 </tr>
                 <tr v-if="candidates.length === 0"><td colspan="6" class="muted">该运行尚无候选来源</td></tr>
               </tbody>
@@ -320,7 +320,7 @@ async function retryRun(run: SourceDiscoveryRun): Promise<void> {
           <JsonPanel label="质量拆分" :value="selectedCandidate.quality_breakdown_json" />
           <section class="discovery-inspector-section">
             <div class="section-heading"><div><h2>试抓栏目</h2><span>{{ selectedCandidate.columns.length }} 个</span></div></div>
-            <div class="table-scroll"><table class="data-table"><thead><tr><th>栏目</th><th>成功 / 失败</th><th>质量</th></tr></thead><tbody><tr v-for="column in selectedCandidate.columns" :key="column.id"><td><a :href="safeHref(column.column_url)" target="_blank" rel="noopener noreferrer">{{ column.column_name }}</a><span class="cell-secondary">{{ column.parser_type }}</span></td><td>{{ column.trial_success_count }} / {{ column.trial_failed_count }}</td><td>{{ column.quality_score === null ? '-' : formatPercent(column.quality_score) }}</td></tr></tbody></table></div>
+            <div class="table-scroll" tabindex="0"><table class="data-table"><thead><tr><th>栏目</th><th>成功 / 失败</th><th>质量</th></tr></thead><tbody><tr v-for="column in selectedCandidate.columns" :key="column.id"><td data-label="栏目"><a :href="safeHref(column.column_url)" target="_blank" rel="noopener noreferrer">{{ column.column_name }}</a><span class="cell-secondary">{{ column.parser_type }}</span></td><td data-label="成功 / 失败">{{ column.trial_success_count }} / {{ column.trial_failed_count }}</td><td data-label="质量">{{ column.quality_score === null ? '-' : formatPercent(column.quality_score) }}</td></tr></tbody></table></div>
           </section>
         </div>
         <div v-else class="state-panel">选择候选来源查看证据</div>
@@ -329,7 +329,7 @@ async function retryRun(run: SourceDiscoveryRun): Promise<void> {
 
     <section v-if="selectedRun" class="monitoring-section">
       <div class="section-heading"><div><h2>发现事件</h2><span>{{ (selectedCandidate ? candidateEvents : runEvents).length }} 条</span></div></div>
-      <div class="table-frame"><div class="table-scroll"><table class="data-table"><thead><tr><th>阶段</th><th>状态变化</th><th>说明</th><th>时间</th></tr></thead><tbody><tr v-for="event in (selectedCandidate ? candidateEvents : runEvents)" :key="event.id"><td>{{ event.stage }}</td><td><span class="mono">{{ event.from_status ?? '-' }} → {{ event.to_status }}</span></td><td>{{ event.message }}</td><td>{{ formatDateTime(event.created_at) }}</td></tr><tr v-if="(selectedCandidate ? candidateEvents : runEvents).length === 0"><td colspan="4" class="muted">暂无事件</td></tr></tbody></table></div></div>
+      <div class="table-frame"><div class="table-scroll" tabindex="0"><table class="data-table"><thead><tr><th>阶段</th><th>状态变化</th><th>说明</th><th>时间</th></tr></thead><tbody><tr v-for="event in (selectedCandidate ? candidateEvents : runEvents)" :key="event.id"><td data-label="阶段">{{ event.stage }}</td><td data-label="状态变化"><span class="mono">{{ event.from_status ?? '-' }} → {{ event.to_status }}</span></td><td data-label="说明">{{ event.message }}</td><td data-label="时间">{{ formatDateTime(event.created_at) }}</td></tr><tr v-if="(selectedCandidate ? candidateEvents : runEvents).length === 0"><td colspan="4" class="muted">暂无事件</td></tr></tbody></table></div></div>
     </section>
   </AsyncState>
 

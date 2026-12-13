@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { AlertCircle, Bot, KeyRound, LoaderCircle, ShieldCheck, UserRound } from '@lucide/vue'
+import { AlertCircle, KeyRound, LoaderCircle, ShieldCheck, UserRound } from '@lucide/vue'
 import { onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
@@ -7,6 +7,8 @@ import { ApiError } from '@/api/client'
 import { api } from '@/api/resources'
 import type { HealthResponse } from '@/api/types'
 import { auth } from '@/auth/state'
+import FieldArt from '@/components/FieldArt.vue'
+import Wordmark from '@/components/Wordmark.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 
 const username = ref('')
@@ -36,20 +38,10 @@ async function submit(): Promise<void> {
 <template>
   <main class="login-page">
     <section class="login-panel" aria-labelledby="login-title">
-      <header class="login-brand">
-        <div class="brand-mark"><Bot :size="22" aria-hidden="true" /></div>
-        <div>
-          <strong>ODIRAG</strong>
-          <span>官方数据智能检索</span>
-        </div>
-      </header>
-
+      <Wordmark />
       <div class="login-heading">
-        <ShieldCheck :size="24" aria-hidden="true" />
-        <div>
-          <h1 id="login-title">管理员登录</h1>
-          <StatusBadge :status="health?.status ?? 'unavailable'" />
-        </div>
+        <h1 id="login-title">管理员登录</h1>
+        <p>登录 ODIRAG，进入知识工作台。</p>
       </div>
 
       <form class="login-form" @submit.prevent="submit">
@@ -95,6 +87,11 @@ async function submit(): Promise<void> {
           {{ auth.state.pending ? '正在验证' : '登录' }}
         </button>
       </form>
+      <p class="health-note">服务状态 <StatusBadge :status="health?.status ?? 'unavailable'" /></p>
     </section>
+    <aside class="login-art" aria-hidden="true">
+      <FieldArt still />
+      <p lang="en">Built for knowledge.<br /><em>Grounded in evidence.</em></p>
+    </aside>
   </main>
 </template>

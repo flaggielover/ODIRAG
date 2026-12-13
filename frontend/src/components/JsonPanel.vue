@@ -12,6 +12,6 @@ const formatted = computed(() => JSON.stringify(props.value, null, 2))
 <template>
   <section class="json-panel">
     <div v-if="label" class="panel-label">{{ label }}</div>
-    <pre>{{ formatted }}</pre>
+    <pre tabindex="0">{{ formatted }}</pre>
   </section>
 </template>

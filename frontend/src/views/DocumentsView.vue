@@ -63,22 +63,22 @@ function reset(): void {
 
   <AsyncState :loading="loading" :error="error" :empty="documents.length === 0" empty-text="没有匹配的文档" @retry="load">
     <div class="table-frame">
-      <div class="table-scroll">
+      <div class="table-scroll" tabindex="0">
         <table class="data-table documents-table">
           <thead><tr><th>文档</th><th>来源</th><th>发布日期</th><th>地区 / 类型</th><th>审核</th><th>索引</th><th>版本</th><th>抓取时间</th></tr></thead>
           <tbody>
             <tr v-for="document in documents" :key="document.id">
-              <td>
+              <td data-label="文档">
                 <RouterLink class="cell-primary" :to="`/documents/${document.id}`"><FileText :size="14" aria-hidden="true" />{{ document.title }}</RouterLink>
                 <span class="cell-secondary">{{ document.document_number ?? document.document_id }} · {{ formatNumber(document.word_count) }} 字</span>
               </td>
-              <td><span class="cell-primary">{{ document.source?.name ?? '-' }}</span><span class="cell-secondary">{{ document.issuing_authority ?? document.source?.domain ?? '-' }}</span></td>
-              <td>{{ formatDate(document.publish_date) }}</td>
-              <td>{{ [document.region, document.city, document.document_type].filter(Boolean).join(' / ') || '-' }}</td>
-              <td><StatusBadge :status="document.final_status" /></td>
-              <td><StatusBadge :status="document.index_status" /></td>
-              <td>v{{ document.version }}</td>
-              <td>{{ formatDateTime(document.last_crawl_time) }}</td>
+              <td data-label="来源"><span class="cell-primary">{{ document.source?.name ?? '-' }}</span><span class="cell-secondary">{{ document.issuing_authority ?? document.source?.domain ?? '-' }}</span></td>
+              <td data-label="发布日期">{{ formatDate(document.publish_date) }}</td>
+              <td data-label="地区 / 类型">{{ [document.region, document.city, document.document_type].filter(Boolean).join(' / ') || '-' }}</td>
+              <td data-label="审核"><StatusBadge :status="document.final_status" /></td>
+              <td data-label="索引"><StatusBadge :status="document.index_status" /></td>
+              <td data-label="版本">v{{ document.version }}</td>
+              <td data-label="抓取时间">{{ formatDateTime(document.last_crawl_time) }}</td>
             </tr>
           </tbody>
         </table>
