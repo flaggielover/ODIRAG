@@ -41,10 +41,10 @@ System packages (Debian/Ubuntu names; Pango and Cairo are needed by WeasyPrint a
 sudo apt-get install -y fonts-inter fontconfig libpango-1.0-0 libpangoft2-1.0-0 libcairo2 curl unzip
 ```
 
-Python packages, pinned in `requirements.txt` (a virtual environment is recommended):
+Python packages, pinned in `requirements.txt`, in a virtual environment outside the repository:
 
 ```bash
-python3.12 -m venv .venv-whitepaper && . .venv-whitepaper/bin/activate
+python3.12 -m venv ~/.venvs/odirag-whitepaper && . ~/.venvs/odirag-whitepaper/bin/activate
 ```
 
 ```bash

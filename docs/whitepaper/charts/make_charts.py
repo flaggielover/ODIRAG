@@ -36,6 +36,7 @@ plt.rcParams.update({
     "font.family": "Inter",
     "font.size": 8.5,
     "svg.fonttype": "none",
+    "svg.hashsalt": "odirag-whitepaper",  # stable clip-path IDs: byte-identical rebuilds
     "axes.edgecolor": GRID,
     "axes.labelcolor": INK_2,
     "axes.titleweight": 600,
@@ -63,7 +64,8 @@ CATALOG: list[dict] = []
 def save(fig, cid: str, title: str, caption: str, conditions: str, sources: list[str]) -> None:
     (HERE / "svg").mkdir(exist_ok=True)
     (HERE / "png").mkdir(exist_ok=True)
-    fig.savefig(HERE / "svg" / f"{cid}.svg", bbox_inches="tight", pad_inches=0.04)
+    fig.savefig(HERE / "svg" / f"{cid}.svg", bbox_inches="tight", pad_inches=0.04,
+                metadata={"Date": None})
     fig.savefig(HERE / "png" / f"{cid}.png", dpi=300, bbox_inches="tight", pad_inches=0.04)
     plt.close(fig)
     CATALOG.append({"id": cid, "title": title, "caption": caption, "conditions": conditions,
