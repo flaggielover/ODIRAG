@@ -10,6 +10,7 @@ import JsonPanel from '@/components/JsonPanel.vue'
 import MarkdownContent from '@/components/MarkdownContent.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
+import VersionCompare from '@/components/VersionCompare.vue'
 import { useAsyncTask } from '@/composables/useAsync'
 import { formatCost, formatDate, formatDateTime, formatNumber } from '@/utils/format'
 import { safeHref } from '@/utils/safeUrl'
@@ -136,6 +137,7 @@ async function reindex(): Promise<void> {
       </section>
 
       <section v-else-if="activeTab === 'versions'" class="stack-list">
+        <VersionCompare v-if="document.versions.length > 1" :versions="document.versions" />
         <article v-for="version in document.versions" :key="version.id" class="panel">
           <header class="panel-header"><h2>版本 {{ version.version }}</h2><span class="muted">{{ formatDateTime(version.created_at) }}</span></header>
           <div class="panel-body"><p class="mono truncate">{{ version.content_hash }}</p><div class="inline-actions"><span v-for="field in version.changed_fields_json" :key="field" class="status-badge">{{ field }}</span></div></div>
