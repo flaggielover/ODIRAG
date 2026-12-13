@@ -1,5 +1,10 @@
 # ODIRAG Production Phase 5 Report
 
+> **Public-copy note.** Host-level infrastructure details are replaced by descriptive
+> placeholders: `<production-host-ip>`, `<ssh-management-port>` (non-standard, public-key-only SSH), `<deploy-root>` (release root on the host), `<production-sudoers-drop-in>` and `<deploy-user>` (deploy account). The public service domain, published image digests, loopback
+> addresses and identifiers already present in the committed deployment configuration are kept.
+> All results and evidence are otherwise unchanged.
+
 Evidence window: 2026-08-17 (Asia/Shanghai), with external service timestamps recorded in UTC.
 
 ## Result
@@ -21,12 +26,12 @@ or rollback release was deleted or overwritten.
 | Gate | Status | Live evidence |
 | --- | --- | --- |
 | DOMAIN | PASS-LIVE | `rag.suzheodirag.top` is the active production hostname. |
-| DNS | PASS-LIVE | Production host, Google DoH, and Cloudflare DoH resolved the A record to `45.192.110.8`. |
-| PUBLIC_FIREWALL | PASS-LIVE | UFW is active; only 80, 443, and management SSH 22022 are allowed inbound. |
+| DNS | PASS-LIVE | Production host, Google DoH, and Cloudflare DoH resolved the A record to `<production-host-ip>`. |
+| PUBLIC_FIREWALL | PASS-LIVE | UFW is active; only 80, 443, and management SSH `<ssh-management-port>` are allowed inbound. |
 | PUBLIC_NGINX | PASS-LIVE | Host Nginx is active, its configuration validates, and it proxies only to `127.0.0.1:8080`. |
 | TLS | PASS-LIVE | Publicly trusted Let's Encrypt certificate, valid chain and hostname, TLS 1.2/1.3 accepted. |
 | TLS_RENEWAL | PASS-LIVE | Certbot timer active; staging renewal succeeded; root-owned reload hook passed. |
-| HTTPS | PASS-LIVE | Independent workstation reached `45.192.110.8:443`; trusted HTTPS root and health probes returned 200. |
+| HTTPS | PASS-LIVE | Independent workstation reached `<production-host-ip>:443`; trusted HTTPS root and health probes returned 200. |
 | HTTPS_REDIRECT | PASS-LIVE | Public HTTP returned 308 to the exact HTTPS hostname without a loop. |
 | SECURITY_HEADERS | PASS-LIVE | HSTS, CSP, frame protection, nosniff, referrer and permissions policies appear exactly once. |
 | PUBLIC_FRONTEND | PASS-LIVE | Real headless Chrome loaded the final HTTPS frontend with trusted TLS and no page/CSP errors. |
@@ -37,7 +42,7 @@ or rollback release was deleted or overwritten.
 | MONITORING_REGRESSION | PASS-LIVE | Prometheus, Grafana and Alertmanager healthy; 12/12 targets up; three public alert rules loaded. |
 | DR_REGRESSION | PASS-LIVE | Server backup manifest 7/7 and off-host copy 7/7 verified; no restore or destructive drill was repeated. |
 | ROLLBACK_REGRESSION | PASS-LIVE | Phase 4 real rollback evidence retained; R6 current, R4 previous, journal absent, previous descriptor/images validated. |
-| ATTACK_SURFACE | PASS-LIVE | External scan found only 80/443/22022 reachable; all internal and monitoring ports were unreachable. |
+| ATTACK_SURFACE | PASS-LIVE | External scan found only 80/443/`<ssh-management-port>` reachable; all internal and monitoring ports were unreachable. |
 | PRODUCTION_REGRESSION | PASS-LIVE | 531 backend tests and full static/frontend/config checks passed; real production Provider regression passed. |
 | DATA_INTEGRITY | PASS-LIVE | Frozen PostgreSQL/Qdrant/attachment invariants and exact ID equality passed after public E2E. |
 | PHASE_5_OVERALL | PASS-LIVE | All critical public-production Gates have real execution evidence. |
@@ -46,20 +51,20 @@ or rollback release was deleted or overwritten.
 ## DNS and Network
 
 - Domain: `rag.suzheodirag.top`.
-- Expected and observed IPv4: `45.192.110.8`.
+- Expected and observed IPv4: `<production-host-ip>`.
 - Independent resolvers: Google DoH and Cloudflare DoH returned the same address;
   the production host also returned the same address.
 - The Windows workstation's ordinary DNS is subject to a local fake-IP layer and
   was not used as authoritative DNS evidence.
-- UFW public rules: TCP 80, TCP 443, and TCP 22022, for IPv4 and IPv6.
-- Host public listeners: Nginx 80/443 and sshd 22022.
+- UFW public rules: TCP 80, TCP 443, and TCP `<ssh-management-port>`, for IPv4 and IPv6.
+- Host public listeners: Nginx 80/443 and sshd `<ssh-management-port>`.
 - Host loopback listeners: 8080, 3000, 9090, and 9093.
 - Docker publishes no wildcard port. Application gateway and monitoring UIs remain
   bound to `127.0.0.1`; database, Redis, Qdrant, backend, and exporters have no host
   publication.
 
 The independent workstation probe found these ports reachable: `80`, `443`, and
-`22022`. It found `22`, `8080`, `3000`, `9090`, `9093`, `8000`, `5432`, `6379`,
+`<ssh-management-port>`. It found `22`, `8080`, `3000`, `9090`, `9093`, `8000`, `5432`, `6379`,
 `6333`, `6334`, `9100`, `9115`, `9121`, and `9187` closed or filtered.
 
 ## Nginx and TLS
@@ -122,8 +127,8 @@ release=v0.1.0-r6
 source_commit=31694f725cbe7f1ee9efcb4291175e734de1d3c9
 backend=ghcr.io/flaggielover/odirag-backend@sha256:144d2107497ed338ca7d18d7cd4354ff79eed7285dd8e870c4b0771431bd5ae8
 frontend=ghcr.io/flaggielover/odirag-frontend@sha256:db49c94c0effd455a07a9670c620b312905f561e63370aa3e9e41e524de010a2
-current=/opt/odirag/releases/v0.1.0-r6
-previous=/opt/odirag/releases/v0.1.0-r4
+current=<deploy-root>/releases/v0.1.0-r6
+previous=<deploy-root>/releases/v0.1.0-r4
 journal=absent
 ```
 
@@ -183,9 +188,9 @@ Credential database writes were zero.
 A root-owned monitoring bundle was installed at:
 
 ```text
-/opt/odirag/monitoring/releases/phase5-20260817T202500Z
-/opt/odirag/monitoring/current -> that release
-/opt/odirag/monitoring/previous -> retained Phase 3 configuration
+<deploy-root>/monitoring/releases/phase5-20260817T202500Z
+<deploy-root>/monitoring/current -> that release
+<deploy-root>/monitoring/previous -> retained Phase 3 configuration
 ```
 
 Only Prometheus was recreated to bind the versioned configuration. The named TSDB
@@ -371,9 +376,9 @@ were retained.
 The final temporary passwordless sudo file was then removed:
 
 ```text
-/etc/sudoers.d/99-rag-deploy-production -> removed
+<production-sudoers-drop-in> -> removed
 sudo -n true -> non-zero
-SSH public-key login as deploy -> retained
+SSH public-key login as <deploy-user> -> retained
 ```
 
 After revocation, the three loopback health endpoints remained HTTP 200. The
@@ -387,7 +392,7 @@ These are explicit operating risks, not fabricated blockers:
 1. The service is single-node. Phase 2 proves recovery, not high availability.
 2. No third-party persistent SLA/paging account was available. Continuous
    host-origin public Blackbox and independent workstation verification exist.
-3. SSH 22022 is key-only and Fail2ban-protected, but UFW allows it from any source
+3. SSH `<ssh-management-port>` is key-only and Fail2ban-protected, but UFW allows it from any source
    because no stable management CIDR was supplied. Restrict it when such a CIDR is
    operationally available.
 4. The Python Qdrant client reports a compatibility warning because client 1.19.0

@@ -1,10 +1,15 @@
 # Production Phase 1 Report
 
+> **Public-copy note.** Host-level infrastructure details are replaced by descriptive
+> placeholders: `<production-host-ip>`, `<ssh-management-port>` (non-standard, public-key-only SSH), `<deploy-root>` (release root on the host), `<root-only-backup-dir>`, `<sshd-hardening-drop-in>`, `<temporary-sudoers-drop-in>`, `<deploy-secrets-dir>` and `<deploy-user>`/`<deploy-group>` (deploy account and its secret-file directory) and `<workstation-repo-root>` (development workstation path). The public service domain, published image digests, loopback
+> addresses and identifiers already present in the committed deployment configuration are kept.
+> All results and evidence are otherwise unchanged.
+
 Date: 2026-08-15
 Release: `phase1-20260815T185904`
 Host: `rag-prod` / Ubuntu 22.04.5 LTS / x86_64
-Repository: `D:\RAG`
-Remote release: `/opt/odirag/releases/phase1-20260815T185904` (`/opt/odirag/current`)
+Repository: `<workstation-repo-root>`
+Remote release: `<deploy-root>/releases/phase1-20260815T185904` (`<deploy-root>/current`)
 
 ## Executive Result
 
@@ -54,7 +59,7 @@ response bodies are included in this report.
 |---|---|
 | Temporary sudo | Initial `ssh rag-prod "sudo -n whoami"` returned `root`. |
 | Working tree | Read-only classification: 57 modified + 109 untracked = 166 paths. Reports, evaluation data, caches, `.env`, virtual environments, tests, and temporary directories were excluded from the production bundle. |
-| SSH before change | Effective configuration and listeners were recorded; the host initially exposed password/root-login SSH on 22 and 22022. |
+| SSH before change | Effective configuration and listeners were recorded; the host initially exposed password/root-login SSH on 22 and `<ssh-management-port>`. |
 | UFW before change | Inactive; this was treated as a blocker and corrected before daemon hardening. |
 | Fail2ban before change | `sshd` jail active. |
 | LXD before change | No instances/workloads (`sudo -n lxc list` empty). |
@@ -69,15 +74,15 @@ The preflight and execution plan are recorded in
 ### SSH and firewall
 
 - SSH configuration was backed up under
-  `/root/odirag-ssh-backups/phase1-20260815/` with root-only access.
-- `/etc/ssh/sshd_config.d/00-rag-production-hardening.conf` is mode `0600` and
-  effective `sshd -T` values are: `port 22022`, public-key authentication on,
+  `<root-only-backup-dir>/phase1-20260815/` with root-only access.
+- The SSH hardening drop-in `<sshd-hardening-drop-in>` is mode `0600` and
+  effective `sshd -T` values are: `port <ssh-management-port>`, public-key authentication on,
   password authentication off, keyboard-interactive authentication off, and
   root login off.
 - `sshd -t` and reload succeeded while the original session remained alive.
-- A second independent connection on 22022 returned `FRESH_SSH_OK`; an explicit
+- A second independent connection on `<ssh-management-port>` returned `FRESH_SSH_OK`; an explicit
   connection attempt to port 22 timed out (`exit 255`).
-- UFW is active with default deny incoming / allow outgoing and only TCP 22022
+- UFW is active with default deny incoming / allow outgoing and only TCP `<ssh-management-port>`
   allowed (IPv4 and IPv6). Fail2ban `sshd` remains active.
 
 ### Ubuntu and Docker
@@ -153,7 +158,7 @@ Named persistent volumes verified on the target:
 
 The edge network is `172.30.0.0/24`; the private internal network is
 `172.31.0.0/24`. No database, Redis, Qdrant, backend, or worker port is host
-published. Host listeners after boot were SSH 22022 and loopback
+published. Host listeners after boot were SSH `<ssh-management-port>` and loopback
 127.0.0.1:8080 only.
 
 ## Transfer and Integrity Evidence
@@ -278,8 +283,8 @@ now sets base URL `https://api.deepseek.com`, provider `direct`, answer provider
 `llm`, and model `deepseek-v4-flash`. A live `/models` request returned HTTP 200
 and listed `deepseek-v4-flash` and `deepseek-v4-pro`, so no retired alias was
 used. The credential was loaded from
-`/home/deploy/.config/odirag/secrets/deepseek_api_key` (mode `0600`,
-`deploy:deploy`) and its contents were never printed, logged, or committed.
+`<deploy-secrets-dir>/deepseek_api_key` (mode `0600`,
+`<deploy-user>:<deploy-group>`) and its contents were never printed, logged, or committed.
 
 | Check | Result | Live evidence |
 |---|---|---|
@@ -330,7 +335,7 @@ requested dimensions `1536`.
 
 | Check | Result | Evidence |
 |---|---|---|
-| Bailian minimal embedding | `PASS-LIVE` | One request loaded the credential only from `/home/deploy/.config/odirag/secrets/bailian_api_key`; HTTP 200, provider Alibaba Cloud Model Studio / Bailian, model `text-embedding-v4`, latency `586.1 ms`, returned vector length `1536`. No key or vector values were recorded. |
+| Bailian minimal embedding | `PASS-LIVE` | One request loaded the credential only from `<deploy-secrets-dir>/bailian_api_key`; HTTP 200, provider Alibaba Cloud Model Studio / Bailian, model `text-embedding-v4`, latency `586.1 ms`, returned vector length `1536`. No key or vector values were recorded. |
 | New collection creation | `PASS-LIVE` | `odirag_chunks_bailian_v4`, vector size `1536`, distance `Cosine`; the original `odirag_chunks` collection was never passed to a write/delete operation. |
 | Exact re-embedding | `PASS-LIVE` | PostgreSQL source selected exactly `821` approved/indexed chunks; `83` Bailian batches produced `821` vectors. Existing `chunk_id`, document identity, chunk order, payload metadata, and provenance were preserved. |
 | New collection integrity | `PASS-LIVE` | Status `green`, points `821`, vector size `1536`, Cosine, duplicate payload `chunk_id=0`, missing payload `chunk_id=0`; PostgreSQL and new Qdrant chunk ID sets are equal. |
@@ -378,7 +383,7 @@ deleted.
 
 ## Test and Static Gates
 
-- `D:\RAG\backend\.venv\Scripts\python.exe -m pytest`: **524 passed**, 0
+- `<workstation-repo-root>\backend\.venv\Scripts\python.exe -m pytest`: **524 passed**, 0
   failed, 0 skipped, 0 pytest warnings, 38.77 seconds in the final closure run.
 - Ruff: `All checks passed!`.
 - Mypy: `Success: no issues found in 170 source files`.
@@ -394,8 +399,8 @@ Statuses use only `PASS-LIVE`, `PASS-CONFIG`, `PARTIAL`, `FAIL`, or `BLOCKED`.
 | Gate | Status | Evidence / boundary |
 |---|---|---|
 | Privileged preflight and working-tree classification | PASS-LIVE | Real SSH/UFW/Fail2ban/LXD/reboot/listener checks and 166-path classification completed. |
-| SSH hardening and independent reconnect | PASS-LIVE | Port 22022 fresh connection succeeded; port 22 timed out; effective sshd values verified. |
-| UFW and Fail2ban | PASS-LIVE | Default-deny UFW with only 22022; `sshd` jail active. |
+| SSH hardening and independent reconnect | PASS-LIVE | Port `<ssh-management-port>` fresh connection succeeded; port 22 timed out; effective sshd values verified. |
+| UFW and Fail2ban | PASS-LIVE | Default-deny UFW with only `<ssh-management-port>`; `sshd` jail active. |
 | Ubuntu 22.04 update and controlled reboot | PASS-LIVE | Jammy update/reboot/reconnect completed; no release upgrade. |
 | Official Docker Engine | PASS-LIVE | Docker/Compose versions and `hello-world` verified on target. |
 | Production Compose topology and static validation | PASS-CONFIG | Reviewed source, healthchecks, dependencies, networks, resource declarations, and config render validated. |
@@ -415,7 +420,7 @@ Statuses use only `PASS-LIVE`, `PASS-CONFIG`, `PARTIAL`, `FAIL`, or `BLOCKED`.
 | TLS/public ingress, PITR/backups, monitoring, registry, and automated rollback | PARTIAL | Explicitly outside bounded Phase 1; Nginx is loopback-only and no TLS/public port was opened. |
 | Frontend dependency audit | PARTIAL | Build passed; npm reported one high-severity dependency vulnerability requiring a separate remediation decision. |
 | Qdrant authentication | PARTIAL | Qdrant API-key auth was left disabled because the image treated an empty key as enabled; service remains private on the internal network with no host port. |
-| Temporary sudo closeout | PASS-LIVE | `/etc/sudoers.d/99-rag-deploy-temp` is absent; a fresh SSH connection ran `sudo -n true` and received exit code 1 (`sudo: a password is required`). |
+| Temporary sudo closeout | PASS-LIVE | The temporary sudoers drop-in `<temporary-sudoers-drop-in>` is absent; a fresh SSH connection ran `sudo -n true` and received exit code 1 (`sudo: a password is required`). |
 
 ## Residual Risks and Stop Point
 

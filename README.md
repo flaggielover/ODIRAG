@@ -12,12 +12,15 @@ instead of guessing. Every answer, refusal and error leaves a persisted trace.
 > **Technical whitepaper:** [`docs/whitepaper/dist/ODIRAG_2.0_Technical_Whitepaper_EN.pdf`](docs/whitepaper/dist/ODIRAG_2.0_Technical_Whitepaper_EN.pdf)
 > (35 pages, 27 diagrams, 5 charts). Shorter introductions are in
 > [`docs/whitepaper/intro/PROJECT_INTRODUCTIONS.md`](docs/whitepaper/intro/PROJECT_INTRODUCTIONS.md).
+> The whitepaper and the figures below describe the engineering baseline `883016d` (2026-12-12).
+> The Design 2.0 console (pull request #11) was merged after that baseline and is not yet
+> covered; product screenshots will be added once Design 2.0 is finalised.
 
 ## Status
 
 | | |
 |---|---|
-| **ODIRAG 2.0** | Merged to `master` and passing CI (2,214 backend tests on SQLite, 2,224 on PostgreSQL 16 + Redis 7, 87% statement-and-branch coverage; 62 Vitest tests and 10 Playwright journeys). **Not yet released or deployed.** |
+| **ODIRAG 2.0** | Merged to `master`; at baseline `883016d` CI passed (2,214 backend tests on SQLite, 2,224 on PostgreSQL 16 + Redis 7, 87% statement-and-branch coverage; 62 Vitest tests and 10 Playwright journeys). **Not yet released or deployed.** |
 | **Last accepted deployment** | Release `v0.1.0-r6` (pre-2.0): single node, 8/8 application services healthy, 182 documents, 821 chunks, 60 parsed attachments, remote embedding, rerank and LLM providers. |
 | **Answer quality** | The latest 100-question Gold evaluation (pre-2.0, same corpus, run before the production embedding migration) was recorded as *partial*: all 10 out-of-scope questions were refused safely, but so were 32 of 90 answerable ones; the separate answer-quality guard failed. Healthy services do not mean good answers; this gap is open. |
 | **Architecture** | Single-node recovery (backups, point-in-time recovery, verified rollback), not high availability. |

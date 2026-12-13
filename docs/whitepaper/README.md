@@ -14,7 +14,9 @@ whitepaper. It is documentation only: nothing here is imported by the applicatio
 | Repository statistics (git + cloc at the baseline commit) | [`data/repo_stats.json`](data/repo_stats.json) |
 
 Baseline: `master` at `883016d6b1d4a5bfc6521054481f223e0bb651e5` (merge of pull request #9,
-2026-12-12). The document is in English only.
+2026-12-12). The document is in English only. Every number, diagram and chart describes that
+baseline. Later changes on `master`, including the Design 2.0 console (pull request #11), are not
+covered; product screenshots will be added once Design 2.0 is finalised.
 
 ## Layout
 
