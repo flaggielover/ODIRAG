@@ -43,7 +43,7 @@ function dismissNav() {
 watch(
   mobileOpen,
   (open) => {
-    if (mobile.matches) (open ? closeButton : openButton).value?.focus()
+    if (mobile.matches) (open ? closeButton : openButton).value?.focus({ preventScroll: true })
   },
   { flush: 'post' },
 )
