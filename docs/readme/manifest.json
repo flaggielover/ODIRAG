@@ -1,0 +1,68 @@
+[
+  {
+    "slug": "readme01_answer_contract",
+    "title": "Answer only from verified evidence",
+    "classification": "CONCEPTUAL DIAGRAM",
+    "sources": [
+      "docs/whitepaper/content/03_answer_pipeline.md",
+      "docs/whitepaper/diagrams/src/fig06_end_to_end_qa.py",
+      "backend/app/rag/outcome.py"
+    ],
+    "limitation": "Describes the default chat path; carries no performance or quality values.",
+    "baseline": "883016d",
+    "sha256": {
+      "svg": "e213a5fd45bf9650430e514e9d42b75ccc8a50380d2005668089fe6d41faa590",
+      "png": "61c858ef51a8b477e16a1cf5cadb4d87d6403ebfe492a88d0fa9ae2ff998ca7a"
+    }
+  },
+  {
+    "slug": "readme02_status_board",
+    "title": "ODIRAG 2.0 at the engineering baseline",
+    "classification": "STATUS SUMMARY",
+    "sources": [
+      "README.md (status table)",
+      "docs/whitepaper/content/01_summary.md",
+      "docs/whitepaper/content/14_boundaries_roadmap.md",
+      "docs/whitepaper/FACT_CHECK.md"
+    ],
+    "limitation": "Status at commit 883016d; the planned order before deployment is the owner's plan, not a completed result.",
+    "baseline": "883016d",
+    "sha256": {
+      "svg": "e3c41d62ad884ab520c325bad392355b6564e623f08343ac09dd9fe726f2cdab",
+      "png": "a8c1a447c1d569cc85eb73ec71cc0fe5b3f7e5479bad75470379505017604861"
+    }
+  },
+  {
+    "slug": "readme03_evidence_levels",
+    "title": "Evidence levels behind ODIRAG claims",
+    "classification": "CONCEPTUAL DIAGRAM / CLAIM BOUNDARY",
+    "sources": [
+      "docs/whitepaper/FACT_CHECK.md",
+      "docs/whitepaper/content/11_evaluation.md",
+      "EVALUATION.md",
+      "PRODUCTION_READINESS_REPORT.md"
+    ],
+    "limitation": "Project conventions, not an external standard.",
+    "baseline": "883016d",
+    "sha256": {
+      "svg": "ecef4d7855cce04080a06d87e74f697b05b5e8bb19546c5ddba34219d38471cb",
+      "png": "540ffac678cb746985f912096db33b852350e64a0d3535997c673c2ff0def7d3"
+    }
+  },
+  {
+    "slug": "readme04_delivery_timeline",
+    "title": "Delivery timeline",
+    "classification": "RECORD SUMMARY",
+    "sources": [
+      "docs/whitepaper/data/repo_stats.json",
+      "PRODUCTION_READINESS_REPORT.md",
+      "git merge history of master"
+    ],
+    "limitation": "Commit counts cover d85b954..883016d only; later work is listed without statistics.",
+    "baseline": "883016d",
+    "sha256": {
+      "svg": "5ca3397dcc26f4373c581b9d11d9baf16a05e1ecab0efdd21dca2e62336aa129",
+      "png": "29c122c58e9c6b01391cf9899c8f6614220ccc23f14368316be2ac3c2d7305d5"
+    }
+  }
+]

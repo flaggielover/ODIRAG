@@ -1,26 +1,64 @@
 # ODIRAG
 
-**Enterprise-grade intelligent RAG platform for official documents.**
+**An enterprise-grade intelligent RAG platform for official documents. It answers only from
+verified evidence and, when the evidence is not enough, refuses with a stated reason instead of
+guessing.**
 
-ODIRAG (Official Document Intelligence and Retrieval-Augmented Generation) answers questions from
-high-trust sources such as government notices and industrial policy, and it answers **only from
-verified evidence**. It covers the whole path from source registration and crawling to parsing,
-human review, versioning, indexing, hybrid retrieval, evidence-checked answers with citations,
-evaluation and operations. When the evidence is not enough, ODIRAG refuses with a typed reason
-instead of guessing. Every answer, refusal and error leaves a persisted trace.
-
-> **Technical whitepaper:** [`docs/whitepaper/dist/ODIRAG_2.0_Technical_Whitepaper_EN.pdf`](docs/whitepaper/dist/ODIRAG_2.0_Technical_Whitepaper_EN.pdf)
-> (35 pages, 27 diagrams, 5 charts). Shorter introductions are in
-> [`docs/whitepaper/intro/PROJECT_INTRODUCTIONS.md`](docs/whitepaper/intro/PROJECT_INTRODUCTIONS.md).
+> **Technical whitepaper:** [`ODIRAG_2.0_Technical_Whitepaper_EN.pdf`](docs/whitepaper/dist/ODIRAG_2.0_Technical_Whitepaper_EN.pdf)
+> (35 pages, 27 diagrams, 5 charts) · shorter introductions in
+> [`PROJECT_INTRODUCTIONS.md`](docs/whitepaper/intro/PROJECT_INTRODUCTIONS.md).
 > The whitepaper and the figures below describe the engineering baseline `883016d` (2026-12-12).
-> The Design 2.0 console (pull request #11) was merged after that baseline and is not yet
+> The Design 2.0 console (pull requests #11 and #12) was merged after that baseline and is not yet
 > covered; product screenshots will be added once Design 2.0 is finalised.
 
-## Status
+## Overview
+
+ODIRAG (Official Document Intelligence and Retrieval-Augmented Generation) answers questions from
+high-trust sources such as government notices and industrial policy. It covers the whole path:
+registering and crawling sources, parsing, human review, versioning, indexing, hybrid retrieval,
+evidence-checked answers with citations, evaluation and operations. Every answer, refusal and
+error leaves a persisted trace, so any result can be explained after the fact.
+
+ODIRAG is an engineering project. Features are delivered behind explicit status labels, and
+benchmarks and offline experiments are quality-assurance tools for deciding what to switch on.
+Version 2.0 is merged and verified in CI; it has **not yet been released or deployed**.
+
+## Why this problem exists
+
+For official documents a fluent but wrong answer is worse than no answer: a wrong date, issuer or
+validity period can mislead a decision. A typical retrieval-augmented generation (RAG) system
+answers from whatever it retrieved. ODIRAG instead checks that the retrieved evidence is relevant,
+official, current and consistent before answering, rebuilds citations from stored records rather
+than from model text, and treats a refusal that names its reason as a correct result.
+
+![Answer only from verified evidence: question, hybrid retrieval, evidence gate, grounding, then a cited answer or a typed refusal, both persisted as a trace.](docs/readme/figures/readme01_answer_contract.png)
+
+## Results at a glance
+
+> **Strongest engineering evidence.** The default answer path (hybrid retrieval, evidence gate,
+> grounding and rebuilt citations) is pinned down by 2,214 backend tests on SQLite and 2,224 on
+> PostgreSQL 16 + Redis 7, with 87% statement-and-branch coverage, at commit `883016d`. An earlier
+> version of this path passed live production acceptance as `v0.1.0-r6`. Neither fact measures
+> answer quality, which is reported separately below.
+
+| Result | Evidence type | Current status |
+|---|---|---|
+| Evidence-checked answers with typed refusals and persisted traces | CI-verified; earlier version live-accepted (`v0.1.0-r6`) | On by default |
+| Restricted corpus text withheld by hash, guarded by a failing test | CI-verified | On by default |
+| BM25 search 59× faster at the median (535 → 9.0 ms), identical rankings, 9.4× less memory | Offline benchmark, 30,000-chunk synthetic corpus | Merged; not a production measurement |
+| Claim-level verification correct on 35 of 45 items against 24 (McNemar p = 0.00098) | Development set, synthetic and seen during development | Off by default |
+| Adaptive retrieval did not beat a larger fixed search | Offline experiment, negative result; earlier claim withdrawn | Off by default |
+| Answer quality on the real corpus | Gold run 16, pre-2.0, 100 questions | **Partial**: 10/10 out-of-scope refused, but 32/90 answerable also refused |
+| Release and deployment of 2.0 | — | Not released or deployed |
+
+## Status at the engineering baseline
+
+![Status board: capabilities on by default, merged and CI-verified, off-by-default modules, and the planned order before production deployment.](docs/readme/figures/readme02_status_board.png)
 
 | | |
 |---|---|
 | **ODIRAG 2.0** | Merged to `master`; at baseline `883016d` CI passed (2,214 backend tests on SQLite, 2,224 on PostgreSQL 16 + Redis 7, 87% statement-and-branch coverage; 62 Vitest tests and 10 Playwright journeys). **Not yet released or deployed.** |
+| **Before production** | Production deployment follows core capability integration, real-model validation, human-annotated evaluation and staging acceptance. |
 | **Last accepted deployment** | Release `v0.1.0-r6` (pre-2.0): single node, 8/8 application services healthy, 182 documents, 821 chunks, 60 parsed attachments, remote embedding, rerank and LLM providers. |
 | **Answer quality** | The latest 100-question Gold evaluation (pre-2.0, same corpus, run before the production embedding migration) was recorded as *partial*: all 10 out-of-scope questions were refused safely, but so were 32 of 90 answerable ones; the separate answer-quality guard failed. Healthy services do not mean good answers; this gap is open. |
 | **Architecture** | Single-node recovery (backups, point-in-time recovery, verified rollback), not high availability. |
@@ -45,25 +83,71 @@ environment**, and **planned**.
 | Research Preview | Claim-level answer verification, adaptive retrieval, policy intelligence (dates, validity, repeal) | Off by default |
 | Prompt-injection screening | Untrusted-content policy for retrieved text (observe / experimental enforce modes) | Off by default |
 
-ODIRAG is an engineering project. *Research Preview* is a release stage, not an academic
-programme: merged, tested features that stay off until they are validated in a real environment.
-Benchmarks and offline experiments are quality-assurance tools for deciding what to enable.
+*Research Preview* is a release stage, not an academic programme: merged, tested features that stay
+off until they are validated in a real environment.
 
 ## Architecture
 
-```text
-Vue 3 console ─▶ Nginx ─▶ FastAPI (88 routes) ─┬─▶ PostgreSQL 16  source of truth (27 tables, 15 migrations)
-                                               ├─▶ Redis 7        cache, rate limits, Celery broker/results
-Celery worker + beat ── same services ─────────┼─▶ Qdrant         derived vectors
-                                               ├─▶ BM25 snapshot  derived keyword index
-                                               └─▶ Providers      embedding · rerank · LLM (behind protocols)
-```
+![ODIRAG global system architecture at baseline 883016d.](docs/whitepaper/diagrams/png/fig01.png)
+
+*Operators use the Vue console behind Nginx. The API and the Celery worker host the same
+application services. PostgreSQL 16 is the source of truth (27 tables, 15 migrations); Redis 7,
+Qdrant and the BM25 snapshot can be rebuilt from it. Embedding, rerank and LLM providers sit
+behind protocols. Figure from the whitepaper, at baseline `883016d` (14 console views).*
 
 Routers call application services, services call domain logic, and only repositories and provider
 adapters touch infrastructure. See [`ARCHITECTURE.md`](ARCHITECTURE.md) and chapter 2 of the
 whitepaper.
 
-## One-command demo
+## How a question is answered
+
+![End-to-end flow from question to answer, with the typed outcome of each stage.](docs/whitepaper/diagrams/png/fig06.png)
+
+*Each stage passes evidence forward or ends the request with a typed outcome. In the default
+extractive mode the three LLM-only checks are recorded as skipped. Chapters 3, 5 and 7 of the
+whitepaper describe retrieval, the evidence gate and verification in detail.*
+
+## Measured engineering improvements
+
+![Before and after values for nine offline benchmarks, including the slower BM25 index build.](docs/whitepaper/charts/png/chart05_performance.png)
+
+*Offline benchmarks on synthetic data in a 4-vCPU cloud container. BM25: synthetic
+Zipf-distributed CJK text, 60 queries, top-20, identical ranked results. `list_indexed_chunks`:
+local PostgreSQL 16, median of 5. Embedding cache: Redis 7 on loopback with a deterministic
+provider. Shadow verifier: one 8,000-character answer. These are not production measurements; the
+slower index build is the cost of the faster search.*
+
+## Quality gates and release
+
+![Automated tests, CI/CD and release quality gates.](docs/whitepaper/diagrams/png/fig24.png)
+
+*CI runs on pushes to `master` and on pull requests, with the PostgreSQL integration suite on
+backend pull requests. A version tag re-runs the gate before images are built, pinned and given an
+SBOM; deployment is manual and transactional. Counts are from CI on commit `883016d`.*
+
+## Evidence levels and claim boundary
+
+![Evidence levels behind ODIRAG claims, each with what it cannot support.](docs/readme/figures/readme03_evidence_levels.png)
+
+| Evidence level | What it checks | Status | Entry point |
+|---|---|---|---|
+| Live-accepted | Production acceptance of `v0.1.0-r6` | Accepted 2026-08-17 (pre-2.0) | [Production readiness report](PRODUCTION_READINESS_REPORT.md) |
+| CI-verified | Tests, type checks, migrations, container and release gates | Passing at `883016d` | [CI workflows](.github/workflows/) · whitepaper chapter 10 |
+| Measured offline | Performance and behaviour on synthetic data, conditions stated | Recorded | Whitepaper chapter 13 |
+| Development sets | Research Preview evaluations | Synthetic, not independent | [`docs/research/`](docs/research/) · whitepaper chapter 11 |
+| Open quality gap | Live answer quality on the real corpus | Partial | [`EVALUATION.md`](EVALUATION.md) |
+| Fact register | Source and verification level of every number in the whitepaper | Maintained | [`FACT_CHECK.md`](docs/whitepaper/FACT_CHECK.md) |
+
+A lower level never inherits the authority of a higher one: a passing test suite says nothing
+about answer quality, and an offline benchmark says nothing about production load.
+
+## Delivery timeline
+
+![Delivery timeline from the first commit through v0.1.0-r6, the six ODIRAG 2.0 pull requests and the work merged after the baseline.](docs/readme/figures/readme04_delivery_timeline.png)
+
+## Quick start
+
+### One-command demo
 
 Prerequisite: Docker Engine with Docker Compose v2.
 
@@ -90,7 +174,7 @@ default is for localhost development only. Production credentials are never stor
 repository. The demo stack is a development environment: it does not reproduce the production
 ingress, monitoring, backup or release workflow in [`deploy/production`](deploy/production).
 
-## Host development
+### Host development
 
 Backend:
 
@@ -153,20 +237,21 @@ behaviour is pinned down, not answer quality, which is evaluated separately.
 `scripts/load_test.py` is a lightweight authenticated load test. Its targets (search P95 < 1.5 s,
 chat P95 < 5 s, database P95 < 300 ms) are goals, not a production SLA.
 
-## Documentation
+## Repository map
 
-| Topic | Documents |
+| Reader question | Entry point |
 |---|---|
-| Overview | [Technical whitepaper](docs/whitepaper/dist/ODIRAG_2.0_Technical_Whitepaper_EN.pdf) · [whitepaper sources and diagram library](docs/whitepaper/README.md) |
-| Design | [`ARCHITECTURE.md`](ARCHITECTURE.md) · [`API.md`](API.md) · [`docs/v2/`](docs/v2/) (ODIRAG 2.0 design records, decision log, final stabilisation report) |
-| Quality | [`EVALUATION.md`](EVALUATION.md) · [`EXPERIMENTS.md`](EXPERIMENTS.md) · [`docs/research/`](docs/research/) (Research Preview reports) |
-| Operations | [`DEPLOYMENT.md`](DEPLOYMENT.md) · [`runbooks/`](runbooks/) · [`PRODUCTION_READINESS_REPORT.md`](PRODUCTION_READINESS_REPORT.md) |
-| Security and data | [`SECURITY.md`](SECURITY.md) · [`docs/governance/DATA_GOVERNANCE.md`](docs/governance/DATA_GOVERNANCE.md) |
-| Project | [`ROADMAP.md`](ROADMAP.md) · [`CHANGELOG.md`](CHANGELOG.md) · [`CONTRIBUTING.md`](CONTRIBUTING.md) · [`IMPLEMENTATION_STATUS.md`](IMPLEMENTATION_STATUS.md) |
+| What is ODIRAG and what state is it in? | [Technical whitepaper](docs/whitepaper/dist/ODIRAG_2.0_Technical_Whitepaper_EN.pdf) · [introductions](docs/whitepaper/intro/PROJECT_INTRODUCTIONS.md) |
+| How is the system structured? | [`ARCHITECTURE.md`](ARCHITECTURE.md) · [`API.md`](API.md) · [`docs/v2/`](docs/v2/) (2.0 design records, decision log, final stabilisation report) |
+| Where does every number come from? | [Fact register](docs/whitepaper/FACT_CHECK.md) · [repository statistics](docs/whitepaper/data/repo_stats.json) |
+| How is answer quality evaluated? | [`EVALUATION.md`](EVALUATION.md) · [`EXPERIMENTS.md`](EXPERIMENTS.md) · [`docs/research/`](docs/research/) (Research Preview reports) |
+| How is it deployed, operated and recovered? | [`DEPLOYMENT.md`](DEPLOYMENT.md) · [`runbooks/`](runbooks/) · [production readiness report](PRODUCTION_READINESS_REPORT.md) |
+| How are security and restricted data handled? | [`SECURITY.md`](SECURITY.md) · [data governance](docs/governance/DATA_GOVERNANCE.md) |
+| What changed in the console after the baseline? | [Design 2.0 notes](docs/design-2.0/README.md) |
+| What is planned, and what changed so far? | [`ROADMAP.md`](ROADMAP.md) · [`CHANGELOG.md`](CHANGELOG.md) · [`IMPLEMENTATION_STATUS.md`](IMPLEMENTATION_STATUS.md) · [`CONTRIBUTING.md`](CONTRIBUTING.md) |
+| How were the figures made? | [README figures](docs/readme/README.md) · [whitepaper diagram library](docs/whitepaper/README.md) |
 
 Some historical reports and learning material are written in Chinese.
-
-## Repository map
 
 ```text
 backend/              FastAPI app, Alembic migrations, domain modules, tests
@@ -177,15 +262,20 @@ deploy/               local and single-node production topologies, monitoring
 deployment/           container entrypoint, demo initializer, Nginx configuration
 runbooks/             deployment, rollback, backup, recovery and incident procedures
 scripts/              startup, seed, evaluation, governance, performance and load-test commands
-docs/                 design records, Research Preview test reports, governance and the whitepaper
+docs/                 design records, Research Preview test reports, governance, whitepaper, README figures
 .github/workflows/    CI, PostgreSQL integration, release and production deploy workflows
 ```
 
-## Known limits
+## Known limits and negative results
 
-- ODIRAG 2.0 has not been released or deployed; Research Preview components are off by default
-  and have not been validated with real models or a human-annotated test set.
-- The lexical evidence gate is the main source of false refusals.
+- ODIRAG 2.0 has not been released or deployed. Research Preview components are off by default
+  and have not been validated with real models or a human-annotated test set; the human-annotated
+  Benchmark V2 test split is still empty.
+- Answer quality is open: the last live evaluation refused 32 of 90 answerable questions. The
+  lexical evidence gate is the main source of these false refusals.
+- Adaptive retrieval did not beat a larger fixed search in the offline experiment, so that claim
+  was withdrawn and the module stays off.
+- The faster BM25 search costs a slower index build (3.70 → 5.45 s on the synthetic corpus).
 - No OCR engine is bundled for scanned PDFs (the interface exists).
 - Alertmanager has an internal receiver only; no external notification channel is configured.
 - Production is single-node recovery, not high availability.
