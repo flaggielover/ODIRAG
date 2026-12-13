@@ -25,8 +25,8 @@ issuers, issue, signing, release and promulgation dates, page publication time (
 effective date, validity period, level, jurisdiction, scope and relations. Every fact is one of:
 
 - **stated**: written in the text, with document ID, character offsets and the quote;
-- **derived**: computed by a named rule from stated facts (for example the validity window,
-  start plus period minus one day, by rule `effective_plus_period`), and never promoted to stated;
+- **derived**: computed from stated facts by a named rule, such as `effective_plus_period`
+  (end = start + period − 1 day); never promoted to stated;
 - **unknown**: not written. A missing value stays missing.
 
 **Identity and relations.** Identity is normalised title plus document number plus jurisdiction,

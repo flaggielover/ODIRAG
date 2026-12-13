@@ -91,7 +91,7 @@ Python source. Titles, captions and the repository files each figure was drawn f
 | 5 | Container and deployment topology | [SVG](diagrams/svg/fig05.svg) · [PNG](diagrams/png/fig05.png) · [source](diagrams/src/fig05_deployment.py) |
 | 6 | End-to-end flow from question to answer | [SVG](diagrams/svg/fig06.svg) · [PNG](diagrams/png/fig06.png) · [source](diagrams/src/fig06_end_to_end_qa.py) |
 | 7 | Document import, parsing, chunking and index construction | [SVG](diagrams/svg/fig07.svg) · [PNG](diagrams/png/fig07.png) · [source](diagrams/src/fig07_ingestion_indexing.py) |
-| 8 | Hybrid retrieval: BM25 and vector search fused by Reciprocal Rank Fusion | [SVG](diagrams/svg/fig08.svg) · [PNG](diagrams/png/fig08.png) · [source](diagrams/src/fig08_hybrid_retrieval.py) |
+| 8 | Hybrid retrieval: BM25 and vector search fused by Reciprocal Rank Fusion (illustrative example) | [SVG](diagrams/svg/fig08.svg) · [PNG](diagrams/png/fig08.png) · [source](diagrams/src/fig08_hybrid_retrieval.py) |
 | 9 | Reranking and evidence aggregation | [SVG](diagrams/svg/fig09.svg) · [PNG](diagrams/png/fig09.png) · [source](diagrams/src/fig09_rerank_evidence.py) |
 | 10 | Adaptive retrieval decision flow (Research Preview, off by default) | [SVG](diagrams/svg/fig10.svg) · [PNG](diagrams/png/fig10.png) · [source](diagrams/src/fig10_adaptive_decision.py) |
 | 11 | Sub-query decomposition and iterative retrieval (illustrative) | [SVG](diagrams/svg/fig11.svg) · [PNG](diagrams/png/fig11.png) · [source](diagrams/src/fig11_decomposition_iterative.py) |
@@ -109,7 +109,7 @@ Python source. Titles, captions and the repository files each figure was drawn f
 | 23 | Data governance: corpus withdrawal and controlled restore | [SVG](diagrams/svg/fig23.svg) · [PNG](diagrams/png/fig23.png) · [source](diagrams/src/fig23_data_governance.py) |
 | 24 | Automated tests, CI/CD and release quality gates | [SVG](diagrams/svg/fig24.svg) · [PNG](diagrams/png/fig24.png) · [source](diagrams/src/fig24_quality_gates.py) |
 | 25 | Observability, exception handling and degradation | [SVG](diagrams/svg/fig25.svg) · [PNG](diagrams/png/fig25.png) · [source](diagrams/src/fig25_observability.py) |
-| 26 | Benchmark V2: leakage-free splits and quality checks | [SVG](diagrams/svg/fig26.svg) · [PNG](diagrams/png/fig26.png) · [source](diagrams/src/fig26_benchmark_splits.py) |
+| 26 | Benchmark V2: leakage-free splits and quality checks (illustrative example) | [SVG](diagrams/svg/fig26.svg) · [PNG](diagrams/png/fig26.png) · [source](diagrams/src/fig26_benchmark_splits.py) |
 | 27 | Security controls by layer | [SVG](diagrams/svg/fig27.svg) · [PNG](diagrams/png/fig27.png) · [source](diagrams/src/fig27_security_controls.py) |
 
 ## Engineering charts

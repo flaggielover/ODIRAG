@@ -121,13 +121,15 @@ Rule: test counts are reported as counts. They are never presented as a quality 
 | Adaptive retrieval defaults: all flags false; base_top_k 5, range 3–10, candidate_k 20, rrf 60, max_subqueries 4, max_variants 2, max_rounds 2, max_backend_calls 8, latency 2000 ms, max_backend_errors 1, sufficiency 0.6, MMR diversity weight 0.3, max 2 chunks per document | OFF | `retrieval/adaptive/controller.py::AdaptiveRetrievalConfig` |
 | Release workflow: hash-locked pip, `pip check`, ruff/black/mypy/pytest, integrity tests, `npm audit` (high, runtime), lint/type-check/test/build, release lifecycle test, compose/nginx; immutable tag enforcement, GHCR push, digest and attestation verification, SPDX SBOM | LIVE | `.github/workflows/release.yml` |
 | Production deploy: `workflow_dispatch` deploy or rollback on a self-hosted runner; `verify_loaded_release` checks runtime env, compose, images, migration head, Nginx, integrity, optional provider check (`production_grounded_rag`, `production_out_of_scope_refusal`) | LIVE (accepted pre-2.0) | `.github/workflows/production-deploy.yml`; `deploy/production/` scripts |
+| Accepted v0.1.0-r6 runtime (pre-2.0): single node, 8/8 application services healthy, 182 documents, 821 chunks, 60 parsed attachments | DOC | `PRODUCTION_READINESS_REPORT.md` (runtime and data section); `README.md` (pre-2.0) |
+| Last 100-question Gold evaluation: `GOLD_EVALUATION_QUALITY=PARTIAL`, `QUALITY_GUARD=FAIL-LIVE-QUALITY`; all 10 refusal questions refused safely, 32 of 90 supported questions refused | DOC | `EVALUATION.md` (Gold results section) |
 | Final stabilisation: nine technical-debt items TD-01..TD-09 and the list of validations that need external resources | fact | `docs/v2/FINAL_STABILIZATION_REPORT.md` |
 
 ## 6. Visual material
 
 | Item | Data | Source |
 |---|---|---|
-| Figures 1–27 | Architecture and behaviour diagrams drawn from the facts above; examples in Figures 11, 13, 17, 18, 19 and 26 are synthetic and labelled illustrative | `diagrams/src/*.py`, `diagrams/catalog.json` |
+| Figures 1–27 | Architecture and behaviour diagrams drawn from the facts above; examples in Figures 8, 11, 13, 17, 18, 19 and 26 are synthetic and labelled illustrative | `diagrams/src/*.py`, `diagrams/catalog.json` |
 | Chart 1 test growth | M10, M11 | CI logs; archived documents |
 | Chart 2 commits per PR | M7 | `data/repo_stats.json` |
 | Charts 3–4 code size, languages | M12 (cloc 1.98, `git archive 883016d`) | `data/repo_stats.json` |

@@ -6,9 +6,9 @@ caches and queues) can be rebuilt.</p>
 
 ## The whole system at a glance
 
-**The problem.** Question answering over official documents needs much more than search and
+**The problem, and why the usual approach falls short.** Question answering over official documents needs much more than search and
 generation: safe crawling, review and versioning, indexes consistent with what was approved, long
-jobs that survive restarts, and answers that can be explained after the fact. Prototype RAG stacks
+jobs that survive restarts, and answers that can be explained after the fact. Prototype retrieval-augmented generation (RAG) stacks
 spread state across a vector database, files and process memory, so nothing can say which document
 version an answer came from.
 
@@ -16,7 +16,7 @@ version an answer came from.
 
 - **One source of truth.** PostgreSQL holds sources, crawl tasks, documents and versions, review
   decisions, chunks, evaluation runs, query traces, feedback, lineage and alerts (27 tables, 15
-  Alembic migrations). Qdrant points and the BM25 snapshot are *derived* from relational chunks
+  Alembic migrations). Qdrant vectors and the BM25 snapshot are *derived* from relational chunks
   with stable identities, so they are rebuilt rather than backed up.
 - **The same services in two processes.** FastAPI serves the console and API; the Celery worker
   runs crawling, evaluation, source discovery and recovery sweeps with the same application
@@ -60,7 +60,7 @@ The **development and demo stack** (`docker-compose.yml`) starts eight services 
 binds ports to loopback and uses deterministic embeddings and reranking for reproducible runs. The
 **production stack** (`deploy/production`) is single-node: TLS terminates on the host, application
 services sit on an edge network, data services on a private one, and monitoring is a separate
-Compose project. Releases are immutable GHCR images with SPDX SBOMs; deploy and rollback are
+Compose project. Releases are immutable images in GitHub Container Registry with SPDX-format SBOMs; deploy and rollback are
 transactional scripts that first recover any interrupted release.
 
 ::fig fig05

@@ -27,9 +27,9 @@ evidence gate → evidence selection (grounding) → generation → citation val
    carries reason codes and a fixed message (shown in Chinese) saying the question cannot be
    answered reliably from verified evidence. Each stage reports ok, refused, degraded, skipped or
    error.
-2. **Evidence decides, not scores.** Scores rank candidates; an evidence gate that checks every
-   aspect of the question, then grounding rules on authority, conflicts and currency, decide
-   whether they are *enough* (Chapter 5).
+2. **Evidence decides, not scores.** Scores only rank candidates. Whether evidence is *enough* is
+   decided by an evidence gate covering every aspect of the question, then by grounding rules on
+   authority, conflicts and newer versions (Chapter 5).
 3. **The model is never the authority on citations.** In LLM mode the model may only cite chunk IDs
    from the selected evidence; any other ID ends the request with a citation error, and the
    displayed citation is rebuilt from the stored chunk record (Chapter 7).
@@ -44,7 +44,7 @@ evidence gate → evidence selection (grounding) → generation → citation val
 | LLM | A language model, prompted with the selected evidence only | Citation IDs must be in the selected evidence; output safety blocks unapproved links, images and raw HTML; the lexical answer verifier checks support | {LIVE} when configured |
 
 With the extractive default a fresh installation never shows unchecked model-written text. LLM
-answers are a configuration switch; the accepted v0.1.0-r6 deployment used remote embedding,
+answers are a configuration switch; the pre-2.0 v0.1.0-r6 deployment ran with remote embedding,
 rerank and language-model providers.
 
 ## Structured questions

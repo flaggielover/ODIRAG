@@ -30,13 +30,12 @@ relations; and whether the cited chunk is the one that supports the claim. A cla
 `claim_contradicted:<check>`; one failing factual claim rejects the whole answer.
 
 **How the layers relate.** In production only the lexical verifier decides, and only in LLM mode.
-A shadow hook can run the composite `lexical+rules-v0` verifier (lexical support plus numeric
-consistency, negation polarity and actor binding) on the same input; it never influences the
-answer, is bounded to 250 ms and 24,000 characters, and is empty by default. Above that, the
-research tier adds `claims-rules-v2`, a hybrid policy `hybrid-v2` that escalates at most four
-uncertain factual claims to a judge, an NLI adapter and an LLM judge with a fixed budget (8 calls,
-6,000 prompt characters, 300 output tokens, 20 s). Escalation fails closed on error or timeout, and
-citation failures are never escalated to a model.
+An optional shadow hook, empty by default, can run the composite `lexical+rules-v0` (lexical
+support plus number, negation and who-did-what checks) on the same input within 250 ms and 24,000
+characters; it never changes the answer. The research tier adds `claims-rules-v2` and a hybrid
+policy, `hybrid-v2`, that sends at most four uncertain claims to a natural-language inference (NLI)
+model or an LLM judge under a fixed budget (8 calls, 6,000 prompt characters, 300 output tokens,
+20 s). Escalation fails closed on error or timeout; citation failures are never escalated.
 
 ::fig fig13 84
 
@@ -44,10 +43,11 @@ citation failures are never escalated to a model.
 
 <div class="verified" markdown="1">
 <span class="callout-head">What was measured</span>
-On the held-out v2 set (45 synthetic items, already exposed during development, so not an
-independent test), the evidence gate plus `claims-rules-v2` was correct on 35 items against 24 for
-the production composite `lexical+rules-v0` with the same gate (McNemar p = 0.00098). False accepts
-fell from 11 of 25 to 3 of 25 and false rejects from 10 of 20 to 7 of 20.
+On the v2 set (45 synthetic items, seen during development, so not an independent test), the
+evidence gate plus `claims-rules-v2` was correct on 35 items against 24 for the shadow-hook
+composite `lexical+rules-v0` with the same gate (McNemar's paired test, p = 0.00098). False accepts
+(unsupported answers passed) fell from 11 of 25 to 3 of 25, and false rejects (supported answers
+blocked) from 10 of 20 to 7 of 20.
 </div>
 
 ## Citations and traceability {LIVE}

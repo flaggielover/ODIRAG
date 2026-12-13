@@ -26,10 +26,12 @@ before the Research Preview can be switched on.</p>
 The final stabilisation review recorded nine debt items instead of rushing fixes. The most
 relevant: the evaluation heartbeat is renewed only at checkpoints; a run can stay queued if the
 broker publish fails; a Redis cache error fails retrieval instead of degrading, and cache keys omit
-the vector space; six expected failures do not pin the exception type; the vector store is not yet
+the vector space; six tests marked as expected failures do not check which exception is raised; the vector store is not yet
 part of the corpus version.
 
 ## Validation that needs external resources
+
+<div class="keep" markdown="1">
 
 Out of reach in this cycle, and prerequisites for enabling any Research Preview component:
 
@@ -41,6 +43,8 @@ Out of reach in this cycle, and prerequisites for enabling any Research Preview 
 - measured content-security-policy behaviour at the production edge proxy;
 - complete Celery kill and redelivery fault experiments.
 
+</div>
+
 ## Sequencing
 
 1. **Deploy ODIRAG 2.0** through the release and transactional deploy path with every Research
@@ -48,11 +52,11 @@ Out of reach in this cycle, and prerequisites for enabling any Research Preview 
 2. **Build the independent Benchmark V2 test split** and re-run the quality evaluation.
 3. **Run the shadow verifier in production** and compare it with the live verifier before anything
    may change an answer.
-4. **Evaluate each Research Preview component** against matched controls, one at a time, and enable
+4. **Evaluate each Research Preview component** against the unchanged pipeline, one at a time, and enable
    only what measurably helps.
 
 <div class="note" markdown="1">
 <span class="callout-head">Data boundary</span>
 Corpus redistribution rights, a legal review and a human privacy review are prerequisites for any
-formal data release. None has been completed, and this document does not claim otherwise.
+formal data release. None has been completed.
 </div>

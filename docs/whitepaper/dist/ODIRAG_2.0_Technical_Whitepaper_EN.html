@@ -36,7 +36,7 @@
 @page toc { @top-right { content: none } }
 
 html { font-family: Inter, "Helvetica Neue", Arial, sans-serif; font-size: 8.9pt;
-  line-height: 1.47; color: #1D2939; font-variant-numeric: tabular-nums;
+  line-height: 1.47; color: #1D2939;
   font-feature-settings: "cv11", "ss01"; }
 body { margin: 0; }
 code, .mono { font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace; font-size: 0.86em;
@@ -135,7 +135,7 @@ td code, th code { font-size: 0.9em; }
 .boundary { background: #FFFCF5; border: 0.5pt solid #FEDF89; }
 .example { background: #F5F8FF; border: 0.5pt solid #C7D7FE; }
 .note p:last-child, .boundary p:last-child, .verified p:last-child, .example p:last-child { margin: 0; }
-.callout-head { display: block; font: 700 7.2pt Inter; letter-spacing: 0.12em; text-transform: uppercase;
+.callout-head { display: block; font: 700 7.2pt Inter; letter-spacing: 0.06em; text-transform: uppercase;
   margin-bottom: 1.2mm; }
 .verified .callout-head { color: #067647; }
 .boundary .callout-head { color: #B54708; }
@@ -159,6 +159,11 @@ td code, th code { font-size: 0.9em; }
 .keep { page-break-inside: avoid; }
 .pagebreak { page-break-before: always; }
 .small { font-size: 8.4pt; color: #475467; }
+
+/* tabular figures only where numbers must line up (Inter's tabular set widens hyphens) */
+table, .kpi, .toc li a::after { font-variant-numeric: tabular-nums; }
+.keep { break-inside: avoid; page-break-inside: avoid; }
+.keep table { break-inside: avoid; }
 </style></head>
 <body>
 <section class="cover">
@@ -175,9 +180,9 @@ td code, th code { font-size: 0.9em; }
   </dl>
   <div class="cover-foot">Document 1.0 · baseline master 883016d · December 2026</div>
 </section>
-<section class="toc"><h1 class="toc-head unnumbered-head">Contents</h1><ul><li class="toc-1"><a href="#executive-summary"><span class="toc-num">1</span><span class="toc-text">Executive summary </span></a></li><li class="toc-2"><a href="#what-the-platform-does"><span class="toc-num">1.1</span><span class="toc-text">What the platform does </span></a></li><li class="toc-2"><a href="#how-to-read-status-in-this-document"><span class="toc-num">1.2</span><span class="toc-text">How to read status in this document </span></a></li><li class="toc-2"><a href="#sources-and-conventions"><span class="toc-num">1.3</span><span class="toc-text">Sources and conventions </span></a></li><li class="toc-1"><a href="#system-architecture"><span class="toc-num">2</span><span class="toc-text">System architecture </span></a></li><li class="toc-2"><a href="#the-whole-system-at-a-glance"><span class="toc-num">2.1</span><span class="toc-text">The whole system at a glance </span></a></li><li class="toc-2"><a href="#layers-and-dependency-direction"><span class="toc-num">2.2</span><span class="toc-text">Layers and dependency direction </span></a></li><li class="toc-2"><a href="#one-request-end-to-end"><span class="toc-num">2.3</span><span class="toc-text">One request, end to end </span></a></li><li class="toc-2"><a href="#deployment-topology"><span class="toc-num">2.4</span><span class="toc-text">Deployment topology </span></a></li><li class="toc-1"><a href="#from-question-to-answer"><span class="toc-num">3</span><span class="toc-text">From question to answer </span></a></li><li class="toc-2"><a href="#two-answer-modes"><span class="toc-num">3.1</span><span class="toc-text">Two answer modes </span></a></li><li class="toc-2"><a href="#structured-questions"><span class="toc-num">3.2</span><span class="toc-text">Structured questions </span></a></li><li class="toc-1"><a href="#ingestion-review-and-indexing"><span class="toc-num">4</span><span class="toc-text">Ingestion, review and indexing </span></a></li><li class="toc-1"><a href="#hybrid-retrieval-and-the-evidence-gate"><span class="toc-num">5</span><span class="toc-text">Hybrid retrieval and the evidence gate </span></a></li><li class="toc-2"><a href="#reranking-and-evidence-aggregation"><span class="toc-num">5.1</span><span class="toc-text">Reranking and evidence aggregation </span></a></li><li class="toc-1"><a href="#adaptive-retrieval"><span class="toc-num">6</span><span class="toc-text">Adaptive retrieval </span></a></li><li class="toc-1"><a href="#verified-answers-citations-and-refusal"><span class="toc-num">7</span><span class="toc-text">Verified answers, citations and refusal </span></a></li><li class="toc-2"><a href="#claim-level-verification"><span class="toc-num">7.1</span><span class="toc-text">Claim-level verification <span class="badge badge-off">Off by default</span></span></a></li><li class="toc-2"><a href="#citations-and-traceability"><span class="toc-num">7.2</span><span class="toc-text">Citations and traceability <span class="badge badge-live">Live</span></span></a></li><li class="toc-2"><a href="#refusal-and-uncertainty"><span class="toc-num">7.3</span><span class="toc-text">Refusal and uncertainty <span class="badge badge-live">Live</span></span></a></li><li class="toc-1"><a href="#policy-intelligence"><span class="toc-num">8</span><span class="toc-text">Policy intelligence </span></a></li><li class="toc-1"><a href="#data-background-work-and-data-governance"><span class="toc-num">9</span><span class="toc-text">Data, background work and data governance </span></a></li><li class="toc-2"><a href="#where-state-lives"><span class="toc-num">9.1</span><span class="toc-text">Where state lives </span></a></li><li class="toc-2"><a href="#long-running-work-that-survives-restarts"><span class="toc-num">9.2</span><span class="toc-text">Long-running work that survives restarts </span></a></li><li class="toc-2"><a href="#data-governance-withdrawing-corpus-text"><span class="toc-num">9.3</span><span class="toc-text">Data governance: withdrawing corpus text </span></a></li><li class="toc-1"><a href="#quality-gates-and-operations"><span class="toc-num">10</span><span class="toc-text">Quality gates and operations </span></a></li><li class="toc-2"><a href="#automated-quality-gates"><span class="toc-num">10.1</span><span class="toc-text">Automated quality gates </span></a></li><li class="toc-2"><a href="#observability-error-handling-and-degradation"><span class="toc-num">10.2</span><span class="toc-text">Observability, error handling and degradation </span></a></li><li class="toc-1"><a href="#evaluation-as-a-quality-tool"><span class="toc-num">11</span><span class="toc-text">Evaluation as a quality tool </span></a></li><li class="toc-2"><a href="#evaluation-runs"><span class="toc-num">11.1</span><span class="toc-text">Evaluation runs <span class="badge badge-live">Live</span></span></a></li><li class="toc-2"><a href="#a-benchmark-that-checks-itself"><span class="toc-num">11.2</span><span class="toc-text">A benchmark that checks itself </span></a></li><li class="toc-1"><a href="#security"><span class="toc-num">12</span><span class="toc-text">Security </span></a></li><li class="toc-2"><a href="#retrieved-text-is-untrusted"><span class="toc-num">12.1</span><span class="toc-text">Retrieved text is untrusted <span class="badge badge-off">Off by default</span></span></a></li><li class="toc-1"><a href="#engineering-by-the-numbers"><span class="toc-num">13</span><span class="toc-text">Engineering by the numbers </span></a></li><li class="toc-2"><a href="#development-history"><span class="toc-num">13.1</span><span class="toc-text">Development history </span></a></li><li class="toc-2"><a href="#codebase-size-and-stack"><span class="toc-num">13.2</span><span class="toc-text">Codebase size and stack </span></a></li><li class="toc-2"><a href="#verified-performance-improvements"><span class="toc-num">13.3</span><span class="toc-text">Verified performance improvements </span></a></li><li class="toc-1"><a href="#current-boundaries-and-next-steps"><span class="toc-num">14</span><span class="toc-text">Current boundaries and next steps </span></a></li><li class="toc-2"><a href="#status-of-every-major-capability"><span class="toc-num">14.1</span><span class="toc-text">Status of every major capability </span></a></li><li class="toc-2"><a href="#recorded-technical-debt"><span class="toc-num">14.2</span><span class="toc-text">Recorded technical debt </span></a></li><li class="toc-2"><a href="#validation-that-needs-external-resources"><span class="toc-num">14.3</span><span class="toc-text">Validation that needs external resources </span></a></li><li class="toc-2"><a href="#sequencing"><span class="toc-num">14.4</span><span class="toc-text">Sequencing </span></a></li><li class="toc-1"><a href="#appendix"><span class="toc-num"></span><span class="toc-text">Appendix </span></a></li><li class="toc-2"><a href="#a-glossary"><span class="toc-num"></span><span class="toc-text">A. Glossary </span></a></li><li class="toc-2"><a href="#b-key-defaults"><span class="toc-num"></span><span class="toc-text">B. Key defaults </span></a></li><li class="toc-2"><a href="#c-reproducing-this-document"><span class="toc-num"></span><span class="toc-text">C. Reproducing this document </span></a></li></ul></section><main><div class="chapter" data-src="01_summary.md"><h1 id="executive-summary" data-label="1 Executive summary" data-title="Executive summary"><span class="h-num">1</span>Executive summary</h1>
+<section class="toc"><h1 class="toc-head unnumbered-head">Contents</h1><ul><li class="toc-1"><a href="#executive-summary"><span class="toc-num">1</span><span class="toc-text">Executive summary</span></a></li><li class="toc-2"><a href="#what-the-platform-does"><span class="toc-num">1.1</span><span class="toc-text">What the platform does</span></a></li><li class="toc-2"><a href="#how-to-read-status-in-this-document"><span class="toc-num">1.2</span><span class="toc-text">How to read status in this document</span></a></li><li class="toc-2"><a href="#sources-and-conventions"><span class="toc-num">1.3</span><span class="toc-text">Sources and conventions</span></a></li><li class="toc-1"><a href="#system-architecture"><span class="toc-num">2</span><span class="toc-text">System architecture</span></a></li><li class="toc-2"><a href="#the-whole-system-at-a-glance"><span class="toc-num">2.1</span><span class="toc-text">The whole system at a glance</span></a></li><li class="toc-2"><a href="#layers-and-dependency-direction"><span class="toc-num">2.2</span><span class="toc-text">Layers and dependency direction</span></a></li><li class="toc-2"><a href="#one-request-end-to-end"><span class="toc-num">2.3</span><span class="toc-text">One request, end to end</span></a></li><li class="toc-2"><a href="#deployment-topology"><span class="toc-num">2.4</span><span class="toc-text">Deployment topology</span></a></li><li class="toc-1"><a href="#from-question-to-answer"><span class="toc-num">3</span><span class="toc-text">From question to answer</span></a></li><li class="toc-2"><a href="#two-answer-modes"><span class="toc-num">3.1</span><span class="toc-text">Two answer modes</span></a></li><li class="toc-2"><a href="#structured-questions"><span class="toc-num">3.2</span><span class="toc-text">Structured questions</span></a></li><li class="toc-1"><a href="#ingestion-review-and-indexing"><span class="toc-num">4</span><span class="toc-text">Ingestion, review and indexing</span></a></li><li class="toc-1"><a href="#hybrid-retrieval-and-the-evidence-gate"><span class="toc-num">5</span><span class="toc-text">Hybrid retrieval and the evidence gate</span></a></li><li class="toc-2"><a href="#reranking-and-evidence-aggregation"><span class="toc-num">5.1</span><span class="toc-text">Reranking and evidence aggregation</span></a></li><li class="toc-1"><a href="#adaptive-retrieval"><span class="toc-num">6</span><span class="toc-text">Adaptive retrieval</span></a></li><li class="toc-1"><a href="#verified-answers-citations-and-refusal"><span class="toc-num">7</span><span class="toc-text">Verified answers, citations and refusal</span></a></li><li class="toc-2"><a href="#claim-level-verification"><span class="toc-num">7.1</span><span class="toc-text">Claim-level verification</span></a></li><li class="toc-2"><a href="#citations-and-traceability"><span class="toc-num">7.2</span><span class="toc-text">Citations and traceability</span></a></li><li class="toc-2"><a href="#refusal-and-uncertainty"><span class="toc-num">7.3</span><span class="toc-text">Refusal and uncertainty</span></a></li><li class="toc-1"><a href="#policy-intelligence"><span class="toc-num">8</span><span class="toc-text">Policy intelligence</span></a></li><li class="toc-1"><a href="#data-background-work-and-data-governance"><span class="toc-num">9</span><span class="toc-text">Data, background work and data governance</span></a></li><li class="toc-2"><a href="#where-state-lives"><span class="toc-num">9.1</span><span class="toc-text">Where state lives</span></a></li><li class="toc-2"><a href="#long-running-work-that-survives-restarts"><span class="toc-num">9.2</span><span class="toc-text">Long-running work that survives restarts</span></a></li><li class="toc-2"><a href="#data-governance-withdrawing-corpus-text"><span class="toc-num">9.3</span><span class="toc-text">Data governance: withdrawing corpus text</span></a></li><li class="toc-1"><a href="#quality-gates-and-operations"><span class="toc-num">10</span><span class="toc-text">Quality gates and operations</span></a></li><li class="toc-2"><a href="#automated-quality-gates"><span class="toc-num">10.1</span><span class="toc-text">Automated quality gates</span></a></li><li class="toc-2"><a href="#observability-error-handling-and-degradation"><span class="toc-num">10.2</span><span class="toc-text">Observability, error handling and degradation</span></a></li><li class="toc-1"><a href="#evaluation-as-a-quality-tool"><span class="toc-num">11</span><span class="toc-text">Evaluation as a quality tool</span></a></li><li class="toc-2"><a href="#evaluation-runs"><span class="toc-num">11.1</span><span class="toc-text">Evaluation runs</span></a></li><li class="toc-2"><a href="#a-benchmark-that-checks-itself"><span class="toc-num">11.2</span><span class="toc-text">A benchmark that checks itself</span></a></li><li class="toc-1"><a href="#security"><span class="toc-num">12</span><span class="toc-text">Security</span></a></li><li class="toc-2"><a href="#retrieved-text-is-untrusted"><span class="toc-num">12.1</span><span class="toc-text">Retrieved text is untrusted</span></a></li><li class="toc-1"><a href="#engineering-by-the-numbers"><span class="toc-num">13</span><span class="toc-text">Engineering by the numbers</span></a></li><li class="toc-2"><a href="#development-history"><span class="toc-num">13.1</span><span class="toc-text">Development history</span></a></li><li class="toc-2"><a href="#codebase-size-and-stack"><span class="toc-num">13.2</span><span class="toc-text">Codebase size and stack</span></a></li><li class="toc-2"><a href="#verified-performance-improvements"><span class="toc-num">13.3</span><span class="toc-text">Verified performance improvements</span></a></li><li class="toc-1"><a href="#current-boundaries-and-next-steps"><span class="toc-num">14</span><span class="toc-text">Current boundaries and next steps</span></a></li><li class="toc-2"><a href="#status-of-every-major-capability"><span class="toc-num">14.1</span><span class="toc-text">Status of every major capability</span></a></li><li class="toc-2"><a href="#recorded-technical-debt"><span class="toc-num">14.2</span><span class="toc-text">Recorded technical debt</span></a></li><li class="toc-2"><a href="#validation-that-needs-external-resources"><span class="toc-num">14.3</span><span class="toc-text">Validation that needs external resources</span></a></li><li class="toc-2"><a href="#sequencing"><span class="toc-num">14.4</span><span class="toc-text">Sequencing</span></a></li><li class="toc-1"><a href="#appendix"><span class="toc-num"></span><span class="toc-text">Appendix</span></a></li><li class="toc-2"><a href="#a-glossary"><span class="toc-num"></span><span class="toc-text">A. Glossary</span></a></li><li class="toc-2"><a href="#b-key-defaults"><span class="toc-num"></span><span class="toc-text">B. Key defaults</span></a></li><li class="toc-2"><a href="#c-reproducing-this-document"><span class="toc-num"></span><span class="toc-text">C. Reproducing this document</span></a></li></ul></section><main><div class="chapter" data-src="01_summary.md"><h1 id="executive-summary" data-label="1 Executive summary" data-title="Executive summary"><span class="h-num">1</span>Executive summary</h1>
 <p class="lede">ODIRAG is a full-stack platform for answering questions from official documents
-(government notices, industrial policy and similar high-trust sources) with evidence. It covers the
+(Chinese government notices, industrial policy and similar high-trust sources) with evidence. It covers the
 whole path from source registration and crawling to parsing, human review, versioning, indexing,
 hybrid retrieval, evidence-checked answers with citations, evaluation and operations.</p>
 
@@ -186,13 +191,13 @@ and say so when the evidence is not enough.</strong> A refusal that names its re
 not a failure, and every answer, refusal and error leaves a persisted trace of the documents
 retrieved, the passages used and the checks passed.</p>
 <p>ODIRAG 2.0 is the second major development cycle. It added six bodies of work, each a reviewed pull
-request: a foundation release of reliability, security and performance fixes; corpus data
-governance; a leakage-aware evaluation benchmark; claim-level answer verification; adaptive
+request: foundation work on reliability, security and performance; corpus data
+governance; a leakage-aware evaluation benchmark (Chapter 11); claim-level answer verification; adaptive
 retrieval; and policy-specific reasoning about issue dates, validity and repeal. The last three are
 a <strong>Research Preview</strong>: merged, tested and documented, but off by default until validated in a real
 environment.</p>
 <div class="kpis">
-<div class="kpi"><b>2,214</b><span>backend tests passed in CI on the baseline commit (2,224 on PostgreSQL 16 + Redis 7)</span></div>
+<div class="kpi"><b>2,214</b><span>backend tests passed in CI on the baseline commit (SQLite; 2,224 on PostgreSQL 16 + Redis 7)</span></div>
 <div class="kpi"><b>87%</b><span>backend coverage, statements and branches combined (20,918 statements)</span></div>
 <div class="kpi"><b>137</b><span>commits in six reviewed ODIRAG 2.0 pull requests</span></div>
 <div class="kpi"><b>27</b><span>tables behind 15 Alembic migrations; PostgreSQL is the source of truth</span></div>
@@ -200,21 +205,22 @@ environment.</p>
 
 <h2 id="what-the-platform-does" data-label="1.1 What the platform does" data-title="What the platform does"><span class="h-num">1.1</span>What the platform does</h2>
 <ul>
-<li><strong>Ingests official sources safely:</strong> an SSRF-hardened crawler; HTML, PDF, DOCX, XLSX, text and
+<li><strong>Ingests official sources safely:</strong> a crawler hardened against server-side request forgery (SSRF); HTML, PDF, DOCX, XLSX, text and
   ZIP-metadata parsers; de-duplication; immutable document versions with lineage.</li>
 <li><strong>Indexes only what a reviewer approved:</strong> heading-aware chunks with stable identities, embedded
-  into Qdrant and indexed by BM25.</li>
-<li><strong>Retrieves through two channels:</strong> keyword (BM25) and semantic (vector) search fused by
-  Reciprocal Rank Fusion, optionally reranked, every step recorded.</li>
+  into Qdrant (a vector database) and indexed for BM25 keyword search.</li>
+<li><strong>Retrieves through two channels:</strong> keyword (BM25) and semantic (vector) search merged by
+  position (Reciprocal Rank Fusion), optionally reordered by a reranker model, every step recorded.</li>
 <li><strong>Gates answers on evidence:</strong> an evidence-sufficiency gate and grounding rules decide whether to
   answer; citations are rebuilt from stored records, never taken from model text.</li>
 <li><strong>Runs as an operable system:</strong> FastAPI, Celery, PostgreSQL, Redis, Qdrant, a Vue 3 console and
-  Nginx, with metrics and alerts, backup and point-in-time recovery, immutable releases with SBOMs,
+  Nginx, with metrics and alerts, backup and point-in-time recovery, immutable releases with software bills of materials (SBOMs),
   and transactional deploy and rollback.</li>
 </ul>
 <h2 id="how-to-read-status-in-this-document" data-label="1.2 How to read status in this document" data-title="How to read status in this document"><span class="h-num">1.2</span>How to read status in this document</h2>
 <p>Every capability carries one of four statuses, used consistently in text, tables and diagrams
 (solid lines and green marks for live paths; dashed lines and amber or violet marks otherwise).</p>
+<div class="keep">
 <table>
 <thead>
 <tr>
@@ -224,7 +230,7 @@ environment.</p>
 </thead>
 <tbody>
 <tr>
-<td><span class="badge badge-live">Live</span></td>
+<td><span class="badge badge-live">On by default</span></td>
 <td>Implemented and on the default runtime path.</td>
 </tr>
 <tr>
@@ -241,17 +247,19 @@ environment.</p>
 </tr>
 </tbody>
 </table>
+</div>
 <div class="boundary">
 <p><span class="callout-head">Current boundary</span>
 ODIRAG 2.0 is merged to master and passes CI. It has <strong>not</strong> been released or deployed. The last
 accepted deployment is release v0.1.0-r6 (pre-2.0): a single node, not highly available, serving
 182 documents and 821 chunks. Its 100-question quality evaluation was recorded as <em>partial</em>, with
-the quality guard failing; this document does not hide that answer-quality gap.</p>
+the answer-quality guard failing: all 10 out-of-scope questions were refused safely, but so were 32 of
+90 answerable ones. That gap is open.</p>
 </div>
 <h2 id="sources-and-conventions" data-label="1.3 Sources and conventions" data-title="Sources and conventions"><span class="h-num">1.3</span>Sources and conventions</h2>
 <p>All statements trace to source code, configuration, tests, CI logs or archived repository documents
-at baseline commit <code>883016d</code> (the merge of pull request #9 on 2026-12-12); the fact register sits
-next to the document sources. Performance figures state their test conditions. Examples are
+at baseline commit <code>883016d</code> (the merge of pull request #9 on 2026-12-12); the fact register (<code>FACT_CHECK.md</code>)
+lists the source of every number. Performance figures state their test conditions. Examples are
 synthetic and labelled <em>illustrative</em>; no restricted corpus text, document number or personal name
 is reproduced.</p></div>
 <div class="chapter" data-src="02_architecture.md"><h1 id="system-architecture" data-label="2 System architecture" data-title="System architecture"><span class="h-num">2</span>System architecture</h1>
@@ -260,16 +268,16 @@ Celery worker, around a single source of truth. Everything else (vectors, the ke
 caches and queues) can be rebuilt.</p>
 
 <h2 id="the-whole-system-at-a-glance" data-label="2.1 The whole system at a glance" data-title="The whole system at a glance"><span class="h-num">2.1</span>The whole system at a glance</h2>
-<p><strong>The problem.</strong> Question answering over official documents needs much more than search and
+<p><strong>The problem, and why the usual approach falls short.</strong> Question answering over official documents needs much more than search and
 generation: safe crawling, review and versioning, indexes consistent with what was approved, long
-jobs that survive restarts, and answers that can be explained after the fact. Prototype RAG stacks
+jobs that survive restarts, and answers that can be explained after the fact. Prototype retrieval-augmented generation (RAG) stacks
 spread state across a vector database, files and process memory, so nothing can say which document
 version an answer came from.</p>
 <p><strong>The design.</strong> ODIRAG separates responsibilities along three lines:</p>
 <ul>
 <li><strong>One source of truth.</strong> PostgreSQL holds sources, crawl tasks, documents and versions, review
   decisions, chunks, evaluation runs, query traces, feedback, lineage and alerts (27 tables, 15
-  Alembic migrations). Qdrant points and the BM25 snapshot are <em>derived</em> from relational chunks
+  Alembic migrations). Qdrant vectors and the BM25 snapshot are <em>derived</em> from relational chunks
   with stable identities, so they are rebuilt rather than backed up.</li>
 <li><strong>The same services in two processes.</strong> FastAPI serves the console and API; the Celery worker
   runs crawling, evaluation, source discovery and recovery sweeps with the same application
@@ -307,7 +315,7 @@ written before the response leaves.</p>
 binds ports to loopback and uses deterministic embeddings and reranking for reproducible runs. The
 <strong>production stack</strong> (<code>deploy/production</code>) is single-node: TLS terminates on the host, application
 services sit on an edge network, data services on a private one, and monitoring is a separate
-Compose project. Releases are immutable GHCR images with SPDX SBOMs; deploy and rollback are
+Compose project. Releases are immutable images in GitHub Container Registry with SPDX-format SBOMs; deploy and rollback are
 transactional scripts that first recover any interrupted release.</p>
 <figure class="diagram" id="fig05"><img src="../diagrams/svg/fig05.svg" alt="Container and deployment topology"/><figcaption><span class="fig-no">Figure 5</span><span class="fig-title">Container and deployment topology</span><span class="fig-cap">Left: the one-command development stack, eight services on loopback-only ports. Right: the accepted single-node production topology, with TLS on the host, edge and private networks and a separate monitoring project. Single-node recovery, not high availability.</span></figcaption></figure>
 
@@ -346,9 +354,9 @@ evidence gate → evidence selection (grounding) → generation → citation val
    carries reason codes and a fixed message (shown in Chinese) saying the question cannot be
    answered reliably from verified evidence. Each stage reports ok, refused, degraded, skipped or
    error.</li>
-<li><strong>Evidence decides, not scores.</strong> Scores rank candidates; an evidence gate that checks every
-   aspect of the question, then grounding rules on authority, conflicts and currency, decide
-   whether they are <em>enough</em> (Chapter 5).</li>
+<li><strong>Evidence decides, not scores.</strong> Scores only rank candidates. Whether evidence is <em>enough</em> is
+   decided by an evidence gate covering every aspect of the question, then by grounding rules on
+   authority, conflicts and newer versions (Chapter 5).</li>
 <li><strong>The model is never the authority on citations.</strong> In LLM mode the model may only cite chunk IDs
    from the selected evidence; any other ID ends the request with a citation error, and the
    displayed citation is rebuilt from the stored chunk record (Chapter 7).</li>
@@ -370,18 +378,18 @@ evidence gate → evidence selection (grounding) → generation → citation val
 <td>Extractive (default)</td>
 <td>Quotes from the top three selected citations</td>
 <td>Citation, output-safety and answer validation are recorded as <em>skipped</em>: there is no generated text to check</td>
-<td><span class="badge badge-live">Live</span></td>
+<td><span class="badge badge-live">On by default</span></td>
 </tr>
 <tr>
 <td>LLM</td>
 <td>A language model, prompted with the selected evidence only</td>
 <td>Citation IDs must be in the selected evidence; output safety blocks unapproved links, images and raw HTML; the lexical answer verifier checks support</td>
-<td><span class="badge badge-live">Live</span> when configured</td>
+<td><span class="badge badge-live">On by default</span> when configured</td>
 </tr>
 </tbody>
 </table>
 <p>With the extractive default a fresh installation never shows unchecked model-written text. LLM
-answers are a configuration switch; the accepted v0.1.0-r6 deployment used remote embedding,
+answers are a configuration switch; the pre-2.0 v0.1.0-r6 deployment ran with remote embedding,
 rerank and language-model providers.</p>
 <h2 id="structured-questions" data-label="3.2 Structured questions" data-title="Structured questions"><span class="h-num">3.2</span>Structured questions</h2>
 <p>Counts over metadata ("how many notices did a department publish in a year?") are recognised by
@@ -415,8 +423,8 @@ can tell which page version a vector came from, and "approved for use" is not a 
   client refuses non-public addresses (private, loopback, link-local, multicast, reserved),
   re-validates DNS on every redirect and streams downloads with size limits (Chapter 12).</li>
 <li><strong>Parsing and cleaning.</strong> HTML, PDF, DOCX, XLSX, text and ZIP-metadata parsers sit behind one
-  registry; cleaners remove boilerplate; a canonical hash catches exact copies and SimHash
-  near-duplicates.</li>
+  registry; cleaners remove boilerplate; a canonical hash catches exact copies, and SimHash
+  fingerprints catch near-duplicates.</li>
 <li><strong>Versions and lineage.</strong> Each change creates an immutable document version; <code>data_lineage</code>
   links source → crawl task → document version, so any chunk traces back to its page and fetch.</li>
 <li><strong>Review before use.</strong> A rule filter rejects obvious non-documents; a language model reviews the
@@ -425,8 +433,8 @@ can tell which page version a vector came from, and "approved for use" is not a 
   waits in <em>pending LLM</em> instead of being approved by default.</li>
 <li><strong>Index only approved documents.</strong> Indexing splits approved documents into heading-aware chunks
   (target 800 characters, minimum 160, maximum 1,200, overlap 120), embeds them into Qdrant and
-  rebuilds the BM25 snapshot. Stable, versioned chunk IDs make re-indexing idempotent and remove
-  points that no longer exist.</li>
+  rebuilds the BM25 snapshot. Stable, versioned chunk IDs make re-indexing idempotent, and
+  vectors for deleted chunks are removed.</li>
 </ul>
 <figure class="diagram" id="fig07"><img src="../diagrams/svg/fig07.svg" alt="Document import, parsing, chunking and index construction"/><figcaption><span class="fig-no">Figure 7</span><span class="fig-title">Document import, parsing, chunking and index construction</span><span class="fig-cap">Ingestion turns an official source into approved, versioned documents; indexing turns approved documents into chunks, vectors and a BM25 snapshot. Stable chunk identities make re-indexing idempotent.</span></figcaption></figure>
 
@@ -438,7 +446,7 @@ worker, and the BM25 rebuild runs in a background thread so the event loop keeps
 <p><span class="callout-head">Verified</span>
 Moving the BM25 rebuild off the event loop cut the longest event-loop stall on a 30,000-chunk
 synthetic corpus from 5,797 ms to 148 ms (offline benchmark, 4-vCPU container; Chapter 13). Fetching
-indexed chunks with an explicit column list cut 12,000-chunk listing from 1.53 s to 0.16 s on a
+indexed chunks with an explicit column list cut listing 12,000 chunks from 1.53 s to 0.16 s on a
 local PostgreSQL 16.</p>
 </div>
 <div class="boundary">
@@ -467,14 +475,14 @@ their top 20 under the same filters.</p>
 1 / (k + rank) over the channels that found it, with k = 60. Only positions matter, so score
 scales never need reconciling. Duplicates merge by chunk ID; each candidate's channel is traced.</p>
 <p><strong>No silent fallback.</strong> If either channel fails, the stage is an error rather than a quiet
-one-channel answer. An index-consistency monitor flags vector hits that BM25 does not hold, holds
-with different content, or that come from another embedding space; it warns in the trace and
+one-channel answer. An index-consistency monitor flags vector hits that are missing from the BM25 index,
+differ from it, or come from another embedding model; it warns in the trace and
 never alters results.</p>
 <figure class="diagram" id="fig08"><img src="../diagrams/svg/fig08.svg" alt="Hybrid retrieval: BM25 and vector search fused by Reciprocal Rank Fusion"/><figcaption><span class="fig-no">Figure 8</span><span class="fig-title">Hybrid retrieval: BM25 and vector search fused by Reciprocal Rank Fusion</span><span class="fig-cap">Both channels return their top 20 under the same filters, and Reciprocal Rank Fusion merges them by position, not raw score. A failing channel is a recorded stage error; there is no silent single-channel fallback.</span></figcaption></figure>
 
 <h2 id="reranking-and-evidence-aggregation" data-label="5.1 Reranking and evidence aggregation" data-title="Reranking and evidence aggregation"><span class="h-num">5.1</span>Reranking and evidence aggregation</h2>
 <p>The chat path uses <code>hybrid_rerank</code> mode. A reranker reorders the fused candidates (keeping
-max(8, 5)); duplicate or out-of-range indexes, scores outside [0, 1] or an empty result count as
+the top 8); duplicate or out-of-range indexes, scores outside [0, 1] or an empty result count as
 failure. The default policy is <strong>fail open</strong>: keep the fused order, mark the stage <em>degraded</em> and
 record <code>rerank_failed_open:&lt;code&gt;</code>; <strong>fail closed</strong> is configurable. With no reranker configured
 (the out-of-the-box setting) the stage is skipped as <code>rerank_provider_disabled</code>. The final five
@@ -483,18 +491,17 @@ candidates go to the evidence gate.</p>
 retrieval scores. It splits the question into aspects and requires each to be supported (defaults:
 confidence ≥ 0.45, contribution ≥ 0.08 per hit, answer overlap 0.2). An empty result is refused as
 <code>retrieval_empty</code>, weak support as <code>insufficient_evidence</code>.</p>
-<p><strong>Grounding.</strong> <code>GroundingService</code> then decides what may be cited: only official sources; refusal
-when the question is not covered or evidence for one policy states conflicting status; older
-versions are dropped when a newer one with the same document number or policy key is present
-(<code>newer_policy_available</code>).</p>
+<p><strong>Grounding.</strong> <code>GroundingService</code> then keeps only official sources, refuses when the question is
+not covered or sources disagree on a policy's status, and drops an older version when a newer one
+with the same document number or policy key exists (<code>newer_policy_available</code>).</p>
 <figure class="diagram" id="fig09"><img src="../diagrams/svg/fig09.svg" alt="Reranking and evidence aggregation"/><figcaption><span class="fig-no">Figure 9</span><span class="fig-title">Reranking and evidence aggregation</span><span class="fig-cap">Validated reranking fails open by default (fused order kept, warning recorded) or closed when configured. The evidence gate ignores scores and checks every aspect of the question; grounding keeps only official, non-conflicting, current citations.</span></figcaption></figure>
 
 <div class="verified">
 <p><span class="callout-head">Verified</span>
-Replacing the BM25 scorer with a postings-based implementation made search on a 30,000-chunk
+Replacing the BM25 scorer with an inverted-index implementation that scores only passages containing query terms made search on a 30,000-chunk
 synthetic corpus 59 times faster at the median (535 → 9.0 ms) and cut retained memory from 991 MB
 to 105 MB, with <em>identical</em> ranked results. The cost is a slower index build (3.70 → 5.45 s) and a
-higher build peak (991 → 1,195 MB). Conditions: synthetic Zipf-distributed CJK text, 60 queries,
+higher build peak (991 → 1,195 MB). Conditions: synthetic Chinese-script text with natural (Zipf) word frequencies, 60 queries,
 top 20, 4-vCPU container; see Chapter 13.</p>
 </div>
 <div class="boundary">
@@ -506,8 +513,8 @@ source of false refusals. Refusing is the safer failure, but the cost is real (C
 <div class="chapter" data-src="06_adaptive_retrieval.md"><h1 id="adaptive-retrieval" data-label="6 Adaptive retrieval" data-title="Adaptive retrieval"><span class="h-num">6</span>Adaptive retrieval</h1>
 <p class="lede">A single top-5 search can drop the evidence for one half of a two-part question.
 The adaptive retrieval controller can decompose, expand and iterate, but every step is bounded,
-logged and switched off by default, because a fair experiment did not show it beats a larger
-fixed search.</p>
+logged and switched off by default, because an offline experiment found a larger fixed search did
+at least as well.</p>
 
 <h3>The problem</h3>
 <p>Questions such as "compare the eligibility rules of Programme A and Programme B" or "list the
@@ -529,28 +536,29 @@ condition, exception). Decomposition yields up to 4 sub-queries with up to 2 var
 sub-query whose top three hits cover under 60% of its key terms gets one gap query next round, for
 at most 2 rounds; results interleave round-robin. Dynamic <em>k</em> starts at 5, adds 2 per extra
 sub-query and 2 for comparisons or enumerations, subtracts 2 for simple lookups, within 3 to 10.
-Diversity applies maximal marginal relevance (weight 0.3), at most 2 chunks per document.</p>
+Diversity uses maximal marginal relevance (MMR), which penalises near-repeats of chosen
+passages (weight 0.3), with at most 2 chunks per document.</p>
 <figure class="diagram" id="fig11"><img src="../diagrams/svg/fig11.svg" alt="Sub-query decomposition and iterative retrieval (illustrative)"/><figcaption><span class="fig-no">Figure 11</span><span class="fig-title">Sub-query decomposition and iterative retrieval (illustrative)</span><span class="fig-cap">Illustrative, synthetic example; coverage numbers are invented. A sub-query whose top-3 hits cover under 60% of its key terms gets one gap query next round, and results merge round-robin so every sub-query contributes.</span></figcaption></figure>
 
 <p><strong>Budget and termination.</strong> One budget covers all backend calls: at most 8 calls, 2,000 ms and 1
 backend error, never retried. Timeouts are cooperative, so a backend that blocks is flagged as an
 overrun, not hidden. Every run ends with a termination record (stop reason, calls, elapsed time,
 overruns, timeouts, errors, degraded flag); partial results are still returned.</p>
-<figure class="diagram" id="fig12"><img src="../diagrams/svg/fig12.svg" alt="Retrieval budget, stop conditions and degradation (Research Preview)"/><figcaption><span class="fig-no">Figure 12</span><span class="fig-title">Retrieval budget, stop conditions and degradation (Research Preview)</span><span class="fig-cap">One budget covers every backend call: 8 calls, 2,000 ms, 1 backend error, no retries. Cooperative timeouts cannot interrupt a blocking backend, so overruns are flagged rather than hidden; partial results are returned marked degraded.</span></figcaption></figure>
+<figure class="diagram" id="fig12"><img src="../diagrams/svg/fig12.svg" alt="Retrieval budget, stop conditions and degradation (Research Preview)" style="width: 146.2mm"/><figcaption><span class="fig-no">Figure 12</span><span class="fig-title">Retrieval budget, stop conditions and degradation (Research Preview)</span><span class="fig-cap">One budget covers every backend call: 8 calls, 2,000 ms, 1 backend error, no retries. Cooperative timeouts cannot interrupt a blocking backend, so overruns are flagged rather than hidden; partial results are returned marked degraded.</span></figcaption></figure>
 
 <div class="verified">
 <p><span class="callout-head">What was measured</span>
 A small, simulated, lexical-only offline experiment (no dense model, reranker or Qdrant). At the
 same final <em>k</em> = 5, gap-driven iteration recovered documents the single search dropped in 6 of 30
 compound questions. But one fixed search with <em>k</em> = 10 to 15 was at least as complete in every
-condition, with one call and lower latency. <strong>The claim that adaptive beats fixed retrieval was
+condition, with one call and lower latency. <strong>The earlier claim that adaptive beats fixed retrieval was
 withdrawn</strong>; the recommendation is to tune the fixed pipeline's <em>k</em> first.</p>
 </div>
 <div class="boundary">
 <p><span class="callout-head">Boundaries</span>
-<span class="badge badge-off">Off by default</span> Not called by the chat service. <span class="badge badge-limited">Not validated in a real environment</span> Never run with the dense channel, the reranker or a
-real Qdrant; the compound set has only three independent clusters and AI-authored candidate
-questions. Decomposition patterns target Chinese text.</p>
+<span class="badge badge-off">Off by default</span> Not called by the chat service. <span class="badge badge-limited">Not validated in a real environment</span> Never run with the vector channel, the reranker or a
+real Qdrant; the compound questions come from only three independent topic clusters and were
+drafted by an AI model. Decomposition patterns target Chinese text.</p>
 </div></div>
 <div class="chapter" data-src="07_trustworthy_answers.md"><h1 id="verified-answers-citations-and-refusal" data-label="7 Verified answers, citations and refusal" data-title="Verified answers, citations and refusal"><span class="h-num">7</span>Verified answers, citations and refusal</h1>
 <p class="lede">An answer is only as trustworthy as the link between each of its statements and the
@@ -577,25 +585,25 @@ relations; and whether the cited chunk is the one that supports the claim. A cla
 <em>supported</em>, <em>not supported</em> or <em>contradicted</em>, with a reason such as
 <code>claim_contradicted:&lt;check&gt;</code>; one failing factual claim rejects the whole answer.</p>
 <p><strong>How the layers relate.</strong> In production only the lexical verifier decides, and only in LLM mode.
-A shadow hook can run the composite <code>lexical+rules-v0</code> verifier (lexical support plus numeric
-consistency, negation polarity and actor binding) on the same input; it never influences the
-answer, is bounded to 250 ms and 24,000 characters, and is empty by default. Above that, the
-research tier adds <code>claims-rules-v2</code>, a hybrid policy <code>hybrid-v2</code> that escalates at most four
-uncertain factual claims to a judge, an NLI adapter and an LLM judge with a fixed budget (8 calls,
-6,000 prompt characters, 300 output tokens, 20 s). Escalation fails closed on error or timeout, and
-citation failures are never escalated to a model.</p>
+An optional shadow hook, empty by default, can run the composite <code>lexical+rules-v0</code> (lexical
+support plus number, negation and who-did-what checks) on the same input within 250 ms and 24,000
+characters; it never changes the answer. The research tier adds <code>claims-rules-v2</code> and a hybrid
+policy, <code>hybrid-v2</code>, that sends at most four uncertain claims to a natural-language inference (NLI)
+model or an LLM judge under a fixed budget (8 calls, 6,000 prompt characters, 300 output tokens,
+20 s). Escalation fails closed on error or timeout; citation failures are never escalated.</p>
 <figure class="diagram" id="fig13"><img src="../diagrams/svg/fig13.svg" alt="Atomic claim splitting and claim-level fact checking (illustrative)" style="width: 146.2mm"/><figcaption><span class="fig-no">Figure 13</span><span class="fig-title">Atomic claim splitting and claim-level fact checking (illustrative)</span><span class="fig-cap">Illustrative, synthetic example of the claims-rules-v2 research verifier, which runs offline and is not on the chat path. One unsupported or contradicted factual claim rejects the whole answer.</span></figcaption></figure>
 
 <figure class="diagram" id="fig14"><img src="../diagrams/svg/fig14.svg" alt="How the rule, NLI and LLM verifiers relate" style="width: 146.2mm"/><figcaption><span class="fig-no">Figure 14</span><span class="fig-title">How the rule, NLI and LLM verifiers relate</span><span class="fig-cap">In production only the lexical verifier decides, in LLM mode; the shadow hook is empty by default and never changes an answer. Everything above it is Research Preview; the NLI and LLM judges have never run against a real model.</span></figcaption></figure>
 
 <div class="verified">
 <p><span class="callout-head">What was measured</span>
-On the held-out v2 set (45 synthetic items, already exposed during development, so not an
-independent test), the evidence gate plus <code>claims-rules-v2</code> was correct on 35 items against 24 for
-the production composite <code>lexical+rules-v0</code> with the same gate (McNemar p = 0.00098). False accepts
-fell from 11 of 25 to 3 of 25 and false rejects from 10 of 20 to 7 of 20.</p>
+On the v2 set (45 synthetic items, seen during development, so not an independent test), the
+evidence gate plus <code>claims-rules-v2</code> was correct on 35 items against 24 for the shadow-hook
+composite <code>lexical+rules-v0</code> with the same gate (McNemar's paired test, p = 0.00098). False accepts
+(unsupported answers passed) fell from 11 of 25 to 3 of 25, and false rejects (supported answers
+blocked) from 10 of 20 to 7 of 20.</p>
 </div>
-<h2 id="citations-and-traceability" data-label="7.2 Citations and traceability" data-title="Citations and traceability"><span class="h-num">7.2</span>Citations and traceability <span class="badge badge-live">Live</span></h2>
+<h2 id="citations-and-traceability" data-label="7.2 Citations and traceability" data-title="Citations and traceability"><span class="h-num">7.2</span>Citations and traceability <span class="badge badge-live">On by default</span></h2>
 <p>A citation is never free text from the model. In LLM mode the model may only cite chunk IDs from
 the selected evidence; the displayed citation is rebuilt from the stored chunk record with document
 ID, chunk ID, title, source, publication date, URL, page and a quote of at most 220 characters.
@@ -604,7 +612,7 @@ request stores a query trace (retrieval candidates, selected evidence, stage sta
 that user feedback refers to.</p>
 <figure class="diagram" id="fig15"><img src="../diagrams/svg/fig15.svg" alt="Citation binding and evidence traceability"/><figcaption><span class="fig-no">Figure 15</span><span class="fig-title">Citation binding and evidence traceability</span><span class="fig-cap">The model may only cite selected chunk IDs, and the displayed citation is rebuilt from the stored record. Lineage links each chunk to its official source; each request stores a query trace that feedback refers to.</span></figcaption></figure>
 
-<h2 id="refusal-and-uncertainty" data-label="7.3 Refusal and uncertainty" data-title="Refusal and uncertainty"><span class="h-num">7.3</span>Refusal and uncertainty <span class="badge badge-live">Live</span></h2>
+<h2 id="refusal-and-uncertainty" data-label="7.3 Refusal and uncertainty" data-title="Refusal and uncertainty"><span class="h-num">7.3</span>Refusal and uncertainty <span class="badge badge-live">On by default</span></h2>
 <p>Every request ends in exactly one outcome. A refusal is a normal, typed result with reason codes,
 not an error. Errors are classified into a small, non-sensitive set of categories (missing
 credentials, timeout, transport, HTTP 4xx or 5xx, invalid response, provider error, cancelled,
@@ -641,8 +649,8 @@ issuers, issue, signing, release and promulgation dates, page publication time (
 effective date, validity period, level, jurisdiction, scope and relations. Every fact is one of:</p>
 <ul>
 <li><strong>stated</strong>: written in the text, with document ID, character offsets and the quote;</li>
-<li><strong>derived</strong>: computed by a named rule from stated facts (for example the validity window,
-  start plus period minus one day, by rule <code>effective_plus_period</code>), and never promoted to stated;</li>
+<li><strong>derived</strong>: computed from stated facts by a named rule, such as <code>effective_plus_period</code>
+  (end = start + period − 1 day); never promoted to stated;</li>
 <li><strong>unknown</strong>: not written. A missing value stays missing.</li>
 </ul>
 <p><strong>Identity and relations.</strong> Identity is normalised title plus document number plus jurisdiction,
@@ -695,9 +703,9 @@ broker, 2 for Celery results). Clients reach stores only through the API.</p>
 
 <div class="verified">
 <p><span class="callout-head">Verified</span>
-Reusing one Redis client and batching cache reads (MGET) and writes (pipelines) cut a cache hit from
-0.72 to 0.32 ms at the median and embedding 2,000 texts from 2.96 to 1.01 s cold and 1.59 to
-0.54 s warm (Redis 7 on loopback, deterministic provider, offline benchmark).</p>
+Reusing one Redis client and batching cache reads (MGET) and writes (pipelines) cut the median cache
+hit from 0.72 to 0.32 ms, and embedding 2,000 texts from 2.96 to 1.01 s (cold cache) and 1.59 to
+0.54 s (warm) (Redis 7 on loopback, deterministic provider, offline benchmark).</p>
 </div>
 <h2 id="long-running-work-that-survives-restarts" data-label="9.2 Long-running work that survives restarts" data-title="Long-running work that survives restarts"><span class="h-num">9.2</span>Long-running work that survives restarts</h2>
 <p><strong>The problem.</strong> Crawls and evaluations run for minutes to hours while workers restart and messages
@@ -725,7 +733,7 @@ every evaluation that depends on them; keeping them republishes text without per
 <ol>
 <li><strong>Inventory.</strong> A scanner compares the repository against a local reference corpus with
    16-character windows and reports only positions, lengths and hashes, never text.</li>
-<li><strong>Classify.</strong> Passages (T1), any copied or reworded clause (T2) and bibliographic identifiers
+<li><strong>Classify.</strong> Verbatim passages (T1), any copied or reworded clause (T2) and bibliographic identifiers
    (T3) are handled by separate rules; personal names are never published.</li>
 <li><strong>Withhold.</strong> Each restricted value is replaced by <code>withheld:sha256:&lt;hex&gt;</code>; every other byte stays
    identical, and a registry records the original and new file hashes.</li>
@@ -739,8 +747,9 @@ and refuses to run in CI.</p>
 <div class="boundary">
 <p><span class="callout-head">Boundaries</span>
 Git history was not rewritten: earlier commits still contain the original text. Rewriting history
-is an owner decision pending legal review. The remaining 2,706 overlapping characters are
-bibliographic identifiers kept to say which document was studied, and are listed for that review.</p>
+is an owner decision pending legal review. The 2,706 characters that still match the corpus
+are bibliographic identifiers, kept to record which documents were studied, and are listed for
+that review.</p>
 </div></div>
 <div class="chapter" data-src="10_quality_operations.md"><h1 id="quality-gates-and-operations" data-label="10 Quality gates and operations" data-title="Quality gates and operations"><span class="h-num">10</span>Quality gates and operations</h1>
 <p class="lede">Every change passes the same automated gates, every release is immutable and
@@ -816,21 +825,22 @@ of a split), so a system can score well by reacting to wording.</p>
 <h3>Why the usual approach falls short</h3>
 <p>Random splits put questions about the same document or template on both sides, and nobody checks
 whether labels can be predicted from the question text alone.</p>
-<h2 id="evaluation-runs" data-label="11.1 Evaluation runs" data-title="Evaluation runs"><span class="h-num">11.1</span>Evaluation runs <span class="badge badge-live">Live</span></h2>
+<h2 id="evaluation-runs" data-label="11.1 Evaluation runs" data-title="Evaluation runs"><span class="h-num">11.1</span>Evaluation runs <span class="badge badge-live">On by default</span></h2>
 <p>The evaluation service drives the API's own <code>ChatService</code> under a production protocol against a
 pinned corpus version, as Celery jobs with per-question checkpoints, a heartbeat lease and
 resumption (Chapter 9). Per-question results are stored, compared across runs and experiments, and
 kept as audit artefacts.</p>
 <h2 id="a-benchmark-that-checks-itself" data-label="11.2 A benchmark that checks itself" data-title="A benchmark that checks itself"><span class="h-num">11.2</span>A benchmark that checks itself</h2>
-<p>The first finding came from auditing the existing 100-question Gold set: a deliberately weak naive
-Bayes classifier that reads <strong>only the question text</strong> predicted whether the system should refuse
-with an accuracy of 0.99 (Wilson 95% interval 0.95 to 1.00), against a majority-class baseline of
-0.90, under cross-validation grouped by source document; 98 of 100 questions quoted a title. The
+<p>The first finding came from auditing the existing 100-question hand-labelled (Gold) set. A
+deliberately weak naive Bayes classifier that reads <strong>only the question text</strong> predicted whether
+the system should refuse with 0.99 accuracy (95% confidence interval 0.95–1.00); always guessing
+the majority answer scores 0.90. Cross-validation was grouped by source document, and 98 of 100
+questions quoted a title. The
 set rewarded wording cues, not evidence use.</p>
 <p>Benchmark V2 was built in response, as tooling with a versioned schema:</p>
 <ul>
 <li><strong>Leakage-free splits.</strong> Items sharing a document, evidence chunk, document family, template or
-  variant family, or with near-duplicate questions (shingle Jaccard ≥ 0.85) form one component,
+  variant family, or with near-duplicate questions (word-overlap similarity ≥ 0.85) form one component,
   assigned whole to one split (train 60%, dev 20%, test 20% by default).</li>
 <li><strong>Independence by provenance.</strong> Items that are synthetic, LLM-generated or imported from legacy
   sets are never assigned to the test split.</li>
@@ -850,7 +860,7 @@ candidates.</p>
 <p><span class="callout-head">Boundaries</span>
 <span class="badge badge-limited">Not validated in a real environment</span> The human-annotated Benchmark V2 test split has zero items so far; all research results in
 this document come from development or synthetic sets. The last live quality evaluation (pre-2.0,
-100 legacy Gold questions) was recorded as partial, with the quality guard failing.</p>
+100 legacy Gold questions) was recorded as partial, with the answer-quality guard failing.</p>
 </div></div>
 <div class="chapter" data-src="12_security.md"><h1 id="security" data-label="12 Security" data-title="Security"><span class="h-num">12</span>Security</h1>
 <p class="lede">Security is enforced in layers, from the network edge to the release pipeline, and a
@@ -858,10 +868,10 @@ production process refuses to start with an unsafe configuration.</p>
 
 <h3>The problem</h3>
 <p>A RAG platform fetches internet content (server-side request forgery risk), holds provider
-credentials, exposes administrative operations, and feeds third-party text, which can carry
-instructions to the model (prompt injection), into a language model.</p>
+credentials, exposes administrative operations, and passes third-party text to a language model, where
+hidden instructions can hijack it (prompt injection).</p>
 <h3>Why the usual approach falls short</h3>
-<p>Late security lives in conventions ("do not expose the database", "set a strong key") that erode
+<p>Security added late lives in conventions ("do not expose the database", "set a strong key") that erode
 until a debug flag or default secret reaches production. Prompt-injection defences that rely on the
 model obeying a system prompt are not controls at all.</p>
 <h3>The ODIRAG design</h3>
@@ -869,8 +879,8 @@ model obeying a system prompt are not controls at all.</p>
 <li><strong>Edge and runtime.</strong> Nginx is the only published entry point; monitoring binds to loopback;
   containers run with <code>no-new-privileges</code>; the backend runs as non-root (tested in CI).</li>
 <li><strong>Identity and access.</strong> JWT bearer tokens (30-minute access, 7-day refresh) with a per-user token
-  version for revocation; PBKDF2-SHA256 passwords; every <code>/api</code> route needs a user, operator routes
-  the admin role. A Redis fixed-window rate limit fails closed with 503 if Redis is down.</li>
+  version for revocation; PBKDF2-SHA256 passwords; every <code>/api</code> route needs a user, administrative
+  routes the admin role. A Redis fixed-window rate limit fails closed with 503 if Redis is down.</li>
 <li><strong>Start-up guards.</strong> Staging and production refuse to start with a signing key under 32
   characters or left at its placeholder, debug on, a plaintext admin password, rate limiting off or
   not Redis-backed, or stand-in providers. Secrets are <code>SecretStr</code>, masked when printed.</li>
@@ -886,8 +896,8 @@ model obeying a system prompt are not controls at all.</p>
 
 <h2 id="retrieved-text-is-untrusted" data-label="12.1 Retrieved text is untrusted" data-title="Retrieved text is untrusted"><span class="h-num">12.1</span>Retrieved text is untrusted <span class="badge badge-off">Off by default</span></h2>
 <p>The untrusted-content policy (<code>untrusted-content-v1</code>) screens third-party evidence for instructions
-addressed to the model (role tokens, invisible format characters, forged notices, retrieval-meta
-vocabulary) on a skeleton that folds look-alike characters. <em>Observe</em> mode only records signals;
+addressed to the model (role tokens, invisible format characters, forged notices, text about the retrieval
+system itself) after mapping look-alike characters to one form. <em>Observe</em> mode only records signals;
 experimental <em>enforce</em> mode wraps each item in a per-request random boundary with a trust label,
 quarantines suspicious items and checks output for leaked boundaries. Imperative mood is not
 treated as an attack: policy text is full of legitimate imperatives.</p>
@@ -977,32 +987,32 @@ before the Research Preview can be switched on.</p>
 <tbody>
 <tr>
 <td>Ingestion, review, versioning, indexing</td>
-<td><span class="badge badge-live">Live</span></td>
+<td><span class="badge badge-live">On by default</span></td>
 <td>OCR engine for scanned PDFs (interface only)</td>
 </tr>
 <tr>
 <td>Hybrid retrieval, RRF, rerank with fail-open policy</td>
-<td><span class="badge badge-live">Live</span></td>
+<td><span class="badge badge-live">On by default</span></td>
 <td>Full Qdrant consistency validation at production scale</td>
 </tr>
 <tr>
 <td>Evidence gate, grounding, citations, refusal</td>
-<td><span class="badge badge-live">Live</span></td>
+<td><span class="badge badge-live">On by default</span></td>
 <td>Fewer false refusals: the lexical gate is the main source of them</td>
 </tr>
 <tr>
 <td>Extractive and LLM answer modes, lexical verifier</td>
-<td><span class="badge badge-live">Live</span></td>
+<td><span class="badge badge-live">On by default</span></td>
 <td>Real-model evaluation of answer quality on a human-annotated set</td>
 </tr>
 <tr>
 <td>Evaluation runs with checkpoints and leases</td>
-<td><span class="badge badge-live">Live</span></td>
+<td><span class="badge badge-live">On by default</span></td>
 <td>Independent heartbeat task (heartbeat is renewed at checkpoints)</td>
 </tr>
 <tr>
 <td>Benchmark V2 tooling</td>
-<td><span class="badge badge-live">Live</span> <span class="badge badge-limited">Not validated in a real environment</span></td>
+<td><span class="badge badge-live">On by default</span> <span class="badge badge-limited">Not validated in a real environment</span></td>
 <td>Human-annotated, double-reviewed test split (0 items today)</td>
 </tr>
 <tr>
@@ -1046,9 +1056,10 @@ before the Research Preview can be switched on.</p>
 <p>The final stabilisation review recorded nine debt items instead of rushing fixes. The most
 relevant: the evaluation heartbeat is renewed only at checkpoints; a run can stay queued if the
 broker publish fails; a Redis cache error fails retrieval instead of degrading, and cache keys omit
-the vector space; six expected failures do not pin the exception type; the vector store is not yet
+the vector space; six tests marked as expected failures do not check which exception is raised; the vector store is not yet
 part of the corpus version.</p>
 <h2 id="validation-that-needs-external-resources" data-label="14.3 Validation that needs external resources" data-title="Validation that needs external resources"><span class="h-num">14.3</span>Validation that needs external resources</h2>
+<div class="keep">
 <p>Out of reach in this cycle, and prerequisites for enabling any Research Preview component:</p>
 <ul>
 <li>a full Qdrant consistency check and a production-scale migration;</li>
@@ -1059,6 +1070,7 @@ part of the corpus version.</p>
 <li>measured content-security-policy behaviour at the production edge proxy;</li>
 <li>complete Celery kill and redelivery fault experiments.</li>
 </ul>
+</div>
 <h2 id="sequencing" data-label="14.4 Sequencing" data-title="Sequencing"><span class="h-num">14.4</span>Sequencing</h2>
 <ol>
 <li><strong>Deploy ODIRAG 2.0</strong> through the release and transactional deploy path with every Research
@@ -1066,13 +1078,13 @@ part of the corpus version.</p>
 <li><strong>Build the independent Benchmark V2 test split</strong> and re-run the quality evaluation.</li>
 <li><strong>Run the shadow verifier in production</strong> and compare it with the live verifier before anything
    may change an answer.</li>
-<li><strong>Evaluate each Research Preview component</strong> against matched controls, one at a time, and enable
+<li><strong>Evaluate each Research Preview component</strong> against the unchanged pipeline, one at a time, and enable
    only what measurably helps.</li>
 </ol>
 <div class="note">
 <p><span class="callout-head">Data boundary</span>
 Corpus redistribution rights, a legal review and a human privacy review are prerequisites for any
-formal data release. None has been completed, and this document does not claim otherwise.</p>
+formal data release. None has been completed.</p>
 </div></div>
 <div class="chapter" data-src="15_appendix.md"><h1 id="appendix" class="unnumbered" data-label="Appendix" data-title="Appendix">Appendix</h1>
 <h2 id="a-glossary" class="unnumbered" data-label="A. Glossary" data-title="A. Glossary">A. Glossary</h2>

@@ -2,8 +2,8 @@
 
 <p class="lede">A single top-5 search can drop the evidence for one half of a two-part question.
 The adaptive retrieval controller can decompose, expand and iterate, but every step is bounded,
-logged and switched off by default, because a fair experiment did not show it beats a larger
-fixed search.</p>
+logged and switched off by default, because an offline experiment found a larger fixed search did
+at least as well.</p>
 
 ### The problem
 
@@ -31,7 +31,8 @@ condition, exception). Decomposition yields up to 4 sub-queries with up to 2 var
 sub-query whose top three hits cover under 60% of its key terms gets one gap query next round, for
 at most 2 rounds; results interleave round-robin. Dynamic *k* starts at 5, adds 2 per extra
 sub-query and 2 for comparisons or enumerations, subtracts 2 for simple lookups, within 3 to 10.
-Diversity applies maximal marginal relevance (weight 0.3), at most 2 chunks per document.
+Diversity uses maximal marginal relevance (MMR), which penalises near-repeats of chosen
+passages (weight 0.3), with at most 2 chunks per document.
 
 ::fig fig11
 
@@ -40,20 +41,20 @@ backend error, never retried. Timeouts are cooperative, so a backend that blocks
 overrun, not hidden. Every run ends with a termination record (stop reason, calls, elapsed time,
 overruns, timeouts, errors, degraded flag); partial results are still returned.
 
-::fig fig12
+::fig fig12 84
 
 <div class="verified" markdown="1">
 <span class="callout-head">What was measured</span>
 A small, simulated, lexical-only offline experiment (no dense model, reranker or Qdrant). At the
 same final *k* = 5, gap-driven iteration recovered documents the single search dropped in 6 of 30
 compound questions. But one fixed search with *k* = 10 to 15 was at least as complete in every
-condition, with one call and lower latency. **The claim that adaptive beats fixed retrieval was
+condition, with one call and lower latency. **The earlier claim that adaptive beats fixed retrieval was
 withdrawn**; the recommendation is to tune the fixed pipeline's *k* first.
 </div>
 
 <div class="boundary" markdown="1">
 <span class="callout-head">Boundaries</span>
-{OFF} Not called by the chat service. {LIMITED} Never run with the dense channel, the reranker or a
-real Qdrant; the compound set has only three independent clusters and AI-authored candidate
-questions. Decomposition patterns target Chinese text.
+{OFF} Not called by the chat service. {LIMITED} Never run with the vector channel, the reranker or a
+real Qdrant; the compound questions come from only three independent topic clusters and were
+drafted by an AI model. Decomposition patterns target Chinese text.
 </div>

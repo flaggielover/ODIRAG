@@ -24,16 +24,17 @@ kept as audit artefacts.
 
 ## A benchmark that checks itself
 
-The first finding came from auditing the existing 100-question Gold set: a deliberately weak naive
-Bayes classifier that reads **only the question text** predicted whether the system should refuse
-with an accuracy of 0.99 (Wilson 95% interval 0.95 to 1.00), against a majority-class baseline of
-0.90, under cross-validation grouped by source document; 98 of 100 questions quoted a title. The
+The first finding came from auditing the existing 100-question hand-labelled (Gold) set. A
+deliberately weak naive Bayes classifier that reads **only the question text** predicted whether
+the system should refuse with 0.99 accuracy (95% confidence interval 0.95–1.00); always guessing
+the majority answer scores 0.90. Cross-validation was grouped by source document, and 98 of 100
+questions quoted a title. The
 set rewarded wording cues, not evidence use.
 
 Benchmark V2 was built in response, as tooling with a versioned schema:
 
 - **Leakage-free splits.** Items sharing a document, evidence chunk, document family, template or
-  variant family, or with near-duplicate questions (shingle Jaccard ≥ 0.85) form one component,
+  variant family, or with near-duplicate questions (word-overlap similarity ≥ 0.85) form one component,
   assigned whole to one split (train 60%, dev 20%, test 20% by default).
 - **Independence by provenance.** Items that are synthetic, LLM-generated or imported from legacy
   sets are never assigned to the test split.
@@ -54,5 +55,5 @@ candidates.
 <span class="callout-head">Boundaries</span>
 {LIMITED} The human-annotated Benchmark V2 test split has zero items so far; all research results in
 this document come from development or synthetic sets. The last live quality evaluation (pre-2.0,
-100 legacy Gold questions) was recorded as partial, with the quality guard failing.
+100 legacy Gold questions) was recorded as partial, with the answer-quality guard failing.
 </div>

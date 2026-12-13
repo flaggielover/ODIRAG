@@ -17,9 +17,9 @@ broker, 2 for Celery results). Clients reach stores only through the API.
 
 <div class="verified" markdown="1">
 <span class="callout-head">Verified</span>
-Reusing one Redis client and batching cache reads (MGET) and writes (pipelines) cut a cache hit from
-0.72 to 0.32 ms at the median and embedding 2,000 texts from 2.96 to 1.01 s cold and 1.59 to
-0.54 s warm (Redis 7 on loopback, deterministic provider, offline benchmark).
+Reusing one Redis client and batching cache reads (MGET) and writes (pipelines) cut the median cache
+hit from 0.72 to 0.32 ms, and embedding 2,000 texts from 2.96 to 1.01 s (cold cache) and 1.59 to
+0.54 s (warm) (Redis 7 on loopback, deterministic provider, offline benchmark).
 </div>
 
 ## Long-running work that survives restarts
@@ -52,7 +52,7 @@ every evaluation that depends on them; keeping them republishes text without per
 
 1. **Inventory.** A scanner compares the repository against a local reference corpus with
    16-character windows and reports only positions, lengths and hashes, never text.
-2. **Classify.** Passages (T1), any copied or reworded clause (T2) and bibliographic identifiers
+2. **Classify.** Verbatim passages (T1), any copied or reworded clause (T2) and bibliographic identifiers
    (T3) are handled by separate rules; personal names are never published.
 3. **Withhold.** Each restricted value is replaced by `withheld:sha256:<hex>`; every other byte stays
    identical, and a registry records the original and new file hashes.
@@ -67,6 +67,7 @@ and refuses to run in CI.
 <div class="boundary" markdown="1">
 <span class="callout-head">Boundaries</span>
 Git history was not rewritten: earlier commits still contain the original text. Rewriting history
-is an owner decision pending legal review. The remaining 2,706 overlapping characters are
-bibliographic identifiers kept to say which document was studied, and are listed for that review.
+is an owner decision pending legal review. The 2,706 characters that still match the corpus
+are bibliographic identifiers, kept to record which documents were studied, and are listed for
+that review.
 </div>

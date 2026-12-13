@@ -19,27 +19,28 @@ instead of guessing. Every answer, refusal and error leaves a persisted trace.
 |---|---|
 | **ODIRAG 2.0** | Merged to `master` and passing CI (2,214 backend tests on SQLite, 2,224 on PostgreSQL 16 + Redis 7, 87% statement-and-branch coverage; 62 Vitest tests and 10 Playwright journeys). **Not yet released or deployed.** |
 | **Last accepted deployment** | Release `v0.1.0-r6` (pre-2.0): single node, 8/8 application services healthy, 182 documents, 821 chunks, 60 parsed attachments, remote embedding, rerank and LLM providers. |
-| **Answer quality** | The last 100-question Gold evaluation on that deployment was recorded as *partial*, with the quality guard failing. Operational health does not hide this gap. |
+| **Answer quality** | The last 100-question Gold evaluation on that deployment was recorded as *partial*, with the answer-quality guard failing: all 10 out-of-scope questions were refused safely, but so were 32 of 90 answerable ones. Healthy services do not mean good answers; this gap is open. |
 | **Architecture** | Single-node recovery (backups, point-in-time recovery, verified rollback), not high availability. |
 
-Capabilities carry one of four statuses throughout the documentation: **live** (default runtime
-path), **off by default** (implemented and tested, not switched on), **not validated in a real
+Capabilities carry one of four statuses throughout the documentation: **on by default** (default
+runtime path), **off by default** (implemented and tested, not switched on), **not validated in a real
 environment**, and **planned**.
 
 ## What it does
 
 | Area | Highlights | Status |
 |---|---|---|
-| Ingestion | Registered sources, SSRF-hardened crawler (public addresses only, DNS re-checked on redirects, streamed size limits); HTML, PDF, DOCX, XLSX, text and ZIP-metadata parsers; exact and SimHash de-duplication; immutable document versions with lineage | Live |
-| Review | Rule filter, LLM review with a versioned prompt and strict schema, manual review in the console; a document waits rather than being auto-approved when the model is unavailable | Live |
-| Indexing | Heading-aware chunks with stable, versioned IDs; Qdrant vectors and a BM25 snapshot derived from PostgreSQL and rebuildable | Live |
-| Retrieval | BM25 + vector search fused by Reciprocal Rank Fusion, validated reranking with a fail-open or fail-closed policy, no silent single-channel fallback | Live |
-| Answers | Evidence-sufficiency gate, grounding (official, current, non-conflicting sources), extractive answers by default, optional LLM answers bound to selected chunk IDs, citations rebuilt from stored records, typed refusals | Live |
-| Structured questions | Deterministic routing to fixed SQL templates (never model-written SQL), or SQL + RAG | Live |
-| Evaluation | Asynchronous runs on the production chat path with checkpoints, leases and resumption; experiments and regression comparison; Benchmark V2 leakage-aware splits and self-checks | Live (Benchmark V2 test split not yet annotated) |
-| Operations | Request IDs, 16 Prometheus metrics, readiness probes, structured errors, 33 Prometheus alert rules, in-app alerts, backup and PITR scripts, immutable releases with SPDX SBOMs, transactional deploy and rollback | Live |
-| Data governance | Inventory, classification and hash-based withholding of restricted corpus text, with byte-exact local restore for authorised use | Live |
-| Research Preview | Claim-level answer verification, adaptive retrieval, policy intelligence (dates, validity, repeal), untrusted-content screening | Off by default |
+| Ingestion | Registered sources, crawler hardened against server-side request forgery (SSRF): public addresses only, DNS re-checked on redirects, streamed size limits; HTML, PDF, DOCX, XLSX, text and ZIP-metadata parsers; exact and SimHash de-duplication; immutable document versions with lineage | On by default |
+| Review | Rule filter, LLM review with a versioned prompt and strict schema, manual review in the console; a document waits rather than being auto-approved when the model is unavailable | On by default |
+| Indexing | Heading-aware chunks with stable, versioned IDs; Qdrant vectors and a BM25 snapshot derived from PostgreSQL and rebuildable | On by default |
+| Retrieval | BM25 + vector search fused by Reciprocal Rank Fusion, validated reranking with a fail-open or fail-closed policy, no silent single-channel fallback | On by default |
+| Answers | Evidence-sufficiency gate, grounding (official, current, non-conflicting sources), extractive answers by default, optional LLM answers bound to selected chunk IDs, citations rebuilt from stored records, typed refusals | On by default |
+| Structured questions | Deterministic routing to fixed SQL templates (never model-written SQL), or SQL + RAG | On by default |
+| Evaluation | Asynchronous runs on the production chat path with checkpoints, leases and resumption; experiments and regression comparison; Benchmark V2 leakage-aware splits and self-checks | On by default (Benchmark V2 test split not yet annotated) |
+| Operations | Request IDs, 16 Prometheus metrics, readiness probes, structured errors, 33 Prometheus alert rules, in-app alerts, backup and point-in-time recovery (PITR) scripts, immutable releases with SPDX software bills of materials (SBOMs), transactional deploy and rollback | On by default |
+| Data governance | Inventory, classification and hash-based withholding of restricted corpus text, with byte-exact local restore for authorised use | On by default |
+| Research Preview | Claim-level answer verification, adaptive retrieval, policy intelligence (dates, validity, repeal) | Off by default |
+| Prompt-injection screening | Untrusted-content policy for retrieved text (observe / experimental enforce modes) | Off by default |
 
 ## Architecture
 

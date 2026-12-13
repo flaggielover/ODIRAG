@@ -6,12 +6,12 @@ production process refuses to start with an unsafe configuration.</p>
 ### The problem
 
 A RAG platform fetches internet content (server-side request forgery risk), holds provider
-credentials, exposes administrative operations, and feeds third-party text, which can carry
-instructions to the model (prompt injection), into a language model.
+credentials, exposes administrative operations, and passes third-party text to a language model, where
+hidden instructions can hijack it (prompt injection).
 
 ### Why the usual approach falls short
 
-Late security lives in conventions ("do not expose the database", "set a strong key") that erode
+Security added late lives in conventions ("do not expose the database", "set a strong key") that erode
 until a debug flag or default secret reaches production. Prompt-injection defences that rely on the
 model obeying a system prompt are not controls at all.
 
@@ -20,8 +20,8 @@ model obeying a system prompt are not controls at all.
 - **Edge and runtime.** Nginx is the only published entry point; monitoring binds to loopback;
   containers run with `no-new-privileges`; the backend runs as non-root (tested in CI).
 - **Identity and access.** JWT bearer tokens (30-minute access, 7-day refresh) with a per-user token
-  version for revocation; PBKDF2-SHA256 passwords; every `/api` route needs a user, operator routes
-  the admin role. A Redis fixed-window rate limit fails closed with 503 if Redis is down.
+  version for revocation; PBKDF2-SHA256 passwords; every `/api` route needs a user, administrative
+  routes the admin role. A Redis fixed-window rate limit fails closed with 503 if Redis is down.
 - **Start-up guards.** Staging and production refuse to start with a signing key under 32
   characters or left at its placeholder, debug on, a plaintext admin password, rate limiting off or
   not Redis-backed, or stand-in providers. Secrets are `SecretStr`, masked when printed.
@@ -38,8 +38,8 @@ model obeying a system prompt are not controls at all.
 ## Retrieved text is untrusted {OFF}
 
 The untrusted-content policy (`untrusted-content-v1`) screens third-party evidence for instructions
-addressed to the model (role tokens, invisible format characters, forged notices, retrieval-meta
-vocabulary) on a skeleton that folds look-alike characters. *Observe* mode only records signals;
+addressed to the model (role tokens, invisible format characters, forged notices, text about the retrieval
+system itself) after mapping look-alike characters to one form. *Observe* mode only records signals;
 experimental *enforce* mode wraps each item in a per-request random boundary with a trust label,
 quarantines suspicious items and checks output for leaked boundaries. Imperative mood is not
 treated as an attack: policy text is full of legitimate imperatives.

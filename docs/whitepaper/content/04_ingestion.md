@@ -20,8 +20,8 @@ can tell which page version a vector came from, and "approved for use" is not a 
   client refuses non-public addresses (private, loopback, link-local, multicast, reserved),
   re-validates DNS on every redirect and streams downloads with size limits (Chapter 12).
 - **Parsing and cleaning.** HTML, PDF, DOCX, XLSX, text and ZIP-metadata parsers sit behind one
-  registry; cleaners remove boilerplate; a canonical hash catches exact copies and SimHash
-  near-duplicates.
+  registry; cleaners remove boilerplate; a canonical hash catches exact copies, and SimHash
+  fingerprints catch near-duplicates.
 - **Versions and lineage.** Each change creates an immutable document version; `data_lineage`
   links source → crawl task → document version, so any chunk traces back to its page and fetch.
 - **Review before use.** A rule filter rejects obvious non-documents; a language model reviews the
@@ -30,8 +30,8 @@ can tell which page version a vector came from, and "approved for use" is not a 
   waits in *pending LLM* instead of being approved by default.
 - **Index only approved documents.** Indexing splits approved documents into heading-aware chunks
   (target 800 characters, minimum 160, maximum 1,200, overlap 120), embeds them into Qdrant and
-  rebuilds the BM25 snapshot. Stable, versioned chunk IDs make re-indexing idempotent and remove
-  points that no longer exist.
+  rebuilds the BM25 snapshot. Stable, versioned chunk IDs make re-indexing idempotent, and
+  vectors for deleted chunks are removed.
 
 ::fig fig07
 
@@ -45,7 +45,7 @@ worker, and the BM25 rebuild runs in a background thread so the event loop keeps
 <span class="callout-head">Verified</span>
 Moving the BM25 rebuild off the event loop cut the longest event-loop stall on a 30,000-chunk
 synthetic corpus from 5,797 ms to 148 ms (offline benchmark, 4-vCPU container; Chapter 13). Fetching
-indexed chunks with an explicit column list cut 12,000-chunk listing from 1.53 s to 0.16 s on a
+indexed chunks with an explicit column list cut listing 12,000 chunks from 1.53 s to 0.16 s on a
 local PostgreSQL 16.
 </div>
 

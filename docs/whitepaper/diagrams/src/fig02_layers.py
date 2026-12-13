@@ -40,7 +40,7 @@ def build() -> Diagram:
     d = Diagram(height=100)
     x0, lw = 46, 170
     cx = x0 + lw + 12
-    cw = 760 - cx - 14
+    cw = 760 - cx - 24
     y = 12
     tops = []
     for i, (name, path, chips) in enumerate(LAYERS):
@@ -58,7 +58,7 @@ def build() -> Diagram:
     # dependency arrow on the left
     d.path([(24, tops[0][0] + 8), (24, y - 14)], color=ACCENT, sw=1.6)
     d.raw(f'<text transform="translate(17,{(tops[0][0] + y) / 2:.0f}) rotate(-90)" '
-          f'font-family="Inter" font-size="{SMALL}" font-weight="600" fill="{ACCENT}" '
+          f'font-family="Inter" font-size="10.5" font-weight="600" fill="{ACCENT}" '
           f'text-anchor="middle" letter-spacing="0.7">DEPENDS ON</text>')
     d.legend(x0, y + 6, [("core", "Workflow owners"), ("default", "Module"),
                          ("off", "Off by default")])

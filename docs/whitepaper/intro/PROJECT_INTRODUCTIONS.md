@@ -11,8 +11,8 @@ deployed, and every version below says so where status matters.
 
 ODIRAG is an enterprise-grade RAG platform that answers questions from official documents only
 when it has verified evidence, and refuses with a stated reason when it does not. It covers
-crawling, review, versioning, hybrid retrieval, cited answers, evaluation and operations, backed by
-2,214 automated backend tests and 87% coverage.
+crawling, review, versioning, hybrid retrieval, cited answers, evaluation and operations. Version
+2.0 passes 2,214 backend tests in CI; it is not yet released or deployed.
 
 ---
 
@@ -22,7 +22,7 @@ ODIRAG (Official Document Intelligence and Retrieval-Augmented Generation) is a 
 for answering questions from high-trust sources such as government notices and industrial policy.
 Its rule is simple: answer only from verified evidence, and say so when the evidence is not enough.
 
-The platform covers the whole path. Registered sources are crawled through an SSRF-hardened client,
+The platform covers the whole path. Registered sources are crawled through a client hardened against server-side request forgery (SSRF),
 parsed, de-duplicated, reviewed by rules, a language model and humans, and kept as immutable
 versions with lineage. Approved documents become chunks with stable IDs, indexed by BM25 and
 Qdrant. Questions run through hybrid retrieval with Reciprocal Rank Fusion, optional reranking, an
@@ -30,11 +30,11 @@ evidence-sufficiency gate and grounding rules; citations are rebuilt from stored
 taken from model text. Every answer, refusal and error is traced.
 
 The stack is FastAPI, Celery, PostgreSQL, Redis, Qdrant, a Vue 3 console and Nginx, with
-Prometheus monitoring, backup and point-in-time recovery, immutable releases with SBOMs and
+Prometheus monitoring, backup and point-in-time recovery, immutable releases with software bills of materials (SBOMs) and
 transactional deploy and rollback. ODIRAG 2.0 added reliability, security and performance fixes,
 corpus data governance, a leakage-aware benchmark and three Research Preview modules (claim-level
 verification, adaptive retrieval, policy intelligence) that are off by default. It passes CI with
-2,214 backend tests and 87% statement-and-branch coverage, and has not yet been released.
+2,214 backend tests and 87% statement-and-branch coverage, and has not yet been released or deployed.
 
 ---
 
@@ -69,14 +69,14 @@ with point-in-time recovery, immutable releases with SPDX SBOMs and a transactio
 rollback make the system operable without reading code. Staging and production refuse to start
 with unsafe settings.
 
-**ODIRAG 2.0.** Six reviewed pull requests (137 commits) added a foundation release of reliability,
-security and performance fixes, corpus data governance, a leakage-aware evaluation benchmark, and
+**ODIRAG 2.0.** Six reviewed pull requests (137 commits) added foundation work on reliability,
+security and performance, corpus data governance, a leakage-aware evaluation benchmark, and
 three Research Preview modules that are off by default: claim-level answer verification, adaptive
 retrieval and policy intelligence about issue dates, validity and repeal. Measured offline, the new
 BM25 scorer searches a 30,000-chunk synthetic corpus 59 times faster at the median with identical
 results. CI on the baseline commit passes 2,214 backend tests with 87% statement-and-branch coverage.
 
-**Honest boundaries.** ODIRAG 2.0 has not been released or deployed. The last accepted deployment
+**Boundaries.** ODIRAG 2.0 has not been released or deployed. The last accepted deployment
 (pre-2.0) ran on a single node, and its 100-question quality evaluation was recorded as partial.
 Research Preview modules have been evaluated only on synthetic development sets, and a
 human-annotated test split is still to be built. The roadmap is to deploy the foundation with
@@ -100,7 +100,7 @@ every preview switched off, build that test split, and enable only what measurab
 - **Evidence before answers:** evidence-sufficiency gate, grounding rules, citations rebuilt from
   stored records, typed refusals and a persisted trace for every request.
 - **Operable:** FastAPI · Celery · PostgreSQL 16 · Redis 7 · Qdrant · Vue 3 · Nginx; Prometheus,
-  alerts, PITR backups, immutable releases with SBOMs, transactional deploy and rollback.
+  alerts, point-in-time-recovery backups, immutable releases with SBOMs, transactional deploy and rollback.
 - **Quality-gated:** 2,214 backend tests (87% coverage), Vitest and Playwright, PostgreSQL
   integration, release-transaction fault injection.
 - **Research Preview (off by default):** claim-level verification, adaptive retrieval, policy
@@ -127,10 +127,10 @@ PostgreSQL, Redis, Qdrant, Vue 3, Docker, GitHub Actions
 - Hardened security and delivery: SSRF-safe crawler, fail-closed start-up configuration guards,
   hash-locked dependencies, immutable releases with SPDX SBOMs and a transactional deploy with
   verified rollback.
-- Led a six-pull-request 2.0 cycle (137 commits) adding data governance, a leakage-aware benchmark
-  and three Research Preview modules; grew the backend suite from 959 to 2,214 tests at 87%
-  coverage and made BM25 search 59× faster at the median in an offline benchmark with identical
-  results.
+- Delivered a six-pull-request 2.0 cycle (137 commits; merged, not yet deployed) adding data
+  governance, a leakage-aware benchmark and three Research Preview modules; grew the backend
+  suite from 959 to 2,214 tests at 87% coverage and made BM25 search 59× faster at the median in
+  an offline benchmark with identical results.
 
 ---
 
@@ -138,7 +138,8 @@ PostgreSQL, Redis, Qdrant, Vue 3, Docker, GitHub Actions
 
 *About 440 words; roughly three minutes at a conversational pace.*
 
-I'd like to talk about ODIRAG, a platform I built for answering questions from official documents,
+I'd like to talk about ODIRAG, a retrieval-augmented generation, or RAG, platform I built for
+answering questions from official documents,
 things like government notices and industrial policy.
 
 The starting point was a simple observation. In this domain, a confident wrong answer is worse
@@ -155,7 +156,7 @@ On the question side, keyword search and vector search run in parallel and are f
 because their scores aren't comparable. Then an evidence gate checks that every part of the question
 is actually covered, and grounding rules keep only official, current sources. The model never
 writes its own citations; they're rebuilt from the database. Every answer, refusal or error leaves
-a trace, so we can always explain what happened.
+a trace, so what happened can always be explained.
 
 Underneath, it's FastAPI and Celery around PostgreSQL as the single source of truth, with Redis and
 Qdrant as rebuildable infrastructure, a Vue console, monitoring and alerts, and a release process
@@ -172,7 +173,7 @@ evidence use.
 
 What I'm most careful about is honesty on status. Version 2.0 passes CI with over two thousand
 backend tests, but it hasn't been deployed yet. Three research modules are merged but switched off,
-and when an experiment showed adaptive retrieval didn't beat a simply larger fixed search, we
+and when an experiment showed adaptive retrieval didn't beat a simply larger fixed search, I
 withdrew that claim. The next step is a human-annotated test set, and then enabling only what
 measurably helps.
 

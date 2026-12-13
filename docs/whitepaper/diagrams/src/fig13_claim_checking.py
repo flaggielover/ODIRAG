@@ -67,7 +67,7 @@ def build() -> Diagram:
         d.text(292, y + 18, f"cites {cite}", 9, 500, MUTED, "end")
         for i, ln in enumerate(wrap(text, 10, 264)[:2]):
             d.text(26, y + 36 + i * 13, ln, 10, 400, INK_2)
-        d.chips(318, y + 8, 190, checks, size=8.8, h=19, gap=4)
+        d.chips(318, y + 8, 190, checks, size=9.4, h=19, gap=4)
         st = off if verdict == "contradicted" else live
         d.rect(520, y, 226, h, fill=st["fill"], stroke=st["stroke"], r=8,
                dash="4.5 3" if verdict == "contradicted" else None)
@@ -93,6 +93,6 @@ def build() -> Diagram:
     fams = ["coverage", "values (exact / cap / floor / range)", "dates (directional)",
             "exclusive sets", "exceptions", "polarity", "modality", "condition strength",
             "dropped qualifier", "roles", "relations", "citation binding"]
-    end = d.chips(14, ly + 10, 732, fams, size=8.8, h=19, gap=5, mono=False)
+    end = d.chips(14, ly + 10, 732, fams, size=9.4, h=19, gap=5, mono=False)
     d.height = end + 12
     return d

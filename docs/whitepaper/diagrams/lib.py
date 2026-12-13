@@ -293,9 +293,9 @@ class Diagram:
         if sub_lines:
             self.lines(tx, end + SUB * LINE_GAP + 3, sub_lines, SUB, 400, scol, anc, mono_sub)
         if tag:
-            tw = text_width(tag, 8.5, 600) + 10
-            self.rect(x + w - tw - 6, y - 7, tw, 14, fill=CANVAS, stroke=stroke, r=7, sw=1)
-            self.text(x + w - tw / 2 - 6, y + 3.3, tag, 8.5, 600, tcol, "middle")
+            tw = text_width(tag, 9.4, 600) + 10
+            self.rect(x + w - tw - 6, y - 12, tw, 15, fill=CANVAS, stroke=stroke, r=7.5, sw=1)
+            self.text(x + w - tw / 2 - 6, y - 1.1, tag, 9.4, 600, tcol, "middle")
         b = Box(id, x, y, w, h)
         self.boxes[id] = b
         return b
