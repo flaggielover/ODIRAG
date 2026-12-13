@@ -18,7 +18,7 @@ STEPS = [
     ("q", "Question", "", "default", None),
     ("router", "Query router", "sql · rag · sql+rag", "core", None),
     ("ret", "Hybrid retrieval", "BM25 20 + vector 20 → RRF (k = 60)", "core", None),
-    ("rr", "Rerank", "top 8 → final 5 · fails open with a warning", "core", None),
+    ("rr", "Rerank", "top 8 → final 5 · off by default", "core", None),
     ("gate", "Evidence sufficiency gate", "confidence · hit contribution · overlap",
      "core", "retrieval_empty · insufficient_evidence"),
     ("grd", "Grounding checks", "official source · coverage · conflict · superseded",

@@ -6,7 +6,7 @@ META = {
     "title": "Asynchronous task lifecycle and failure recovery",
     "caption": (
         "Task state lives in PostgreSQL. One conditional UPDATE claims a crawl task; sweeps re-queue "
-        "stalled crawls (up to 3 attempts) and mark silent evaluation runs interrupted, which resume "
+        "stalled crawls (up to 3 attempts) and mark silent evaluation runs interrupted, which an operator can resume "
         "from checkpoints. Intervals are the defaults."
     ),
     "sources": ["backend/app/tasks/celery_app.py", "backend/app/tasks/recovery.py",
@@ -63,9 +63,9 @@ def build() -> Diagram:
     ty = 176
     for i, name in enumerate(["partial_failed", "failed", "cancelled"]):
         _state(d, f"t{i}", 28 + i * 132, ty, 112, name, kind="off")
-    d.text(436, ty + 13, "Coze states appear only when the workflow path is used;", SMALL, 400,
+    d.text(436, ty + 13, "Coze states belong to the default Coze crawl provider;", SMALL, 400,
            MUTED)
-    d.text(436, ty + 27, "direct crawling goes from running to normalizing.", SMALL, 400, MUTED)
+    d.text(436, ty + 27, "local crawling goes running → saving_documents.", SMALL, 400, MUTED)
     # recovery loop
     d.rect(28, ty + 44, 704, 30, fill="#F7F8FA", stroke="#E4E7EC", r=6)
     d.text(40, ty + 63, "Recovery (beat, every 60 s): active > 30 min → back to pending and "
@@ -95,7 +95,7 @@ def build() -> Diagram:
     d.path([(i.cx, i.y + i.h), (i.cx, sy + 110), (180, sy + 110), (180, sy + 15), (196, sy + 15)],
            color=ACCENT, dash="4.5 3")
     d.path([(f.cx, f.y + f.h), (f.cx, sy + 110)], color=ACCENT, dash="4.5 3", head=False)
-    d.text(40, sy + 128, "Resume: queued, failed and interrupted runs continue from per-question",
+    d.text(40, sy + 128, "Resume (on request): queued, failed and interrupted runs continue from per-question",
            SMALL, 500, ACCENT)
     d.text(40, sy + 142, "checkpoints. A run whose lease was taken over stops its own execution.",
            SMALL, 500, ACCENT)

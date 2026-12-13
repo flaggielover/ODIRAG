@@ -252,9 +252,10 @@ environment.</p>
 <p><span class="callout-head">Current boundary</span>
 ODIRAG 2.0 is merged to master and passes CI. It has <strong>not</strong> been released or deployed. The last
 accepted deployment is release v0.1.0-r6 (pre-2.0): a single node, not highly available, serving
-182 documents and 821 chunks. Its 100-question quality evaluation was recorded as <em>partial</em>, with
-the answer-quality guard failing: all 10 out-of-scope questions were refused safely, but so were 32 of
-90 answerable ones. That gap is open.</p>
+182 documents and 821 chunks. The latest 100-question Gold evaluation on that corpus (run before
+the production embedding migration) was recorded as <em>partial</em>: all 10 out-of-scope questions were
+refused safely, but so were 32 of 90 answerable ones; the separate answer-quality guard failed.
+That gap is open.</p>
 </div>
 <h2 id="sources-and-conventions" data-label="1.3 Sources and conventions" data-title="Sources and conventions"><span class="h-num">1.3</span>Sources and conventions</h2>
 <p>All statements trace to source code, configuration, tests, CI logs or archived repository documents
@@ -290,8 +291,8 @@ version an answer came from.</p>
 
 <p>The Vue 3 and TypeScript console has 14 views (dashboard, sources and source discovery, crawl
 tasks, review, documents, chat, evaluations, experiments, activity, monitoring and sign-in). The
-API exposes 88 route handlers behind JWT bearer authentication; administrative routes require the
-admin role.</p>
+API exposes 88 route handlers; apart from sign-in, token refresh, health probes and the metrics
+endpoint, they require a JWT bearer token, and administrative routes require the admin role.</p>
 <h2 id="layers-and-dependency-direction" data-label="2.2 Layers and dependency direction" data-title="Layers and dependency direction"><span class="h-num">2.2</span>Layers and dependency direction</h2>
 <p>Routers translate HTTP into calls to application services; services orchestrate domain logic
 (crawler, parsers, chunking, retrieval, the RAG checks); only repositories and provider adapters
@@ -300,7 +301,7 @@ exactly the chat path the API uses, and Research Preview modules sit beside prod
 nothing on the default path depending on them.</p>
 <figure class="diagram" id="fig02"><img src="../diagrams/svg/fig02.svg" alt="Layered architecture and dependency direction" style="width: 146.2mm"/><figcaption><span class="fig-no">Figure 2</span><span class="fig-title">Layered architecture and dependency direction</span><span class="fig-cap">Dependencies point one way: routers call application services, services call domain logic, repositories and provider protocols, and only the bottom layer touches infrastructure. Names are the real packages under backend/app and frontend/src.</span></figcaption></figure>
 
-<figure class="diagram" id="fig03"><img src="../diagrams/svg/fig03.svg" alt="Core module dependencies" style="width: 146.2mm"/><figcaption><span class="fig-no">Figure 3</span><span class="fig-title">Core module dependencies</span><span class="fig-cap">Import relationships between the main backend modules, read from the source. EvaluationService drives the same ChatService the API uses; IndexingService rebuilds the BM25 index the engine reads (dashed). Nothing on the default path depends on the research modules.</span></figcaption></figure>
+<figure class="diagram" id="fig03"><img src="../diagrams/svg/fig03.svg" alt="Core module dependencies" style="width: 146.2mm"/><figcaption><span class="fig-no">Figure 3</span><span class="fig-title">Core module dependencies</span><span class="fig-cap">Import relationships between the main backend modules, read from the source. EvaluationService drives the same ChatService the API uses; BM25RebuildService rebuilds the index the engine reads (dashed). From rag.verification the chat path uses only the lexical verifier and the shadow hook (empty by default); no research module is on the default path.</span></figcaption></figure>
 
 <h2 id="one-request-end-to-end" data-label="2.3 One request, end to end" data-title="One request, end to end"><span class="h-num">2.3</span>One request, end to end</h2>
 <p>The router authenticates and rate-limits; <code>ChatService</code> asks the query router whether the question
@@ -317,7 +318,7 @@ binds ports to loopback and uses deterministic embeddings and reranking for repr
 services sit on an edge network, data services on a private one, and monitoring is a separate
 Compose project. Releases are immutable images in GitHub Container Registry with SPDX-format SBOMs; deploy and rollback are
 transactional scripts that first recover any interrupted release.</p>
-<figure class="diagram" id="fig05"><img src="../diagrams/svg/fig05.svg" alt="Container and deployment topology"/><figcaption><span class="fig-no">Figure 5</span><span class="fig-title">Container and deployment topology</span><span class="fig-cap">Left: the one-command development stack, eight services on loopback-only ports. Right: the accepted single-node production topology, with TLS on the host, edge and private networks and a separate monitoring project. Single-node recovery, not high availability.</span></figcaption></figure>
+<figure class="diagram" id="fig05"><img src="../diagrams/svg/fig05.svg" alt="Container and deployment topology"/><figcaption><span class="fig-no">Figure 5</span><span class="fig-title">Container and deployment topology</span><span class="fig-cap">Left: the one-command development stack (start script enables the ui and async profiles), eight services on loopback-only ports. Right: the accepted single-node production topology, with TLS on the host, edge and private networks and a separate monitoring project. Single-node recovery, not high availability; production still runs v0.1.0-r6.</span></figcaption></figure>
 
 <div class="verified">
 <p><span class="callout-head">Verified</span>
@@ -485,7 +486,7 @@ never alters results.</p>
 the top 8); duplicate or out-of-range indexes, scores outside [0, 1] or an empty result count as
 failure. The default policy is <strong>fail open</strong>: keep the fused order, mark the stage <em>degraded</em> and
 record <code>rerank_failed_open:&lt;code&gt;</code>; <strong>fail closed</strong> is configurable. With no reranker configured
-(the out-of-the-box setting) the stage is skipped as <code>rerank_provider_disabled</code>. The final five
+(the configuration default) the stage is skipped as <code>rerank_provider_disabled</code>. The final five
 candidates go to the evidence gate.</p>
 <p><strong>Evidence gate.</strong> <code>EvidenceSufficiencyGate</code> (<code>lexical-constraint-v1</code>) deliberately ignores
 retrieval scores. It splits the question into aspects and requires each to be supported (defaults:
@@ -538,7 +539,7 @@ at most 2 rounds; results interleave round-robin. Dynamic <em>k</em> starts at 5
 sub-query and 2 for comparisons or enumerations, subtracts 2 for simple lookups, within 3 to 10.
 Diversity uses maximal marginal relevance (MMR), which penalises near-repeats of chosen
 passages (weight 0.3), with at most 2 chunks per document.</p>
-<figure class="diagram" id="fig11"><img src="../diagrams/svg/fig11.svg" alt="Sub-query decomposition and iterative retrieval (illustrative)"/><figcaption><span class="fig-no">Figure 11</span><span class="fig-title">Sub-query decomposition and iterative retrieval (illustrative)</span><span class="fig-cap">Illustrative, synthetic example; coverage numbers are invented. A sub-query whose top-3 hits cover under 60% of its key terms gets one gap query next round, and results merge round-robin so every sub-query contributes.</span></figcaption></figure>
+<figure class="diagram" id="fig11"><img src="../diagrams/svg/fig11.svg" alt="Sub-query decomposition and iterative retrieval (illustrative)"/><figcaption><span class="fig-no">Figure 11</span><span class="fig-title">Sub-query decomposition and iterative retrieval (illustrative)</span><span class="fig-cap">Illustrative, synthetic example with invented coverage numbers. It assumes a raised call budget: the default of 8 calls would stop before the gap query.</span></figcaption></figure>
 
 <p><strong>Budget and termination.</strong> One budget covers all backend calls: at most 8 calls, 2,000 ms and 1
 backend error, never retried. Timeouts are cooperative, so a backend that blocks is flagged as an
@@ -591,7 +592,7 @@ characters; it never changes the answer. The research tier adds <code>claims-rul
 policy, <code>hybrid-v2</code>, that sends at most four uncertain claims to a natural-language inference (NLI)
 model or an LLM judge under a fixed budget (8 calls, 6,000 prompt characters, 300 output tokens,
 20 s). Escalation fails closed on error or timeout; citation failures are never escalated.</p>
-<figure class="diagram" id="fig13"><img src="../diagrams/svg/fig13.svg" alt="Atomic claim splitting and claim-level fact checking (illustrative)" style="width: 146.2mm"/><figcaption><span class="fig-no">Figure 13</span><span class="fig-title">Atomic claim splitting and claim-level fact checking (illustrative)</span><span class="fig-cap">Illustrative, synthetic example of the claims-rules-v2 research verifier, which runs offline and is not on the chat path. One unsupported or contradicted factual claim rejects the whole answer.</span></figcaption></figure>
+<figure class="diagram" id="fig13"><img src="../diagrams/svg/fig13.svg" alt="Atomic claim splitting and claim-level fact checking (illustrative)" style="width: 146.2mm"/><figcaption><span class="fig-no">Figure 13</span><span class="fig-title">Atomic claim splitting and claim-level fact checking (illustrative)</span><span class="fig-cap">Illustrative, synthetic example of the claims-rules-v2 research verifier, which runs offline and is not on the chat path. One unsupported or contradicted factual or hedge claim rejects the whole answer.</span></figcaption></figure>
 
 <figure class="diagram" id="fig14"><img src="../diagrams/svg/fig14.svg" alt="How the rule, NLI and LLM verifiers relate" style="width: 146.2mm"/><figcaption><span class="fig-no">Figure 14</span><span class="fig-title">How the rule, NLI and LLM verifiers relate</span><span class="fig-cap">In production only the lexical verifier decides, in LLM mode; the shadow hook is empty by default and never changes an answer. Everything above it is Research Preview; the NLI and LLM judges have never run against a real model.</span></figcaption></figure>
 
@@ -718,12 +719,12 @@ are redelivered. Without care, a task runs twice or stays "running" forever.</p>
   review, completed, partially failed, failed or cancelled.</li>
 <li><strong>Recovery sweeps.</strong> Every 60 seconds, a crawl task active for over 30 minutes is re-queued, up to
   3 attempts, then failed with an explicit reason. Evaluation runs hold a heartbeat-renewed lease;
-  a 5-minute sweep marks runs silent for 15 minutes <em>interrupted</em>, and they resume from per-question
+  a 5-minute sweep marks runs silent for 15 minutes <em>interrupted</em>, and an operator can resume them from per-question
   checkpoints.</li>
 <li><strong>Safe delivery.</strong> Late acknowledgement, rejection of messages from lost workers, prefetch of one,
   and soft and hard time limits.</li>
 </ul>
-<figure class="diagram" id="fig22"><img src="../diagrams/svg/fig22.svg" alt="Asynchronous task lifecycle and failure recovery"/><figcaption><span class="fig-no">Figure 22</span><span class="fig-title">Asynchronous task lifecycle and failure recovery</span><span class="fig-cap">Task state lives in PostgreSQL. One conditional UPDATE claims a crawl task; sweeps re-queue stalled crawls (up to 3 attempts) and mark silent evaluation runs interrupted, which resume from checkpoints. Intervals are the defaults.</span></figcaption></figure>
+<figure class="diagram" id="fig22"><img src="../diagrams/svg/fig22.svg" alt="Asynchronous task lifecycle and failure recovery"/><figcaption><span class="fig-no">Figure 22</span><span class="fig-title">Asynchronous task lifecycle and failure recovery</span><span class="fig-cap">Task state lives in PostgreSQL. One conditional UPDATE claims a crawl task; sweeps re-queue stalled crawls (up to 3 attempts) and mark silent evaluation runs interrupted, which an operator can resume from checkpoints. Intervals are the defaults.</span></figcaption></figure>
 
 <h2 id="data-governance-withdrawing-corpus-text" data-label="9.3 Data governance: withdrawing corpus text" data-title="Data governance: withdrawing corpus text"><span class="h-num">9.3</span>Data governance: withdrawing corpus text</h2>
 <p><strong>The problem.</strong> Publicly accessible is not freely redistributable, yet early development had
@@ -761,10 +762,10 @@ code.</p>
 migrations, a console and deploy scripts, no single test type catches every break: type errors,
 schema drift, a broken migration, a console regression, a deploy that fails halfway.</p>
 <p><strong>The design.</strong> Four GitHub Actions workflows form a chain:</p>
-<figure class="diagram" id="fig24"><img src="../diagrams/svg/fig24.svg" alt="Automated tests, CI/CD and release quality gates"/><figcaption><span class="fig-no">Figure 24</span><span class="fig-title">Automated tests, CI/CD and release quality gates</span><span class="fig-cap">CI and PostgreSQL integration run on every push; a version tag re-runs the gate before images are built, pinned and given an SBOM; deployment is manual and transactional. Counts are from CI on commit 883016d. ODIRAG 2.0 has not been released or deployed.</span></figcaption></figure>
+<figure class="diagram" id="fig24"><img src="../diagrams/svg/fig24.svg" alt="Automated tests, CI/CD and release quality gates"/><figcaption><span class="fig-no">Figure 24</span><span class="fig-title">Automated tests, CI/CD and release quality gates</span><span class="fig-cap">CI runs on pushes to master and on pull requests, PostgreSQL integration on backend pull requests; a version tag re-runs the gate before images are built, pinned and given an SBOM; deployment is manual and transactional. Counts are from CI on commit 883016d. ODIRAG 2.0 has not been released or deployed.</span></figcaption></figure>
 
 <ul>
-<li><strong>CI</strong> on every push and pull request: Ruff, Black, Mypy; a migration smoke test; pytest with
+<li><strong>CI</strong> on pushes to master and every pull request: Ruff, Black, Mypy; a migration smoke test; pytest with
   coverage; integrity-verifier tests; ESLint, <code>vue-tsc</code>, Vitest and Playwright journeys; a
   production build; <code>bash -n</code> on every script; a fault-injection test of the release transaction;
   Compose and Nginx validation; both images built, the backend smoke-tested as non-root.</li>
@@ -786,7 +787,7 @@ Python 3.12), and 2,224 passed, 8 skipped, 6 expected failures on PostgreSQL 16 
 Coverage 87% (statements and branches combined; 20,918 statements, 5,512 branches). Frontend: 62 of 62 Vitest tests and 10 Playwright
 journeys passed (1 skipped). The SQLite suite and Vitest were re-run locally with identical results.</p>
 </div>
-<p>The test count grew from 959 to 2,214 across the six ODIRAG 2.0 merges. It measures how much
+<p>The test count grew from 959 after the first ODIRAG 2.0 merge to 2,214 after the sixth. It measures how much
 behaviour is pinned down, not answer quality, which is evaluated separately (Chapter 11).</p>
 <h2 id="observability-error-handling-and-degradation" data-label="10.2 Observability, error handling and degradation" data-title="Observability, error handling and degradation"><span class="h-num">10.2</span>Observability, error handling and degradation</h2>
 <p><strong>The problem.</strong> When an answer is wrong or slow, operators need the stage, provider and request,
@@ -795,9 +796,9 @@ without logging user questions or secrets.</p>
 <ul>
 <li><strong>Correlation.</strong> An <code>X-Request-ID</code> (accepted or generated) appears in JSON logs, error bodies and
   response headers.</li>
-<li><strong>Metrics.</strong> Sixteen <code>odirag_*</code> series cover HTTP, database, provider calls and RAG stages, with
+<li><strong>Metrics.</strong> Fifteen <code>odirag_*</code> metric families cover HTTP, database, provider calls and RAG stages, with
   bounded labels; query text, document IDs, request IDs, URLs and keys are never labels.</li>
-<li><strong>Probes.</strong> <code>/live</code> checks the process; <code>/ready</code> fails closed with 503 unless every dependency is
+<li><strong>Probes.</strong> <code>/health/live</code> checks the process; <code>/health/ready</code> fails closed with 503 unless every dependency is
   healthy; <code>/api/system/health</code> reports <em>degraded</em> with 200 for the console.</li>
 <li><strong>Structured errors.</strong> Code, message, details and request ID: 422 validation, 409 conflict, 503 or
   502 for an unavailable or invalid provider, 500 otherwise.</li>
@@ -853,8 +854,9 @@ set rewarded wording cues, not evidence use.</p>
 <div class="verified">
 <p><span class="callout-head">What was measured</span>
 On the new 61-item candidate set the question-only classifier reached 0.59 against a majority
-baseline of 0.87, with no title mentions: the wording shortcut of the legacy set is gone from the
-candidates.</p>
+baseline of 0.87: no refusal shortcut was detected, which does not prove there is none (a weak
+signal remains under one grouping). No candidate quotes a title in brackets, but 69% still name
+the policy. Both must be re-checked on the human-annotated set.</p>
 </div>
 <div class="boundary">
 <p><span class="callout-head">Boundaries</span>
@@ -879,7 +881,8 @@ model obeying a system prompt are not controls at all.</p>
 <li><strong>Edge and runtime.</strong> Nginx is the only published entry point; monitoring binds to loopback;
   containers run with <code>no-new-privileges</code>; the backend runs as non-root (tested in CI).</li>
 <li><strong>Identity and access.</strong> JWT bearer tokens (30-minute access, 7-day refresh) with a per-user token
-  version for revocation; PBKDF2-SHA256 passwords; every <code>/api</code> route needs a user, administrative
+  version for revocation; PBKDF2-SHA256 passwords; every <code>/api</code> route except sign-in, token refresh and
+  the health check needs a user, administrative
   routes the admin role. A Redis fixed-window rate limit fails closed with 503 if Redis is down.</li>
 <li><strong>Start-up guards.</strong> Staging and production refuse to start with a signing key under 32
   characters or left at its placeholder, debug on, a plaintext admin password, rate limiting off or
@@ -1011,8 +1014,8 @@ before the Research Preview can be switched on.</p>
 <td>Independent heartbeat task (heartbeat is renewed at checkpoints)</td>
 </tr>
 <tr>
-<td>Benchmark V2 tooling</td>
-<td><span class="badge badge-live">On by default</span> <span class="badge badge-limited">Not validated in a real environment</span></td>
+<td>Benchmark V2 tooling (offline)</td>
+<td><span class="badge badge-limited">Not validated in a real environment</span></td>
 <td>Human-annotated, double-reviewed test split (0 items today)</td>
 </tr>
 <tr>
@@ -1053,7 +1056,7 @@ before the Research Preview can be switched on.</p>
 </tbody>
 </table>
 <h2 id="recorded-technical-debt" data-label="14.2 Recorded technical debt" data-title="Recorded technical debt"><span class="h-num">14.2</span>Recorded technical debt</h2>
-<p>The final stabilisation review recorded nine debt items instead of rushing fixes. The most
+<p>The final stabilisation review recorded ten debt items instead of rushing fixes. The most
 relevant: the evaluation heartbeat is renewed only at checkpoints; a run can stay queued if the
 broker publish fails; a Redis cache error fails retrieval instead of degrading, and cache keys omit
 the vector space; six tests marked as expected failures do not check which exception is raised; the vector store is not yet

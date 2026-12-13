@@ -22,7 +22,7 @@ def build() -> Diagram:
     # Row A: clients and edge
     d.box("user", L, 14, 104, 52, "Operators", "admin · reviewer", ic=None)
     d.box("ui", 134, 14, 126, 52, "Vue 3 console", "14 views · TS")
-    d.box("nginx", 276, 14, 110, 52, "Nginx", "TLS · CSP · proxy")
+    d.box("nginx", 276, 14, 110, 52, "Nginx", "headers · CSP · proxy")
     d.connect("user", "r", "ui", "l")
     d.connect("ui", "r", "nginx", "l")
 

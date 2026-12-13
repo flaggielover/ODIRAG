@@ -47,8 +47,9 @@ Benchmark V2 was built in response, as tooling with a versioned schema:
 <div class="verified" markdown="1">
 <span class="callout-head">What was measured</span>
 On the new 61-item candidate set the question-only classifier reached 0.59 against a majority
-baseline of 0.87, with no title mentions: the wording shortcut of the legacy set is gone from the
-candidates.
+baseline of 0.87: no refusal shortcut was detected, which does not prove there is none (a weak
+signal remains under one grouping). No candidate quotes a title in brackets, but 69% still name
+the policy. Both must be re-checked on the human-annotated set.
 </div>
 
 <div class="boundary" markdown="1">

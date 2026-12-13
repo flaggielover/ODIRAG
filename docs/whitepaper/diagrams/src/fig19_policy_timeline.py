@@ -62,13 +62,13 @@ def build() -> Diagram:
     eff, end = date(2025, 7, 10), date(2028, 7, 9)
     lo, hi = date(2028, 6, 24), date(2028, 7, 24)
     rep = date(2027, 1, 1)
-    events = [(date(2025, 6, 20), "signed 06-20", -26, "start"),
+    events = [(date(2025, 6, 20), "signed 06-20", -12, "end"),
               (eff, "effective 07-10", -12, "start"),
               (rep, "repealing notice effective", -12, "middle"),
               (end, "nominal end (derived)", -12, "middle")]
     for dt, lab, dy, anc in events:
         d.raw(f'<circle cx="{X(dt):.1f}" cy="{ay}" r="3.4" fill="{ACCENT}"/>')
-        d.text(X(dt) + (2 if anc == "start" else 0), ay + dy, lab, SMALL, 500, INK_2, anc)
+        d.text(X(dt) + {"start": 3, "end": -4}.get(anc, 0), ay + dy, lab, SMALL, 500, INK_2, anc)
     # rows
     rows = [
         ("No repeal statement", None),
@@ -87,8 +87,7 @@ def build() -> Diagram:
             _seg(d, y, eff, rep, "within_stated_validity", "derived")
             _seg(d, y, rep, D1, "repealed_per_statement")
         elif kind == "unresolved":
-            _seg(d, y, eff, lo, "repeal_unresolved", "basis unknown")
-            _seg(d, y, lo, hi, "unknown")
+            _seg(d, y, eff, hi, "repeal_unresolved", "replaces in-force and unknown")
             _seg(d, y, hi, D1, "expired_per_validity")
         else:
             _seg(d, y, eff, lo, "within_stated_validity", "derived")

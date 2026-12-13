@@ -14,7 +14,7 @@ schema drift, a broken migration, a console regression, a deploy that fails half
 
 ::fig fig24
 
-- **CI** on every push and pull request: Ruff, Black, Mypy; a migration smoke test; pytest with
+- **CI** on pushes to master and every pull request: Ruff, Black, Mypy; a migration smoke test; pytest with
   coverage; integrity-verifier tests; ESLint, `vue-tsc`, Vitest and Playwright journeys; a
   production build; `bash -n` on every script; a fault-injection test of the release transaction;
   Compose and Nginx validation; both images built, the backend smoke-tested as non-root.
@@ -38,7 +38,7 @@ Coverage 87% (statements and branches combined; 20,918 statements, 5,512 branche
 journeys passed (1 skipped). The SQLite suite and Vitest were re-run locally with identical results.
 </div>
 
-The test count grew from 959 to 2,214 across the six ODIRAG 2.0 merges. It measures how much
+The test count grew from 959 after the first ODIRAG 2.0 merge to 2,214 after the sixth. It measures how much
 behaviour is pinned down, not answer quality, which is evaluated separately (Chapter 11).
 
 ## Observability, error handling and degradation
@@ -50,9 +50,9 @@ without logging user questions or secrets.
 
 - **Correlation.** An `X-Request-ID` (accepted or generated) appears in JSON logs, error bodies and
   response headers.
-- **Metrics.** Sixteen `odirag_*` series cover HTTP, database, provider calls and RAG stages, with
+- **Metrics.** Fifteen `odirag_*` metric families cover HTTP, database, provider calls and RAG stages, with
   bounded labels; query text, document IDs, request IDs, URLs and keys are never labels.
-- **Probes.** `/live` checks the process; `/ready` fails closed with 503 unless every dependency is
+- **Probes.** `/health/live` checks the process; `/health/ready` fails closed with 503 unless every dependency is
   healthy; `/api/system/health` reports *degraded* with 200 for the console.
 - **Structured errors.** Code, message, details and request ID: 422 validation, 409 conflict, 503 or
   502 for an unavailable or invalid provider, 500 otherwise.

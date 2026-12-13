@@ -113,9 +113,9 @@ Rule: test counts are reported as counts. They are never presented as a quality 
 | 14 console views: Activity, Chat, CrawlTaskDetail, CrawlTasks, Dashboard, DocumentDetail, Documents, Evaluations, Experiments, Login, Monitoring, Reviews, SourceDiscovery, Sources | LIVE | `frontend/src/views/` |
 | Parsers: html, pdf, docx, xlsx, text, zip_metadata; OCR is a Protocol only, no engine bundled | LIVE / PLANNED (OCR engine) | `backend/app/parsers/` |
 | Monitoring: 9 Prometheus scrape jobs; 33 alert rules in 8 files; Alertmanager receiver `internal-audit` only; monitoring UIs bound to loopback | LIVE (accepted pre-2.0) | `deploy/production/monitoring/` |
-| 16 `odirag_*` metric families with bounded labels | LIVE | `backend/app/metrics.py` |
+| 15 `odirag_*` metric families (Counter/Histogram/Gauge registrations) with bounded labels | LIVE | `backend/app/metrics.py` |
 | In-app alerts: statuses open/acknowledged/resolved; severities info/warning/high/critical; 6 types (high_failure_rate, index_failures, service_unavailable, latency_regression, evaluation_regression, abnormal_cost); refreshed every 300 s by Celery beat | LIVE | `services/observability.py`, `tasks/celery_app.py` |
-| Probes: `/live`; `/ready` fails closed with 503; `/api/system/health` reports degraded with 200 | LIVE | `api/routes/health.py` |
+| Probes: `/health/live`; `/health/ready` fails closed with 503; `/api/system/health` reports degraded with 200 | LIVE | `api/routes/health.py` |
 | Error envelope: AppError, 422 validation, 409 IntegrityError, 503 `PROVIDER_UNAVAILABLE`, 502 `PROVIDER_INVALID_RESPONSE`, 500 unexpected; `X-Request-ID` set by `RequestContextMiddleware` | LIVE | `backend/app/errors.py`, `backend/app/main.py`, `backend/app/logging.py` |
 | Start-up guards (staging/production): JWT secret ≥ 32 chars and not placeholder, debug off, no plaintext admin password, rate limit on and Redis-backed, official HTTPS Brave endpoint, no deterministic/memory providers | LIVE | `config.py::validate_security` |
 | Adaptive retrieval defaults: all flags false; base_top_k 5, range 3–10, candidate_k 20, rrf 60, max_subqueries 4, max_variants 2, max_rounds 2, max_backend_calls 8, latency 2000 ms, max_backend_errors 1, sufficiency 0.6, MMR diversity weight 0.3, max 2 chunks per document | OFF | `retrieval/adaptive/controller.py::AdaptiveRetrievalConfig` |
@@ -123,7 +123,7 @@ Rule: test counts are reported as counts. They are never presented as a quality 
 | Production deploy: `workflow_dispatch` deploy or rollback on a self-hosted runner; `verify_loaded_release` checks runtime env, compose, images, migration head, Nginx, integrity, optional provider check (`production_grounded_rag`, `production_out_of_scope_refusal`) | LIVE (accepted pre-2.0) | `.github/workflows/production-deploy.yml`; `deploy/production/` scripts |
 | Accepted v0.1.0-r6 runtime (pre-2.0): single node, 8/8 application services healthy, 182 documents, 821 chunks, 60 parsed attachments | DOC | `PRODUCTION_READINESS_REPORT.md` (runtime and data section); `README.md` (pre-2.0) |
 | Last 100-question Gold evaluation: `GOLD_EVALUATION_QUALITY=PARTIAL`, `QUALITY_GUARD=FAIL-LIVE-QUALITY`; all 10 refusal questions refused safely, 32 of 90 supported questions refused | DOC | `EVALUATION.md` (Gold results section) |
-| Final stabilisation: nine technical-debt items TD-01..TD-09 and the list of validations that need external resources | fact | `docs/v2/FINAL_STABILIZATION_REPORT.md` |
+| Final stabilisation: ten technical-debt items TD-01..TD-10 (TD-10 in §7.3) and the list of validations that need external resources | fact | `docs/v2/FINAL_STABILIZATION_REPORT.md` |
 
 ## 6. Visual material
 

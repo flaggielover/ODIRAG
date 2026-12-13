@@ -35,7 +35,7 @@ FACTS = [
     ("relation: repeals", "Interim Measures · whole · definite", "stated", "d"),
     ("issuers", "Synthetic Provincial Finance Dept.", "stated", "e"),
     ("admin_level", "provincial", "derived", "e"),
-    ("issued_on", "2025-06-20 · event: signed", "stated", "f"),
+    ("signed_on", "2025-06-20 · event: signed", "stated", "f"),
     ("page_published", "2025-06-21 (not an issue date)", "stated", "g"),
     ("scope", "not stated in the text", "unknown", "—"),
 ]

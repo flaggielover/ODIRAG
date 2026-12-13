@@ -35,7 +35,7 @@ are redelivered. Without care, a task runs twice or stays "running" forever.
   review, completed, partially failed, failed or cancelled.
 - **Recovery sweeps.** Every 60 seconds, a crawl task active for over 30 minutes is re-queued, up to
   3 attempts, then failed with an explicit reason. Evaluation runs hold a heartbeat-renewed lease;
-  a 5-minute sweep marks runs silent for 15 minutes *interrupted*, and they resume from per-question
+  a 5-minute sweep marks runs silent for 15 minutes *interrupted*, and an operator can resume them from per-question
   checkpoints.
 - **Safe delivery.** Late acknowledgement, rejection of messages from lost workers, prefetch of one,
   and soft and hard time limits.

@@ -63,8 +63,8 @@ model may cite only selected chunk IDs, and every citation is rebuilt from the s
 
 **Operations.** FastAPI and a Celery worker share one service layer around PostgreSQL, the single
 source of truth (27 tables, 15 migrations); vectors and the keyword index are derived and
-rebuildable. Long jobs claim work atomically, recover after restarts and resume from checkpoints.
-Request IDs, 16 Prometheus metrics, 33 alert rules, readiness probes, structured errors, backups
+rebuildable. Long jobs claim work atomically, recover after restarts and can resume from checkpoints.
+Request IDs, 15 Prometheus metric families, 33 alert rules, readiness probes, structured errors, backups
 with point-in-time recovery, immutable releases with SPDX SBOMs and a transactional deploy with
 rollback make the system operable without reading code. Staging and production refuse to start
 with unsafe settings.
@@ -129,7 +129,7 @@ PostgreSQL, Redis, Qdrant, Vue 3, Docker, GitHub Actions
   verified rollback.
 - Delivered a six-pull-request 2.0 cycle (137 commits; merged, not yet deployed) adding data
   governance, a leakage-aware benchmark and three Research Preview modules; grew the backend
-  suite from 959 to 2,214 tests at 87% coverage and made BM25 search 59× faster at the median in
+  suite from 959 to 2,214 tests across the cycle at 87% coverage and made BM25 search 59× faster at the median in
   an offline benchmark with identical results.
 
 ---
@@ -152,7 +152,7 @@ client that can only reach public addresses. Documents are parsed, de-duplicated
 a language model and a human, and stored as immutable versions, so every passage can be traced back
 to the page it came from. Only approved documents get indexed.
 
-On the question side, keyword search and vector search run in parallel and are fused by rank,
+On the question side, keyword search and vector search both run on every question and are fused by rank,
 because their scores aren't comparable. Then an evidence gate checks that every part of the question
 is actually covered, and grounding rules keep only official, current sources. The model never
 writes its own citations; they're rebuilt from the database. Every answer, refusal or error leaves

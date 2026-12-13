@@ -5,9 +5,10 @@ META = {
     "number": 5,
     "title": "Container and deployment topology",
     "caption": (
-        "Left: the one-command development stack, eight services on loopback-only ports. Right: the "
+        "Left: the one-command development stack (start script enables the ui and async profiles),"
+        " eight services on loopback-only ports. Right: the "
         "accepted single-node production topology, with TLS on the host, edge and private networks "
-        "and a separate monitoring project. Single-node recovery, not high availability."
+        "and a separate monitoring project. Single-node recovery, not high availability; production still runs v0.1.0-r6."
     ),
     "sources": ["docker-compose.yml", "deploy/production/compose.yml",
                 "deploy/production/monitoring/compose.yml", "deploy/production/scripts/",

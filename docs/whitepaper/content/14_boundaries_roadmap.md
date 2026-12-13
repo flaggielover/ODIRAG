@@ -12,7 +12,7 @@ before the Research Preview can be switched on.</p>
 | Evidence gate, grounding, citations, refusal | {LIVE} | Fewer false refusals: the lexical gate is the main source of them |
 | Extractive and LLM answer modes, lexical verifier | {LIVE} | Real-model evaluation of answer quality on a human-annotated set |
 | Evaluation runs with checkpoints and leases | {LIVE} | Independent heartbeat task (heartbeat is renewed at checkpoints) |
-| Benchmark V2 tooling | {LIVE} {LIMITED} | Human-annotated, double-reviewed test split (0 items today) |
+| Benchmark V2 tooling (offline) | {LIMITED} | Human-annotated, double-reviewed test split (0 items today) |
 | Shadow verifier hook | {OFF} | Shadow-mode logging in a real deployment |
 | Claim-level verification, hybrid escalation | {OFF} {LIMITED} | Real NLI and LLM judge runs; independent test data |
 | Adaptive retrieval | {OFF} {LIMITED} | Experiment with the dense channel, reranker and real Qdrant |
@@ -23,7 +23,7 @@ before the Research Preview can be switched on.</p>
 
 ## Recorded technical debt
 
-The final stabilisation review recorded nine debt items instead of rushing fixes. The most
+The final stabilisation review recorded ten debt items instead of rushing fixes. The most
 relevant: the evaluation heartbeat is renewed only at checkpoints; a run can stay queued if the
 broker publish fails; a Redis cache error fails retrieval instead of degrading, and cache keys omit
 the vector space; six tests marked as expected failures do not check which exception is raised; the vector store is not yet

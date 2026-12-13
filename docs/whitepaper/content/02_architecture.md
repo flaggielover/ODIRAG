@@ -29,8 +29,8 @@ version an answer came from.
 
 The Vue 3 and TypeScript console has 14 views (dashboard, sources and source discovery, crawl
 tasks, review, documents, chat, evaluations, experiments, activity, monitoring and sign-in). The
-API exposes 88 route handlers behind JWT bearer authentication; administrative routes require the
-admin role.
+API exposes 88 route handlers; apart from sign-in, token refresh, health probes and the metrics
+endpoint, they require a JWT bearer token, and administrative routes require the admin role.
 
 ## Layers and dependency direction
 

@@ -39,7 +39,7 @@ The chat path uses `hybrid_rerank` mode. A reranker reorders the fused candidate
 the top 8); duplicate or out-of-range indexes, scores outside [0, 1] or an empty result count as
 failure. The default policy is **fail open**: keep the fused order, mark the stage *degraded* and
 record `rerank_failed_open:<code>`; **fail closed** is configurable. With no reranker configured
-(the out-of-the-box setting) the stage is skipped as `rerank_provider_disabled`. The final five
+(the configuration default) the stage is skipped as `rerank_provider_disabled`. The final five
 candidates go to the evidence gate.
 
 **Evidence gate.** `EvidenceSufficiencyGate` (`lexical-constraint-v1`) deliberately ignores

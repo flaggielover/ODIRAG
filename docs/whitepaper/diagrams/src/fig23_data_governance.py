@@ -34,7 +34,7 @@ def build() -> Diagram:
     rh = max(d.measure(w, a, b) for _, a, b in STEPS)
     for bid, lab, sub in STEPS:
         d.box(bid, x, 14, w, rh, lab, sub, kind="core")
-        x += w + 12.7
+        x += w + 12
     for a, b in zip(STEPS, STEPS[1:], strict=False):
         d.connect(a[0], "r", b[0], "l")
     # tiers table

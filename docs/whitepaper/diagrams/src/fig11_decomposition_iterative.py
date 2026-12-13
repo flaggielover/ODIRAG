@@ -5,9 +5,8 @@ META = {
     "number": 11,
     "title": "Sub-query decomposition and iterative retrieval (illustrative)",
     "caption": (
-        "Illustrative, synthetic example; coverage numbers are invented. A sub-query whose top-3 hits"
-        " cover under 60% of its key terms gets one gap query next round, and results merge round-"
-        "robin so every sub-query contributes."
+        "Illustrative, synthetic example with invented coverage numbers. It assumes a raised call "
+        "budget: the default of 8 calls would stop before the gap query."
     ),
     "sources": ["backend/app/retrieval/adaptive/planning.py",
                 "backend/app/retrieval/adaptive/sufficiency.py",

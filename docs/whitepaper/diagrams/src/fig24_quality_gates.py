@@ -5,7 +5,8 @@ META = {
     "number": 24,
     "title": "Automated tests, CI/CD and release quality gates",
     "caption": (
-        "CI and PostgreSQL integration run on every push; a version tag re-runs the gate before "
+        "CI runs on pushes to master and on pull requests, PostgreSQL integration on backend pull "
+        "requests; a version tag re-runs the gate before "
         "images are built, pinned and given an SBOM; deployment is manual and transactional. Counts "
         "are from CI on commit 883016d. ODIRAG 2.0 has not been released or deployed."
     ),
@@ -37,14 +38,14 @@ def build() -> Diagram:
     xs = [14 + i * (COL_W + GAP) for i in range(3)]
     top = 14
     heads = [
-        ("ci", "Every push and pull request", "ci.yml · postgres-integration.yml"),
+        ("ci", "Push to master · pull request", "ci.yml · postgres-integration.yml"),
         ("rel", "Version tag v*", "release.yml"),
         ("dep", "Manual dispatch", "production-deploy.yml"),
     ]
     for (bid, lab, sub), x in zip(heads, xs, strict=True):
         d.box(bid, x, top, COL_W, 58, lab, sub, kind="core")
-    d.connect("ci", "r", "rel", "l", label="")
-    d.connect("rel", "r", "dep", "l", label="")
+    d.connect("ci", "r", "rel", "l", dash="4.5 3")
+    d.connect("rel", "r", "dep", "l", dash="4.5 3")
 
     gy = top + 74
     gh = 312

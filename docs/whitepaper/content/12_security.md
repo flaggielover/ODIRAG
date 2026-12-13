@@ -20,7 +20,8 @@ model obeying a system prompt are not controls at all.
 - **Edge and runtime.** Nginx is the only published entry point; monitoring binds to loopback;
   containers run with `no-new-privileges`; the backend runs as non-root (tested in CI).
 - **Identity and access.** JWT bearer tokens (30-minute access, 7-day refresh) with a per-user token
-  version for revocation; PBKDF2-SHA256 passwords; every `/api` route needs a user, administrative
+  version for revocation; PBKDF2-SHA256 passwords; every `/api` route except sign-in, token refresh and
+  the health check needs a user, administrative
   routes the admin role. A Redis fixed-window rate limit fails closed with 503 if Redis is down.
 - **Start-up guards.** Staging and production refuse to start with a signing key under 32
   characters or left at its placeholder, debug on, a plaintext admin password, rate limiting off or

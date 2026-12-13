@@ -58,9 +58,10 @@ Every capability carries one of four statuses, used consistently in text, tables
 <span class="callout-head">Current boundary</span>
 ODIRAG 2.0 is merged to master and passes CI. It has **not** been released or deployed. The last
 accepted deployment is release v0.1.0-r6 (pre-2.0): a single node, not highly available, serving
-182 documents and 821 chunks. Its 100-question quality evaluation was recorded as *partial*, with
-the answer-quality guard failing: all 10 out-of-scope questions were refused safely, but so were 32 of
-90 answerable ones. That gap is open.
+182 documents and 821 chunks. The latest 100-question Gold evaluation on that corpus (run before
+the production embedding migration) was recorded as *partial*: all 10 out-of-scope questions were
+refused safely, but so were 32 of 90 answerable ones; the separate answer-quality guard failed.
+That gap is open.
 </div>
 
 ## Sources and conventions

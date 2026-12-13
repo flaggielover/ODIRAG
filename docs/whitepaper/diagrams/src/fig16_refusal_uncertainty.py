@@ -64,7 +64,7 @@ def build() -> Diagram:
     _column(d, 510, y, 236, "Error", "runtime exception, classified", "default", [
         ("runtime_exception", "Recorded at the stage that failed, with the error type."),
         ("error categories", "timeout · transport · http_4xx · http_5xx · invalid_response · "
-                             "missing_credentials · cancelled · unexpected"),
+                             "missing_credentials · provider_error · cancelled · unexpected"),
         ("no partial answer", "The user sees an error, never a half-validated answer."),
     ], h)
     by = y + h + 16

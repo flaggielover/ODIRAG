@@ -14,11 +14,11 @@ META = {
 
 LAYERS = [
     ("Presentation", "frontend/src", ["views (14)", "api client", "auth state", "safeMarkdown",
-                                      "safeUrl", "router", "Nginx CSP"]),
+                                      "safeUrl", "router"]),
     ("HTTP API", "app/api/routes", ["auth", "sources", "source_discovery", "crawl_tasks",
                                     "documents", "reviews", "search", "chat", "evaluations",
                                     "experiments", "feedback", "system", "health",
-                                    "prometheus"]),
+                                    "prometheus", "runtime.py (wiring)"]),
     ("Application services", "app/services", ["crawl", "parsing", "versioning", "review",
                                               "indexing", "bm25", "chat", "evaluation",
                                               "experiments", "feedback", "observability",
@@ -30,9 +30,10 @@ LAYERS = [
                                        ("policy_intelligence", "off")]),
     ("Persistence + providers", "app/repositories", [
         "repositories (11)", "models (27 tables)", "embedding", "rerank", "llm", "vector_store",
-        "cache", "ocr", "runtime.py"]),
+        "cache", "ocr"]),
     ("Infrastructure", "containers · external", ["PostgreSQL", "Redis", "Qdrant",
-                                                  "file volume", "Celery", "external APIs"]),
+                                                  "file volume", "Celery", "Nginx (CSP)",
+                                                  "external APIs"]),
 ]
 
 

@@ -6,8 +6,8 @@ META = {
     "title": "Atomic claim splitting and claim-level fact checking (illustrative)",
     "caption": (
         "Illustrative, synthetic example of the claims-rules-v2 research verifier, which runs offline"
-        " and is not on the chat path. One unsupported or contradicted factual claim rejects the "
-        "whole answer."
+        " and is not on the chat path. One unsupported or contradicted factual or hedge "
+        "claim rejects the whole answer."
     ),
     "sources": ["backend/app/rag/verification/claims.py",
                 "backend/app/rag/verification/claim_verifier.py",
@@ -81,7 +81,7 @@ def build() -> Diagram:
     d.box("dec", 520, y + 6, 226, 46, "Answer rejected",
           "reason: claim_contradicted:<rule>", kind="off")
     c1y = hy + 10 + 31
-    d.path([(746, c1y), (753, c1y), (753, y + 29), (746, y + 29)], color=off["stroke"],
+    d.path([(746, c1y), (752, c1y), (752, y + 29), (746, y + 29)], color=off["stroke"],
            dash="4.5 3", radius=4)
     d.text(14, y + 22, "Decision rule: accept only if every factual and hedge claim is supported;",
            SMALL, 500, INK_2)

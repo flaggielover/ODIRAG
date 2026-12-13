@@ -27,9 +27,9 @@ def build() -> Diagram:
         ("ctx", "RequestContextMiddleware",
          "X-Request-ID on every request and response; structured JSON logs"),
         ("met", "MetricsMiddleware → /metrics",
-         "16 odirag_* series: HTTP, database, providers, RAG stages; bounded labels only"),
+         "15 odirag_* metric families: HTTP, database, providers, RAG stages; bounded labels only"),
         ("prb", "Probes",
-         "/live process · /ready fails closed with 503 · /api/system/health reports degraded "
+         "/health/live process · /health/ready fails closed with 503 · /api/system/health reports degraded "
          "with 200"),
         ("err", "Error envelope",
          "code · message · details · request_id; 422 validation · 409 conflict · 502 / 503 "
@@ -95,7 +95,7 @@ def build() -> Diagram:
          "failure trace persisted · error envelope"),
         ("Evidence missing, weak or conflicting", "Refuse with reason codes",
          "outcome refused · odirag_rag_refusals_total"),
-        ("Model provider unavailable or invalid", "Structured error naming the provider",
+        ("Embedding or rerank provider unavailable/invalid", "Structured error naming the provider",
          "503 PROVIDER_UNAVAILABLE · 502 PROVIDER_INVALID_RESPONSE"),
         ("Rate-limit store unavailable", "Fail closed", "HTTP 503"),
         ("Index consistency monitor finds drift", "Results unchanged",

@@ -49,7 +49,7 @@ def build() -> Diagram:
     # citation fields
     fy = 242
     d.text(572, fy, "CITATION FIELDS", SMALL, 600, MUTED, spacing=0.6)
-    d.chips(572, fy + 8, 174, ["document_id", "chunk_id", "title", "source", "publish_date",
+    d.chips(572, fy + 8, 174, ["document_id", "chunk_id", "title", "source", "publication_date",
                                "url", "page", "quote ≤ 220"], size=8.6, h=18, gap=4)
     # query trace
     ty = 248
@@ -58,7 +58,8 @@ def build() -> Diagram:
               "vector_results", "fusion_results", "rerank_results", "rerank_metadata",
               "final_context", "stage_timings", "prompt_version", "prompt_snapshot",
               "evidence_decision", "model_name", "answer", "citations", "refusal",
-              "latency_ms", "token_usage", "cost"]
+              "latency_ms", "token_usage", "cost", "outcome", "failure_stage",
+              "failure_category", "request_id", "stage_status"]
     end = d.chips(28, ty + 32, 512, fields, size=8.6, h=18, gap=4)
     d.text(28, end + 20, "Feedback rows (user_feedback) reference trace_id; answers, refusals and "
            "errors are all traced.", SMALL, 500, INK_2)

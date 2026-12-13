@@ -19,7 +19,7 @@ instead of guessing. Every answer, refusal and error leaves a persisted trace.
 |---|---|
 | **ODIRAG 2.0** | Merged to `master` and passing CI (2,214 backend tests on SQLite, 2,224 on PostgreSQL 16 + Redis 7, 87% statement-and-branch coverage; 62 Vitest tests and 10 Playwright journeys). **Not yet released or deployed.** |
 | **Last accepted deployment** | Release `v0.1.0-r6` (pre-2.0): single node, 8/8 application services healthy, 182 documents, 821 chunks, 60 parsed attachments, remote embedding, rerank and LLM providers. |
-| **Answer quality** | The last 100-question Gold evaluation on that deployment was recorded as *partial*, with the answer-quality guard failing: all 10 out-of-scope questions were refused safely, but so were 32 of 90 answerable ones. Healthy services do not mean good answers; this gap is open. |
+| **Answer quality** | The latest 100-question Gold evaluation (pre-2.0, same corpus, run before the production embedding migration) was recorded as *partial*: all 10 out-of-scope questions were refused safely, but so were 32 of 90 answerable ones; the separate answer-quality guard failed. Healthy services do not mean good answers; this gap is open. |
 | **Architecture** | Single-node recovery (backups, point-in-time recovery, verified rollback), not high availability. |
 
 Capabilities carry one of four statuses throughout the documentation: **on by default** (default
@@ -37,7 +37,7 @@ environment**, and **planned**.
 | Answers | Evidence-sufficiency gate, grounding (official, current, non-conflicting sources), extractive answers by default, optional LLM answers bound to selected chunk IDs, citations rebuilt from stored records, typed refusals | On by default |
 | Structured questions | Deterministic routing to fixed SQL templates (never model-written SQL), or SQL + RAG | On by default |
 | Evaluation | Asynchronous runs on the production chat path with checkpoints, leases and resumption; experiments and regression comparison; Benchmark V2 leakage-aware splits and self-checks | On by default (Benchmark V2 test split not yet annotated) |
-| Operations | Request IDs, 16 Prometheus metrics, readiness probes, structured errors, 33 Prometheus alert rules, in-app alerts, backup and point-in-time recovery (PITR) scripts, immutable releases with SPDX software bills of materials (SBOMs), transactional deploy and rollback | On by default |
+| Operations | Request IDs, 15 Prometheus metric families, readiness probes, structured errors, 33 Prometheus alert rules, in-app alerts, backup and point-in-time recovery (PITR) scripts, immutable releases with SPDX software bills of materials (SBOMs), transactional deploy and rollback | On by default |
 | Data governance | Inventory, classification and hash-based withholding of restricted corpus text, with byte-exact local restore for authorised use | On by default |
 | Research Preview | Claim-level answer verification, adaptive retrieval, policy intelligence (dates, validity, repeal) | Off by default |
 | Prompt-injection screening | Untrusted-content policy for retrieved text (observe / experimental enforce modes) | Off by default |
@@ -137,8 +137,8 @@ npm test
 npm run build
 ```
 
-CI runs these on every push and pull request, plus Playwright journeys, a migration smoke test, a
-PostgreSQL 16 + Redis 7 integration suite, Compose and Nginx validation, a release-transaction
+CI runs these on pushes to `master` and on every pull request, plus Playwright journeys, a migration smoke test, a
+PostgreSQL 16 + Redis 7 integration suite (on backend pull requests), Compose and Nginx validation, a release-transaction
 fault-injection test and container builds. Version tags run the release gate (hash-locked
 dependencies, `npm audit`, digest and attestation checks, SPDX SBOM). Test counts measure how much
 behaviour is pinned down, not answer quality, which is evaluated separately.

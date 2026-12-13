@@ -26,7 +26,7 @@ CARDS = [
     ("key", "Identity and access", [
         ("JWT bearer tokens: 30-minute access, 7-day refresh", None),
         ("Passwords hashed with PBKDF2-SHA256", None),
-        ("Every /api route needs a user; admin routes need the admin role", None),
+        ("/api routes need a user (except sign-in, refresh, health); admin routes need the admin role", None),
         ("Redis fixed-window rate limit; fails closed with 503", None),
     ]),
     ("shield", "Start-up guards (staging, production)", [

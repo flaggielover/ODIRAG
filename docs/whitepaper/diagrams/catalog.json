@@ -29,13 +29,13 @@
     "id": "fig03",
     "number": 3,
     "title": "Core module dependencies",
-    "caption": "Import relationships between the main backend modules, read from the source. EvaluationService drives the same ChatService the API uses; IndexingService rebuilds the BM25 index the engine reads (dashed). Nothing on the default path depends on the research modules.",
+    "caption": "Import relationships between the main backend modules, read from the source. EvaluationService drives the same ChatService the API uses; BM25RebuildService rebuilds the index the engine reads (dashed). From rag.verification the chat path uses only the lexical verifier and the shadow hook (empty by default); no research module is on the default path.",
     "sources": [
       "backend/app/services/chat.py",
       "backend/app/retrieval/engine.py",
       "backend/app/runtime.py",
       "backend/app/services/evaluation.py",
-      "backend/app/services/indexing.py",
+      "backend/app/services/document_index.py",
       "backend/app/retrieval/adaptive/",
       "backend/app/rag/verification/",
       "backend/app/policy_intelligence/"
@@ -60,7 +60,7 @@
     "id": "fig05",
     "number": 5,
     "title": "Container and deployment topology",
-    "caption": "Left: the one-command development stack, eight services on loopback-only ports. Right: the accepted single-node production topology, with TLS on the host, edge and private networks and a separate monitoring project. Single-node recovery, not high availability.",
+    "caption": "Left: the one-command development stack (start script enables the ui and async profiles), eight services on loopback-only ports. Right: the accepted single-node production topology, with TLS on the host, edge and private networks and a separate monitoring project. Single-node recovery, not high availability; production still runs v0.1.0-r6.",
     "sources": [
       "docker-compose.yml",
       "deploy/production/compose.yml",
@@ -152,7 +152,7 @@
     "id": "fig11",
     "number": 11,
     "title": "Sub-query decomposition and iterative retrieval (illustrative)",
-    "caption": "Illustrative, synthetic example; coverage numbers are invented. A sub-query whose top-3 hits cover under 60% of its key terms gets one gap query next round, and results merge round-robin so every sub-query contributes.",
+    "caption": "Illustrative, synthetic example with invented coverage numbers. It assumes a raised call budget: the default of 8 calls would stop before the gap query.",
     "sources": [
       "backend/app/retrieval/adaptive/planning.py",
       "backend/app/retrieval/adaptive/sufficiency.py",
@@ -176,7 +176,7 @@
     "id": "fig13",
     "number": 13,
     "title": "Atomic claim splitting and claim-level fact checking (illustrative)",
-    "caption": "Illustrative, synthetic example of the claims-rules-v2 research verifier, which runs offline and is not on the chat path. One unsupported or contradicted factual claim rejects the whole answer.",
+    "caption": "Illustrative, synthetic example of the claims-rules-v2 research verifier, which runs offline and is not on the chat path. One unsupported or contradicted factual or hedge claim rejects the whole answer.",
     "sources": [
       "backend/app/rag/verification/claims.py",
       "backend/app/rag/verification/claim_verifier.py",
@@ -305,7 +305,7 @@
     "id": "fig22",
     "number": 22,
     "title": "Asynchronous task lifecycle and failure recovery",
-    "caption": "Task state lives in PostgreSQL. One conditional UPDATE claims a crawl task; sweeps re-queue stalled crawls (up to 3 attempts) and mark silent evaluation runs interrupted, which resume from checkpoints. Intervals are the defaults.",
+    "caption": "Task state lives in PostgreSQL. One conditional UPDATE claims a crawl task; sweeps re-queue stalled crawls (up to 3 attempts) and mark silent evaluation runs interrupted, which an operator can resume from checkpoints. Intervals are the defaults.",
     "sources": [
       "backend/app/tasks/celery_app.py",
       "backend/app/tasks/recovery.py",
@@ -335,7 +335,7 @@
     "id": "fig24",
     "number": 24,
     "title": "Automated tests, CI/CD and release quality gates",
-    "caption": "CI and PostgreSQL integration run on every push; a version tag re-runs the gate before images are built, pinned and given an SBOM; deployment is manual and transactional. Counts are from CI on commit 883016d. ODIRAG 2.0 has not been released or deployed.",
+    "caption": "CI runs on pushes to master and on pull requests, PostgreSQL integration on backend pull requests; a version tag re-runs the gate before images are built, pinned and given an SBOM; deployment is manual and transactional. Counts are from CI on commit 883016d. ODIRAG 2.0 has not been released or deployed.",
     "sources": [
       ".github/workflows/ci.yml",
       ".github/workflows/postgres-integration.yml",

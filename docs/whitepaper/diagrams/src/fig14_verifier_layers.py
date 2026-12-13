@@ -74,7 +74,7 @@ def build() -> Diagram:
            "(McNemar p = 0.00098); false accepts 3/25 vs 11/25, false rejects 7/20 vs 10/20.",
            SMALL, 400, INK_2)
     d.height = ry + 56 + 30
-    d.legend(14, ry + 66, [("live", "Live, default path"), ("off", "Implemented, off by default"),
+    d.legend(14, ry + 66, [("live", "Production path (lexical verifier: LLM mode only)"), ("off", "Implemented, off by default"),
                            ("limited", "Implemented, never run on a real model")])
     _ = (MUTED, lim, live)
     return d
