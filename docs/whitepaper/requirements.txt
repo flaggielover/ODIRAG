@@ -1,0 +1,30 @@
+# Pinned Python environment used for the committed whitepaper build (Python 3.12).
+# Install with: python -m pip install -r docs/whitepaper/requirements.txt
+# Direct dependencies
+weasyprint==70.0
+markdown==3.11.4
+matplotlib==3.11.2
+cairosvg==2.9.1
+pillow==13.0.0
+# Transitive dependencies, pinned for a byte-stable rebuild
+brotli==1.2.1
+cairocffi==1.7.1
+cffi==2.1.1
+contourpy==1.4.0
+cssselect2==0.10.1
+cycler==0.12.1
+defusedxml==0.7.1
+fonttools==4.69.1
+kiwisolver==1.5.1
+numpy==2.2.6
+packaging==26.3
+pycparser==3.12
+pydyf==0.13.0
+pyparsing==3.3.3
+pyphen==0.19.0
+python-dateutil==2.9.0.post0
+six==1.17.0
+tinycss2==1.5.1
+tinyhtml5==2.1.0
+webencodings==0.6.1
+zopfli==0.4.3

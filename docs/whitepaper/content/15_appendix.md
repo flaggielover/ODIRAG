@@ -39,7 +39,8 @@
 
 ## C. Reproducing this document {: .unnumbered }
 
-Rebuild from the sources in `docs/whitepaper/` (details in its README):
+Rebuild from the sources in `docs/whitepaper/`; system packages, fonts and the pinned Python
+environment (`requirements.txt`) are listed in its README:
 
 ```bash
 python docs/whitepaper/tools/collect_stats.py --commit 883016d \

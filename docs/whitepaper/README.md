@@ -27,23 +27,41 @@ tools/          collect_stats.py (git + cloc statistics), fetch_fonts.sh (font i
 data/           repo_stats.json
 intro/          project introductions
 dist/           built HTML and PDF
+requirements.txt  pinned Python packages for the build
 ```
 
 ## Rebuilding
 
-Requirements (versions used for the committed build):
+Everything needed is committed under `docs/whitepaper/`; nothing else in the repository is
+built or changed. The committed build was made on Ubuntu 24.04 with Python 3.12.
 
-- Python 3.12 with WeasyPrint 70.0, Markdown 3.11, matplotlib 3.11, CairoSVG 2.9, Pillow 13
-- Fonts: Inter and JetBrains Mono, both SIL Open Font License (`tools/fetch_fonts.sh` installs
-  JetBrains Mono from a pinned, checksummed release and checks that Inter is present)
-- For statistics only: git and cloc ≥ 1.90
+System packages (Debian/Ubuntu names; Pango and Cairo are needed by WeasyPrint and CairoSVG):
 
 ```bash
-python -m pip install "weasyprint==70.0" "markdown==3.11.4" "matplotlib==3.11.2" cairosvg pillow
+sudo apt-get install -y fonts-inter fontconfig libpango-1.0-0 libpangoft2-1.0-0 libcairo2 curl unzip
+```
+
+Python packages, pinned in `requirements.txt` (a virtual environment is recommended):
+
+```bash
+python3.12 -m venv .venv-whitepaper && . .venv-whitepaper/bin/activate
+```
+
+```bash
+python -m pip install -r docs/whitepaper/requirements.txt
+```
+
+Fonts: Inter (`fonts-inter`, checked at the exact paths the scripts measure text with) and
+JetBrains Mono (installed into `~/.local/share/fonts` from a pinned release, verified by sha256),
+both SIL Open Font License:
+
+```bash
 bash docs/whitepaper/tools/fetch_fonts.sh
 ```
 
-Then, from the repository root:
+Then, from the repository root, run the four steps in order. The first step is optional: it
+refreshes `data/repo_stats.json` (already committed), needs `cloc` ≥ 1.90 and a clone with full
+history that contains commit `883016d`.
 
 ```bash
 python docs/whitepaper/tools/collect_stats.py --commit 883016d --out docs/whitepaper/data/repo_stats.json

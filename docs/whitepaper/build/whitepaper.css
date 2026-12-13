@@ -1,0 +1,160 @@
+/* ODIRAG 2.0 whitepaper — print stylesheet for WeasyPrint.
+   Restrained, high-contrast, single column; one accent (tech blue). */
+
+@page {
+  size: A4;
+  margin: 17mm 16mm 16mm 16mm;
+  @top-left {
+    content: "ODIRAG 2.0 · Technical Whitepaper";
+    font: 500 7.5pt Inter, sans-serif; color: #98A2B3; letter-spacing: 0.02em;
+    vertical-align: bottom; padding-bottom: 4mm;
+  }
+  @top-right {
+    content: string(chapter, start);
+    font: 500 7.5pt Inter, sans-serif; color: #98A2B3;
+    vertical-align: bottom; padding-bottom: 4mm;
+  }
+  @bottom-left {
+    content: "Baseline 883016d · December 2026";
+    font: 400 7.5pt Inter, sans-serif; color: #98A2B3;
+    vertical-align: top; padding-top: 4mm;
+  }
+  @bottom-right {
+    content: counter(page);
+    font: 600 8pt Inter, sans-serif; color: #344054;
+    vertical-align: top; padding-top: 4mm;
+  }
+}
+@page cover { margin: 0; @top-left { content: none } @top-right { content: none }
+  @bottom-left { content: none } @bottom-right { content: none } }
+@page toc { @top-right { content: none } }
+
+html { font-family: Inter, "Helvetica Neue", Arial, sans-serif; font-size: 8.9pt;
+  line-height: 1.47; color: #1D2939;
+  font-feature-settings: "cv11", "ss01"; }
+body { margin: 0; }
+code, .mono { font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace; font-size: 0.86em;
+  color: #0B1220; background: #F2F4F7; padding: 0.05em 0.3em; border-radius: 3px; }
+pre { font-family: "JetBrains Mono", monospace; font-size: 7.8pt; line-height: 1.5;
+  background: #F7F8FA; border: 0.5pt solid #E4E7EC; border-radius: 6px; padding: 3mm 4mm;
+  white-space: pre-wrap; page-break-inside: avoid; }
+pre code { background: none; padding: 0; font-size: inherit; }
+a { color: #1D4ED8; text-decoration: none; }
+strong { font-weight: 600; color: #0B1220; }
+
+/* ---------- cover ---------- */
+.cover { page: cover; height: 297mm; box-sizing: border-box; padding: 34mm 24mm 20mm 24mm;
+  position: relative; background: #FFFFFF; page-break-after: always; }
+.cover-mark { font: 700 11pt Inter; letter-spacing: 0.32em; color: #2563EB; }
+.cover-rule { width: 18mm; height: 1.2mm; background: #2563EB; margin: 7mm 0 16mm 0;
+  border-radius: 1mm; }
+.cover-title { font: 700 34pt/1.12 Inter; color: #0B1220; letter-spacing: -0.02em; margin: 0;
+  bookmark-level: none; string-set: none; }
+.cover-sub { font: 500 15pt Inter; color: #344054; margin: 7mm 0 0 0; }
+.cover-lede { font: 400 10.5pt/1.6 Inter; color: #475467; max-width: 128mm; margin: 12mm 0 0 0; }
+.cover-meta { display: grid; grid-template-columns: 24mm 1fr; row-gap: 2.6mm; margin: 22mm 0 0 0;
+  font-size: 9pt; max-width: 140mm; }
+.cover-meta dt { color: #98A2B3; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em;
+  font-size: 7.5pt; padding-top: 0.6mm; }
+.cover-meta dd { margin: 0; color: #1D2939; }
+.cover-foot { position: absolute; left: 24mm; bottom: 20mm; font: 500 8pt Inter; color: #98A2B3; }
+
+/* ---------- contents ---------- */
+.toc { page: toc; page-break-after: always; }
+.toc-head { font: 700 20pt Inter; color: #0B1220; margin: 0 0 8mm 0; bookmark-level: 1;
+  bookmark-label: "Contents"; }
+.toc ul { list-style: none; margin: 0; padding: 0; columns: 2; column-gap: 9mm; }
+.toc li { break-inside: avoid; }
+.toc li a { display: block; position: relative; padding-right: 7mm; color: #1D2939; }
+.toc li a::after { content: target-counter(attr(href), page); position: absolute; right: 0; top: 0;
+  font-weight: 600; color: #344054; }
+.toc-1 { margin-top: 2.6mm; font-weight: 600; font-size: 9pt; break-after: avoid; }
+.toc-1 a { color: #0B1220 !important; }
+.toc-2 { margin-top: 0.7mm; font-size: 7.9pt; padding-left: 7mm; }
+.toc-2 a { color: #475467 !important; }
+.toc-num { display: inline-block; width: 7mm; color: #2563EB; font-weight: 600; }
+.toc-2 .toc-num { width: 10mm; color: #98A2B3; font-weight: 500; }
+.toc .badge { font-size: 6.2pt; margin-left: 1.5mm; vertical-align: 1pt; }
+
+/* ---------- headings ---------- */
+h1 { font: 700 18pt/1.2 Inter; color: #0B1220; letter-spacing: -0.015em; margin: 9mm 0 4mm 0;
+  padding-top: 5mm; border-top: 0.8pt solid #0B1220; string-set: chapter attr(data-title); bookmark-level: 1;
+  bookmark-label: attr(data-label); }
+.chapter:first-child h1:first-child { page-break-before: auto; }
+h1 .h-num { display: block; font: 600 9pt Inter; color: #2563EB; letter-spacing: 0.14em;
+  margin-bottom: 2.4mm; }
+h1 .h-num::before { content: "CHAPTER "; }
+h2 { font: 650 11.6pt/1.3 Inter; font-weight: 600; color: #0B1220; margin: 5.5mm 0 2mm 0;
+  bookmark-level: 2; bookmark-label: attr(data-label); page-break-after: avoid; }
+h2 .h-num { color: #2563EB; margin-right: 2.6mm; font-weight: 600; }
+h3 { font: 600 9.4pt/1.35 Inter; color: #0B1220; margin: 3.6mm 0 1.2mm 0; page-break-after: avoid;
+  bookmark-level: none; }
+p { margin: 0 0 2.6mm 0; orphans: 3; widows: 3; text-align: left; hyphens: manual; }
+ul, ol { margin: 0 0 3mm 0; padding-left: 5mm; }
+li { margin-bottom: 1mm; }
+li::marker { color: #2563EB; }
+
+/* lead paragraph under a chapter title */
+.lede { font-size: 10.4pt; line-height: 1.5; color: #344054; margin-bottom: 4mm; }
+
+/* ---------- figures ---------- */
+figure { margin: 3mm 0 4mm 0; page-break-inside: avoid; break-inside: avoid; }
+figure img { width: 156.6mm; display: block; margin: 0 auto; }
+figure.chart img { width: 153mm; }
+figure.narrow img { width: 149.6mm; margin: 0 auto; }
+figcaption { margin-top: 2.4mm; font-size: 8pt; line-height: 1.45; color: #475467;
+  border-top: 0.5pt solid #E4E7EC; padding-top: 2mm; }
+.fig-no { font-weight: 700; color: #2563EB; margin-right: 2mm; }
+.fig-title { font-weight: 600; color: #0B1220; }
+.fig-title::after { content: ". "; }
+.fig-cond { display: block; margin-top: 1mm; color: #667085; }
+.fig-cond b { font-weight: 600; color: #475467; }
+
+/* ---------- tables ---------- */
+table { width: 100%; border-collapse: collapse; margin: 2mm 0 4.5mm 0; font-size: 8.1pt;
+  line-height: 1.4; }
+tr { page-break-inside: avoid; }
+thead { display: table-header-group; }
+thead th { text-align: left; font-weight: 600; color: #0B1220; background: #F2F4F7;
+  padding: 1.8mm 2.4mm; border-bottom: 0.6pt solid #D0D5DD; }
+tbody td { padding: 1.6mm 2.4mm; border-bottom: 0.5pt solid #EAECF0; vertical-align: top; }
+tbody tr:last-child td { border-bottom: 0.6pt solid #D0D5DD; }
+td code, th code { font-size: 0.9em; }
+
+/* ---------- callouts ---------- */
+.note, .boundary, .verified, .example { border-radius: 6px; padding: 3mm 4mm; margin: 3mm 0 4mm 0;
+  font-size: 8.8pt; line-height: 1.5; page-break-inside: avoid; }
+.note { background: #F7F8FA; border: 0.5pt solid #E4E7EC; }
+.verified { background: #F6FEF9; border: 0.5pt solid #A6F4C5; }
+.boundary { background: #FFFCF5; border: 0.5pt solid #FEDF89; }
+.example { background: #F5F8FF; border: 0.5pt solid #C7D7FE; }
+.note p:last-child, .boundary p:last-child, .verified p:last-child, .example p:last-child { margin: 0; }
+.callout-head { display: block; font: 700 7.2pt Inter; letter-spacing: 0.06em; text-transform: uppercase;
+  margin-bottom: 1.2mm; }
+.verified .callout-head { color: #067647; }
+.boundary .callout-head { color: #B54708; }
+.note .callout-head { color: #475467; }
+.example .callout-head { color: #1D4ED8; }
+
+/* ---------- status badges ---------- */
+.badge { display: inline-block; font: 600 7pt/1 Inter; padding: 0.7mm 1.6mm 0.8mm 1.6mm;
+  border-radius: 8pt; border: 0.6pt solid; vertical-align: 0.5pt; white-space: nowrap; }
+.badge-live { color: #067647; background: #ECFDF3; border-color: #12B76A; }
+.badge-off { color: #B54708; background: #FFFAEB; border-color: #DC6803; }
+.badge-limited { color: #5925DC; background: #F4F3FF; border-color: #7A5AF8; }
+.badge-planned { color: #667085; background: #F9FAFB; border-color: #98A2B3; border-style: dashed; }
+
+/* ---------- key numbers ---------- */
+.kpis { display: flex; gap: 3mm; margin: 3mm 0 5mm 0; page-break-inside: avoid; }
+.kpi { flex: 1; border: 0.5pt solid #E4E7EC; border-radius: 6px; padding: 3mm 3.4mm; background: #FFFFFF; }
+.kpi b { display: block; font: 700 15pt/1.1 Inter; color: #0B1220; letter-spacing: -0.01em; }
+.kpi span { display: block; font-size: 7.6pt; line-height: 1.35; color: #475467; margin-top: 1.2mm; }
+
+.keep { page-break-inside: avoid; }
+.pagebreak { page-break-before: always; }
+.small { font-size: 8.4pt; color: #475467; }
+
+/* tabular figures only where numbers must line up (Inter's tabular set widens hyphens) */
+table, .kpi, .toc li a::after { font-variant-numeric: tabular-nums; }
+.keep { break-inside: avoid; page-break-inside: avoid; }
+.keep table { break-inside: avoid; }
