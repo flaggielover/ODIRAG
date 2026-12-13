@@ -106,17 +106,17 @@ function taskErrorCode(task: CrawlTask): string | null {
   <div class="filter-bar"><div class="form-field"><label for="task-status">状态</label><select id="task-status" v-model="statusFilter" class="select" @change="load"><option value="">全部</option><option value="pending">待处理</option><option value="queued">排队中</option><option value="calling_coze">调用 Coze</option><option value="coze_running">Coze 抓取中</option><option value="normalizing">结果标准化</option><option value="saving_documents">保存文档</option><option value="waiting_review">等待审核</option><option value="completed">已完成</option><option value="partial_failed">部分失败</option><option value="failed">失败</option><option value="cancelled">已取消</option></select></div></div>
 
   <AsyncState :loading="loading" :error="error" :empty="tasks.length === 0" empty-text="没有抓取任务" @retry="load">
-    <div class="table-frame"><div class="table-scroll"><table class="data-table"><thead><tr><th>任务</th><th>Provider</th><th>状态</th><th>阶段计数</th><th>发现 / 抓取</th><th>成功 / 失败</th><th>Coze 执行</th><th>创建时间</th><th>操作</th></tr></thead><tbody>
+    <div class="table-frame"><div class="table-scroll" tabindex="0"><table class="data-table"><thead><tr><th>任务</th><th>Provider</th><th>状态</th><th>阶段计数</th><th>发现 / 抓取</th><th>成功 / 失败</th><th>Coze 执行</th><th>创建时间</th><th>操作</th></tr></thead><tbody>
       <tr v-for="task in tasks" :key="task.id">
-        <td><RouterLink class="cell-primary" :to="`/crawl-tasks/${task.id}`">#{{ task.id }} · {{ task.task_type }} <ExternalLink :size="13" aria-hidden="true" /></RouterLink><span class="cell-secondary">栏目 {{ task.source_column_id }} · {{ task.trigger_type }}</span></td>
-        <td><span class="cell-primary">{{ providerLabel(taskProvider(task)) }}</span><span v-if="taskContract(task)" class="cell-secondary">{{ taskContract(task) }}</span></td>
-        <td><StatusBadge :status="task.status" /><span v-if="taskStage(task)" class="cell-secondary">{{ taskStage(task) }}</span></td>
-        <td class="stage-counts">{{ stageCount(task) }}</td>
-        <td>{{ formatNumber(task.discovered_count) }} / {{ formatNumber(task.fetched_count) }}</td>
-        <td>{{ formatNumber(task.success_count) }} / <span :class="{ danger: task.failed_count > 0 }">{{ formatNumber(task.failed_count) }}</span></td>
-        <td><span v-if="task.coze_execution_id || task.provider_task_id" class="mono">{{ task.coze_execution_id || task.provider_task_id }}</span><span v-else class="muted">-</span><span v-if="taskErrorCode(task)" class="cell-secondary danger">{{ taskErrorCode(task) }}</span></td>
-        <td>{{ formatDateTime(task.created_at) }}</td>
-        <td><div class="inline-actions"><button class="icon-button" type="button" title="重试" aria-label="重试" :disabled="actionId === task.id || !retryableStatuses.includes(task.status)" @click="retryTask(task)"><RotateCcw :size="16" aria-hidden="true" /></button><button class="icon-button text-danger" type="button" title="取消" aria-label="取消" :disabled="actionId === task.id || !activeStatuses.includes(task.status)" @click="cancelTask(task)"><Ban :size="16" aria-hidden="true" /></button></div></td>
+        <td data-label="任务"><RouterLink class="cell-primary" :to="`/crawl-tasks/${task.id}`">#{{ task.id }} · {{ task.task_type }} <ExternalLink :size="13" aria-hidden="true" /></RouterLink><span class="cell-secondary">栏目 {{ task.source_column_id }} · {{ task.trigger_type }}</span></td>
+        <td data-label="Provider"><span class="cell-primary">{{ providerLabel(taskProvider(task)) }}</span><span v-if="taskContract(task)" class="cell-secondary">{{ taskContract(task) }}</span></td>
+        <td data-label="状态"><StatusBadge :status="task.status" /><span v-if="taskStage(task)" class="cell-secondary">{{ taskStage(task) }}</span></td>
+        <td data-label="阶段计数" class="stage-counts">{{ stageCount(task) }}</td>
+        <td data-label="发现 / 抓取">{{ formatNumber(task.discovered_count) }} / {{ formatNumber(task.fetched_count) }}</td>
+        <td data-label="成功 / 失败">{{ formatNumber(task.success_count) }} / <span :class="{ danger: task.failed_count > 0 }">{{ formatNumber(task.failed_count) }}</span></td>
+        <td data-label="Coze 执行"><span v-if="task.coze_execution_id || task.provider_task_id" class="mono">{{ task.coze_execution_id || task.provider_task_id }}</span><span v-else class="muted">-</span><span v-if="taskErrorCode(task)" class="cell-secondary danger">{{ taskErrorCode(task) }}</span></td>
+        <td data-label="创建时间">{{ formatDateTime(task.created_at) }}</td>
+        <td data-label="操作"><div class="inline-actions"><button class="icon-button" type="button" title="重试" aria-label="重试" :disabled="actionId === task.id || !retryableStatuses.includes(task.status)" @click="retryTask(task)"><RotateCcw :size="16" aria-hidden="true" /></button><button class="icon-button text-danger" type="button" title="取消" aria-label="取消" :disabled="actionId === task.id || !activeStatuses.includes(task.status)" @click="cancelTask(task)"><Ban :size="16" aria-hidden="true" /></button></div></td>
       </tr>
     </tbody></table></div></div>
   </AsyncState>

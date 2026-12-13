@@ -1,0 +1,97 @@
+@font-face {
+  font-family: Newsreader;
+  src: url('/fonts/newsreader-normal.woff2') format('woff2');
+  font-display: swap;
+}
+@font-face {
+  font-family: Newsreader;
+  src: url('/fonts/newsreader-italic.woff2') format('woff2');
+  font-style: italic;
+  font-display: swap;
+}
+
+:root {
+  --canvas: #f7f4ed;
+  --oat: #eae3d6;
+  --charcoal: #292722;
+  --clay: #b9512e;
+  --sage: #596550;
+  --bg: var(--canvas);
+  --surface: #fffefa;
+  --surface-muted: #f6f3ec;
+  --surface-strong: #ede8de;
+  --text: var(--charcoal);
+  --text-muted: #655f56;
+  --text-faint: #70685d;
+  --border: #ddd7cc;
+  --border-strong: #aba395;
+  --primary: #983f21;
+  --primary-hover: #7e3016;
+  --primary-soft: #f7e5d8;
+  --blue: #385971;
+  --blue-soft: #eaf0f3;
+  --amber: #88510c;
+  --amber-soft: #fff2d8;
+  --red: #a12318;
+  --red-soft: #fdecea;
+  --green: #395939;
+  --green-soft: #e8efe1;
+  --serif: Newsreader, Georgia, 'Songti SC', 'Noto Serif CJK SC', STSong, serif;
+  --sans: 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
+  --mono: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+  --gap: 8px;
+  --inset: clamp(16px, 2.2vw, 36px);
+  --gutter: clamp(22px, 6vw, 104px);
+  --measure: 1376px;
+  --radius: 10px;
+  --rule: 1px solid var(--border);
+  --shadow: 0 16px 56px #3328151c;
+  --ease: cubic-bezier(0.22, 0.76, 0.23, 1);
+  --quick: 180ms;
+  --enter: 540ms;
+  --focus: #984021;
+  color: var(--text);
+  background: var(--bg);
+  font-family: var(--sans);
+  text-rendering: optimizeLegibility;
+}
+
+:root :focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 3px;
+}
+:root :disabled {
+  cursor: not-allowed;
+}
+::selection {
+  color: var(--charcoal);
+  background: #f2cbb2;
+}
+button,
+a {
+  touch-action: manipulation;
+  transition:
+    background var(--quick),
+    color var(--quick),
+    transform var(--quick) var(--ease);
+}
+button:not(:disabled):active {
+  transform: translateY(1px);
+}
+@keyframes arrive {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  html {
+    scroll-behavior: smooth;
+  }
+  details[open] > :not(summary),
+  .state-panel,
+  .modal-dialog,
+  .chat-filters {
+    animation: arrive var(--enter) var(--ease);
+  }
+}

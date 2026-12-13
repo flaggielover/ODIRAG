@@ -3,7 +3,9 @@ import {
   Activity,
   BellRing,
   BookOpenText,
-  Bot,
+  Search,
+  History,
+  Settings,
   ChevronLeft,
   ClipboardCheck,
   DatabaseZap,
@@ -18,18 +20,34 @@ import {
   ServerCog,
   X,
 } from '@lucide/vue'
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
 
 import { api } from '@/api/resources'
 import type { HealthResponse } from '@/api/types'
 import { auth } from '@/auth/state'
+import Wordmark from '@/components/Wordmark.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 
+defineEmits<{ commands: [] }>()
 const route = useRoute()
 const router = useRouter()
 const mobileOpen = ref(false)
 const collapsed = ref(false)
+const openButton = ref<HTMLButtonElement>()
+const closeButton = ref<HTMLButtonElement>()
+const mobile = matchMedia('(max-width:820px)')
+function dismissNav() {
+  mobileOpen.value = false
+}
+watch(
+  mobileOpen,
+  (open) => {
+    if (mobile.matches) (open ? closeButton : openButton).value?.focus({ preventScroll: true })
+  },
+  { flush: 'post' },
+)
+watch(() => route.fullPath, dismissNav)
 const health = ref<HealthResponse | null>(null)
 
 const groups = [
@@ -38,7 +56,14 @@ const groups = [
     items: [{ to: '/', label: '仪表盘', icon: Gauge }],
   },
   {
-    label: '内容管理',
+    label: '智能检索',
+    items: [
+      { to: '/chat', label: '问答与证据', icon: MessageSquareText },
+      { to: '/history', label: '对话历史', icon: History },
+    ],
+  },
+  {
+    label: '知识库',
     items: [
       { to: '/sources', label: '来源', icon: RadioTower },
       { to: '/source-discovery', label: '来源发现', icon: SearchCheck },
@@ -46,10 +71,6 @@ const groups = [
       { to: '/documents', label: '文档', icon: BookOpenText },
       { to: '/reviews', label: '人工审核', icon: ClipboardCheck },
     ],
-  },
-  {
-    label: '智能检索',
-    items: [{ to: '/chat', label: '问答与证据', icon: MessageSquareText }],
   },
   {
     label: '质量工程',
@@ -62,6 +83,7 @@ const groups = [
     label: '系统运维',
     items: [
       { to: '/monitoring', label: '监控与告警', icon: ServerCog },
+      { to: '/settings', label: '设置与模型', icon: Settings },
       { to: '/activity', label: '反馈与日志', icon: Activity },
     ],
   },
@@ -71,14 +93,19 @@ const currentLabel = computed(() => String(route.meta.title ?? 'ODIRAG'))
 
 let healthTimer: number | undefined
 
-onMounted(async () => {
-  health.value = await api.health().catch(() => null)
+onMounted(() => {
+  mobile.addEventListener('change', dismissNav)
+  void api
+    .health()
+    .then((data) => (health.value = data))
+    .catch(() => null)
   healthTimer = window.setInterval(async () => {
     health.value = await api.health().catch(() => null)
   }, 60_000)
 })
 
 onUnmounted(() => {
+  mobile.removeEventListener('change', dismissNav)
   if (healthTimer !== undefined) window.clearInterval(healthTimer)
 })
 
@@ -90,15 +117,12 @@ async function signOut(): Promise<void> {
 
 <template>
   <div class="app-shell" :class="{ 'nav-collapsed': collapsed, 'mobile-nav-open': mobileOpen }">
-    <aside class="sidebar">
+    <aside class="sidebar" @keydown.esc="mobileOpen = false">
       <div class="brand-row">
-        <div class="brand-mark" aria-hidden="true"><Bot :size="21" /></div>
-        <div class="brand-copy">
-          <strong>ODIRAG</strong>
-          <span>管理控制台</span>
-        </div>
+        <Wordmark />
         <button
           class="icon-button sidebar-close"
+          ref="closeButton"
           type="button"
           title="关闭导航"
           aria-label="关闭导航"
@@ -114,6 +138,7 @@ async function signOut(): Promise<void> {
           <RouterLink
             v-for="item in group.items"
             :key="item.to"
+            :aria-label="item.label"
             :to="item.to"
             :title="collapsed ? item.label : undefined"
             @click="mobileOpen = false"
@@ -129,20 +154,22 @@ async function signOut(): Promise<void> {
           <BellRing :size="17" aria-hidden="true" />
           <StatusBadge :status="health?.status ?? 'unavailable'" />
         </div>
-        <button class="nav-action" type="button" @click="signOut">
+        <button class="nav-action" aria-label="退出登录" type="button" @click="signOut">
           <LogOut :size="18" aria-hidden="true" />
           <span>退出登录</span>
         </button>
       </div>
     </aside>
 
-    <button class="nav-scrim" type="button" aria-label="关闭导航" @click="mobileOpen = false" />
+    <button class="nav-scrim" tabindex="-1" type="button" aria-label="关闭导航" @click="mobileOpen = false" />
 
-    <div class="workspace">
+    <div class="workspace" :inert="mobileOpen">
       <header class="topbar">
         <div class="topbar-leading">
           <button
             class="icon-button mobile-menu"
+            ref="openButton"
+            :aria-expanded="mobileOpen"
             type="button"
             title="打开导航"
             aria-label="打开导航"
@@ -159,16 +186,19 @@ async function signOut(): Promise<void> {
           >
             <ChevronLeft :size="18" :class="{ rotate: collapsed }" aria-hidden="true" />
           </button>
-          <span class="topbar-title">{{ currentLabel }}</span>
+          <span class="topbar-title">工作台 / {{ currentLabel }}</span>
         </div>
         <div class="user-chip">
+          <button class="palette-trigger" aria-label="搜索命令" @click="$emit('commands')">
+            <Search :size="15" /><span>快捷操作</span><kbd>⌘ K</kbd>
+          </button>
           <span class="user-avatar">{{ auth.state.user?.username.slice(0, 1).toUpperCase() }}</span>
           <span>{{ auth.state.user?.username }}</span>
         </div>
       </header>
 
       <main class="page-content">
-        <RouterView />
+        <RouterView :key="route.path" />
       </main>
     </div>
   </div>
