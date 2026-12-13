@@ -1,109 +1,96 @@
 # ODIRAG
 
-## 中文简介
+**Enterprise-grade intelligent RAG platform for official documents.**
 
-ODIRAG（Official Document Intelligence and Retrieval-Augmented Generation，官方文档智能与检索增强生成平台）是一套面向政府公文、产业政策和企业知识库等高可信知识场景的企业级 RAG 系统。它将来源管理、网页采集、附件处理、内容解析、人工审核、版本治理、索引构建、混合检索、生成回答、证据校验和引用溯源整合为一条完整、可审计的生产流程。
+ODIRAG (Official Document Intelligence and Retrieval-Augmented Generation) answers questions from
+high-trust sources such as government notices and industrial policy, and it answers **only from
+verified evidence**. It covers the whole path from source registration and crawling to parsing,
+human review, versioning, indexing, hybrid retrieval, evidence-checked answers with citations,
+evaluation and operations. When the evidence is not enough, ODIRAG refuses with a typed reason
+instead of guessing. Every answer, refusal and error leaves a persisted trace.
 
-项目强调“有证据才回答”。系统通过 BM25 与向量检索召回候选内容，经过融合和重排序后判断证据是否充分：证据足够时生成带引用的回答，证据不足或问题超出知识库范围时安全拒答，避免将模型推测包装成事实。对于 RAG 问答，系统可以追踪检索候选、最终证据、引用来源和各处理阶段，便于审核、评测与故障定位。
+> **Technical whitepaper:** [`docs/whitepaper/dist/ODIRAG_2.0_Technical_Whitepaper_EN.pdf`](docs/whitepaper/dist/ODIRAG_2.0_Technical_Whitepaper_EN.pdf)
+> (35 pages, 27 diagrams, 5 charts). Shorter introductions are in
+> [`docs/whitepaper/intro/PROJECT_INTRODUCTIONS.md`](docs/whitepaper/intro/PROJECT_INTRODUCTIONS.md).
+> The whitepaper and the figures below describe the engineering baseline `883016d` (2026-12-12).
+> The Design 2.0 console (pull request #11) was merged after that baseline and is not yet
+> covered; product screenshots will be added once Design 2.0 is finalised.
 
-### 核心能力
+## Status
 
-- 官方信息源管理、自动采集、附件下载审计，以及面向 SSRF、DNS 和重定向风险的安全控制。
-- HTML、PDF、DOCX、XLSX、TXT 与 ZIP 元数据解析，支持清洗、去重、版本快照和内容血缘追踪。
-- BM25、向量检索、混合召回、RRF 融合与远程重排序，并保留完整检索 Trace。
-- 基于证据充分性的 Grounded RAG、证据绑定引用、安全拒答、反馈闭环和人工评测。
-- FastAPI、Celery、PostgreSQL、Redis、Qdrant、Vue 3 与 Nginx 组成的完整应用栈。
-- 可观测性、告警、备份恢复、不可变发布、事务恢复、可验证回滚、CI、SBOM 和供应链验证。
+| | |
+|---|---|
+| **ODIRAG 2.0** | Merged to `master`; at baseline `883016d` CI passed (2,214 backend tests on SQLite, 2,224 on PostgreSQL 16 + Redis 7, 87% statement-and-branch coverage; 62 Vitest tests and 10 Playwright journeys). **Not yet released or deployed.** |
+| **Last accepted deployment** | Release `v0.1.0-r6` (pre-2.0): single node, 8/8 application services healthy, 182 documents, 821 chunks, 60 parsed attachments, remote embedding, rerank and LLM providers. |
+| **Answer quality** | The latest 100-question Gold evaluation (pre-2.0, same corpus, run before the production embedding migration) was recorded as *partial*: all 10 out-of-scope questions were refused safely, but so were 32 of 90 answerable ones; the separate answer-quality guard failed. Healthy services do not mean good answers; this gap is open. |
+| **Architecture** | Single-node recovery (backups, point-in-time recovery, verified rollback), not high availability. |
 
-项目已经完成基础设施、灾难恢复、监控告警、发布回滚等主要生产工程阶段，并通过当前公网 HTTPS 验收。各阶段均以真实执行证据记录，当前生产就绪结论及持续边界见 [`PRODUCTION_READINESS_REPORT.md`](PRODUCTION_READINESS_REPORT.md)。
+Capabilities carry one of four statuses throughout the documentation: **on by default** (default
+runtime path), **off by default** (implemented and tested, not switched on), **not validated in a real
+environment**, and **planned**.
 
-## Current Production Status
+## What it does
 
-- Engineering acceptance: Phase 1-5 and `PRODUCTION_READINESS=PASS-LIVE` at
-  <https://rag.suzheodirag.top/>.
-- Runtime: release `v0.1.0-r6`, 8/8 application services healthy, with 182 documents,
-  821 chunks, 60 parsed attachments, and both active/rollback Qdrant collections retained.
-- Live provider path: Bailian `text-embedding-v4` at 1536 dimensions, hybrid BM25/vector
-  retrieval, Cohere `rerank-v3.5`, and DeepSeek `deepseek-v4-flash` grounded answers/refusal.
-- Engineering regression: 531 backend tests plus the recorded frontend, static, container,
-  Compose, Nginx, and workflow checks.
-- Quality boundary: the latest 100-question Gold evaluation is
-  `GOLD_EVALUATION_QUALITY=PARTIAL` and `QUALITY_GUARD=FAIL-LIVE-QUALITY`; production health
-  and provider acceptance do not erase the documented answer-quality gaps.
-- Architecture boundary: the accepted deployment is single-node recovery, not high availability.
+| Area | Highlights | Status |
+|---|---|---|
+| Ingestion | Registered sources, crawler hardened against server-side request forgery (SSRF): public addresses only, DNS re-checked on redirects, streamed size limits; HTML, PDF, DOCX, XLSX, text and ZIP-metadata parsers; exact and SimHash de-duplication; immutable document versions with lineage | On by default |
+| Review | Rule filter, LLM review with a versioned prompt and strict schema, manual review in the console; a document waits rather than being auto-approved when the model is unavailable | On by default |
+| Indexing | Heading-aware chunks with stable, versioned IDs; Qdrant vectors and a BM25 snapshot derived from PostgreSQL and rebuildable | On by default |
+| Retrieval | BM25 + vector search fused by Reciprocal Rank Fusion, validated reranking with a fail-open or fail-closed policy, no silent single-channel fallback | On by default |
+| Answers | Evidence-sufficiency gate, grounding (official, current, non-conflicting sources), extractive answers by default, optional LLM answers bound to selected chunk IDs, citations rebuilt from stored records, typed refusals | On by default |
+| Structured questions | Deterministic routing to fixed SQL templates (never model-written SQL), or SQL + RAG | On by default |
+| Evaluation | Asynchronous runs on the production chat path with checkpoints, leases and resumption; experiments and regression comparison; Benchmark V2 leakage-aware splits and self-checks | On by default (Benchmark V2 test split not yet annotated) |
+| Operations | Request IDs, 15 Prometheus metric families, readiness probes, structured errors, 33 Prometheus alert rules, in-app alerts, backup and point-in-time recovery (PITR) scripts, immutable releases with SPDX software bills of materials (SBOMs), transactional deploy and rollback | On by default |
+| Data governance | Inventory, classification and hash-based withholding of restricted corpus text, with byte-exact local restore for authorised use | On by default |
+| Research Preview | Claim-level answer verification, adaptive retrieval, policy intelligence (dates, validity, repeal) | Off by default |
+| Prompt-injection screening | Untrusted-content policy for retrieved text (observe / experimental enforce modes) | Off by default |
 
-Evidence: [`Production readiness`](PRODUCTION_READINESS_REPORT.md) ·
-[`Architecture`](ARCHITECTURE.md) · [`Evaluation`](EVALUATION.md) ·
-[`Deployment`](DEPLOYMENT.md) · [`Security`](SECURITY.md)
+ODIRAG is an engineering project. *Research Preview* is a release stage, not an academic
+programme: merged, tested features that stay off until they are validated in a real environment.
+Benchmarks and offline experiments are quality-assurance tools for deciding what to enable.
 
-## English Overview
+## Architecture
 
-ODIRAG is an Official Document Intelligence and Retrieval-Augmented Generation platform. It
-implements the complete path from source management and crawling through parsing, review,
-versioning, indexing, hybrid retrieval, grounded answers, citations, feedback, evaluation,
-experiments, observability, and a Vue management console.
+```text
+Vue 3 console ─▶ Nginx ─▶ FastAPI (88 routes) ─┬─▶ PostgreSQL 16  source of truth (27 tables, 15 migrations)
+                                               ├─▶ Redis 7        cache, rate limits, Celery broker/results
+Celery worker + beat ── same services ─────────┼─▶ Qdrant         derived vectors
+                                               ├─▶ BM25 snapshot  derived keyword index
+                                               └─▶ Providers      embedding · rerank · LLM (behind protocols)
+```
 
-Implementation history is maintained in
-[`IMPLEMENTATION_STATUS.md`](IMPLEMENTATION_STATUS.md); current live-production acceptance and
-operational boundaries are maintained in
-[`PRODUCTION_READINESS_REPORT.md`](PRODUCTION_READINESS_REPORT.md). Evidence is explicitly
-classified as local, CI, live, historical, partial, blocked, or unverified.
+Routers call application services, services call domain logic, and only repositories and provider
+adapters touch infrastructure. See [`ARCHITECTURE.md`](ARCHITECTURE.md) and chapter 2 of the
+whitepaper.
 
-## One-Command Demo
+## One-command demo
 
 Prerequisite: Docker Engine with Docker Compose v2.
-
-```powershell
-.\scripts\start_demo.ps1
-```
 
 ```bash
 sh scripts/start_demo.sh
 ```
 
-The command builds and starts PostgreSQL, Redis, Qdrant, the FastAPI backend, Celery worker and
-scheduler, the Vue frontend, and Nginx. The API container applies Alembic migrations, then the demo
-initializer seeds records and reindexes approved demo documents through the authenticated live
-API. Demo retrieval uses deterministic embeddings and reranking with real Qdrant storage.
+```powershell
+.\scripts\start_demo.ps1
+```
 
-Development/demo credentials are configured locally through `ODIRAG_ADMIN_PASSWORD`. Any bundled
-default is for localhost-only development and is not the public deployment credential. Production
-credentials are never stored in this repository.
+This builds and starts PostgreSQL, Redis, Qdrant, the FastAPI backend, the Celery worker and
+scheduler, the Vue console and Nginx. The API container applies Alembic migrations; the demo
+initializer then seeds records and re-indexes the approved demo documents through the
+authenticated API. Demo retrieval uses deterministic embeddings and reranking with real Qdrant
+storage, so runs are reproducible.
 
-- UI: `http://127.0.0.1:8080`
+- Console: `http://127.0.0.1:8080`
 - API docs: `http://127.0.0.1:8000/api/docs`
 - Health: `http://127.0.0.1:8000/api/system/health`
 
-The one-command workflow is a development/demo environment and has been exercised locally. Current
-hardened images are built and verified by CI and are deployed in the accepted `v0.1.0-r6`
-production release. Production acceptance does not make the root demo Compose topology equivalent
-to production.
+The demo administrator password is set locally through `ODIRAG_ADMIN_PASSWORD`; any bundled
+default is for localhost development only. Production credentials are never stored in this
+repository. The demo stack is a development environment: it does not reproduce the production
+ingress, monitoring, backup or release workflow in [`deploy/production`](deploy/production).
 
-## Implemented Capabilities
-
-- YAML source definitions, CRUD/connectivity APIs, adapter registry, pagination, attachments, and
-  idempotent crawl persistence.
-- Content-gap driven source-pool expansion: Brave candidate discovery, official-domain validation,
-  same-site column discovery, bounded trial crawl, quality scoring, manual approval, explicit
-  activation, durable stage events, retry compensation, and discovery metrics.
-- SSRF-resistant URL/DNS/redirect policy, streamed download limits, atomic task claims, worker-loss
-  recovery, Celery late acknowledgements, and scheduled stale-task requeueing.
-- HTML, PDF, DOCX, XLSX, TXT, and ZIP metadata parsing; cleaning, exact/SimHash deduplication,
-  version snapshots, changed fields, and lineage.
-- Rule filtering, versioned prompts, Direct/Coze adapters, strict structured review, manual review,
-  and evidence-bound structured knowledge.
-- Heading-aware chunks, deterministic/remote embeddings, Redis/memory cache, Qdrant/memory vector
-  stores, BM25 snapshots, stable point IDs, stale-vector cleanup, and reindexing.
-- BM25/vector/hybrid/hybrid-rerank retrieval, metadata filters, RRF, debug traces, SQL/RAG/composite
-  routing, evidence/conflict/outdated checks, stored citations, and refusal.
-- Feedback conversion, verified evaluation datasets, real JSON/CSV/Markdown/chart reports,
-  isolated experiments, regression comparison, complete trace/lineage, metrics, and alerts.
-- Vue 3/TypeScript operations console for sources, crawling, documents, review, chat, evaluation,
-  experiments, monitoring, feedback, and authenticated session management.
-- Token rotation/revocation, shared Redis fixed-window rate limiting (memory only in tests), structured errors, production config
-  validation, a non-root backend container, migrations, CI, and one-command demo startup.
-
-## Host Development
+## Host development
 
 Backend:
 
@@ -122,34 +109,24 @@ npm ci
 npm run dev
 ```
 
-Place host-specific `ODIRAG_*` values in `backend/.env` or export them. Compose service names such
-as `postgres`, `redis`, and `qdrant` do not resolve from a host process; use `localhost` overrides.
-Deterministic local providers are explicitly test/demo implementations, not substitutes for a
-configured production model.
+Put host-specific `ODIRAG_*` values in `backend/.env` or export them; Compose service names such
+as `postgres`, `redis` and `qdrant` do not resolve from the host, so use `localhost` overrides.
+Deterministic providers are for tests and demos only: staging and production settings refuse to
+start with them, with a weak signing key, with debug enabled, with a plaintext admin password or
+with rate limiting off.
 
-The synchronous Coze crawl integration uses the unprefixed deployment variables
-`COZE_ENABLED`, `COZE_LEGACY_API_URL`, `COZE_BATCH_API_URL`, `COZE_API_TOKEN`,
-`COZE_DEFAULT_CONTRACT`, `COZE_TIMEOUT_SECONDS`, and `COZE_MAX_RETRIES`. Existing
-`ODIRAG_COZE_*` aliases remain accepted for compatibility. Do not configure a workflow ID or a
-remote polling interval for the current `coze.site/run` contract. After publishing the separate
-batch deployment, run the bounded authenticated acceptance check:
+Optional integrations need separately supplied credentials and approved network access:
 
-```powershell
-python scripts/live_accept_coze_batch.py --source-column-id <column_id>
-```
+- **Coze crawl workflow:** `COZE_ENABLED`, `COZE_LEGACY_API_URL`, `COZE_BATCH_API_URL`,
+  `COZE_API_TOKEN`, `COZE_DEFAULT_CONTRACT`, `COZE_TIMEOUT_SECONDS`, `COZE_MAX_RETRIES`
+  (`ODIRAG_COZE_*` aliases are accepted). Build notes:
+  [`docs/COZE_BATCH_WORKFLOW_BUILD_SPEC.md`](docs/COZE_BATCH_WORKFLOW_BUILD_SPEC.md); bounded live
+  check: `python scripts/live_accept_coze_batch.py --source-column-id <column_id>`.
+- **Source discovery:** `ODIRAG_SOURCE_DISCOVERY_PROVIDER=brave` with
+  `ODIRAG_SOURCE_DISCOVERY_API_KEY`. Without a key the API returns a structured *unavailable*
+  error; it never falls back to fixture candidates.
 
-When its live preflight passes, the command queues a real 5-article/1-page batch task through the API
-and prints only a redacted count summary. `batch_workflow_not_published` exits before task creation
-and is an explicit unverified state, not a successful integration result. Full node construction instructions are in
-[`docs/COZE_BATCH_WORKFLOW_BUILD_SPEC.md`](docs/COZE_BATCH_WORKFLOW_BUILD_SPEC.md).
-
-Autonomous source discovery uses Brave Search when `ODIRAG_SOURCE_DISCOVERY_PROVIDER=brave` and
-`ODIRAG_SOURCE_DISCOVERY_API_KEY` is configured. The API returns a structured unavailable error
-when the credential is absent; it does not fall back to fixture candidates. Production settings
-reject deterministic embeddings/reranking, memory caches/vector stores, and deterministic source
-discovery.
-
-## Quality Checks
+## Quality checks
 
 ```bash
 cd backend
@@ -157,60 +134,65 @@ python -m ruff check app tests
 python -m black --check app tests
 python -m mypy app
 python -m pytest --cov=app --cov-report=term-missing
+```
 
-cd ../frontend
+```bash
+cd frontend
 npm run lint
 npm run type-check
 npm test
 npm run build
 ```
 
-The lightweight authenticated load test is `scripts/load_test.py`. Performance goals are search
-P95 below 1.5 s, chat P95 below 5 s, and DB P95 below 300 ms, but they are goals only. Actual local
-measurements are recorded in `IMPLEMENTATION_STATUS.md` and must not be treated as production SLA
-evidence.
+CI runs these on pushes to `master` and on every pull request, plus Playwright journeys, a migration smoke test, a
+PostgreSQL 16 + Redis 7 integration suite (on backend pull requests), Compose and Nginx validation, a release-transaction
+fault-injection test and container builds. Version tags run the release gate (hash-locked
+dependencies, `npm audit`, digest and attestation checks, SPDX SBOM). Test counts measure how much
+behaviour is pinned down, not answer quality, which is evaluated separately.
+
+`scripts/load_test.py` is a lightweight authenticated load test. Its targets (search P95 < 1.5 s,
+chat P95 < 5 s, database P95 < 300 ms) are goals, not a production SLA.
 
 ## Documentation
 
-- [`ARCHITECTURE.md`](ARCHITECTURE.md): boundaries, runtime flow, reliability, and data ownership.
-- [`API.md`](API.md): authentication, errors, routes, filters, search, and chat contracts.
-- [`EVALUATION.md`](EVALUATION.md): current 100-question Gold evaluation, quality gate, artifacts,
-  and historical deterministic smoke evidence.
-- [`EXPERIMENTS.md`](EXPERIMENTS.md): isolated variants and regression workflow.
-- [`DEPLOYMENT.md`](DEPLOYMENT.md): Compose, migrations, data, backup, and production gate.
-- [`SECURITY.md`](SECURITY.md): implemented controls, residual risks, and secret handling.
-- [`CONTRIBUTING.md`](CONTRIBUTING.md): development and verification rules.
-- [`ROADMAP.md`](ROADMAP.md): remaining answer-quality, high-availability, scaling, and operational
-  hardening work.
-- [`docs/learning/`](docs/learning/): module learning routes and defense material.
+| Topic | Documents |
+|---|---|
+| Overview | [Technical whitepaper](docs/whitepaper/dist/ODIRAG_2.0_Technical_Whitepaper_EN.pdf) · [whitepaper sources and diagram library](docs/whitepaper/README.md) |
+| Design | [`ARCHITECTURE.md`](ARCHITECTURE.md) · [`API.md`](API.md) · [`docs/v2/`](docs/v2/) (ODIRAG 2.0 design records, decision log, final stabilisation report) |
+| Quality | [`EVALUATION.md`](EVALUATION.md) · [`EXPERIMENTS.md`](EXPERIMENTS.md) · [`docs/research/`](docs/research/) (Research Preview reports) |
+| Operations | [`DEPLOYMENT.md`](DEPLOYMENT.md) · [`runbooks/`](runbooks/) · [`PRODUCTION_READINESS_REPORT.md`](PRODUCTION_READINESS_REPORT.md) |
+| Security and data | [`SECURITY.md`](SECURITY.md) · [`docs/governance/DATA_GOVERNANCE.md`](docs/governance/DATA_GOVERNANCE.md) |
+| Project | [`ROADMAP.md`](ROADMAP.md) · [`CHANGELOG.md`](CHANGELOG.md) · [`CONTRIBUTING.md`](CONTRIBUTING.md) · [`IMPLEMENTATION_STATUS.md`](IMPLEMENTATION_STATUS.md) |
 
-## Repository Map
+Some historical reports and learning material are written in Chinese.
+
+## Repository map
 
 ```text
 backend/              FastAPI app, Alembic migrations, domain modules, tests
 frontend/             Vue 3 + TypeScript operations console
-config/               crawler, filter, prompt, and chunking configuration
-data/                 curated demo inputs and ignored generated artifacts
+config/               crawler, filter, prompt and chunking configuration
+data/                 curated demo inputs and ignored generated artefacts
+deploy/               local and single-node production topologies, monitoring
 deployment/           container entrypoint, demo initializer, Nginx configuration
-docs/learning/        implementation-specific learning and defense material
-scripts/              startup, seed, experiment, BM25, and load-test commands
-.github/workflows/    CI quality, migration, frontend, and container checks
+runbooks/             deployment, rollback, backup, recovery and incident procedures
+scripts/              startup, seed, evaluation, governance, performance and load-test commands
+docs/                 design records, Research Preview test reports, governance and the whitepaper
+.github/workflows/    CI, PostgreSQL integration, release and production deploy workflows
 ```
 
-## Known Limits
+## Known limits
 
-The one-command local Docker demo is a reference development environment; it does not reproduce
-the complete production ingress, monitoring, backup/restore, disaster-recovery, or immutable
-release workflow. Accepted live-production evidence and current operational boundaries are
-recorded in [`PRODUCTION_READINESS_REPORT.md`](PRODUCTION_READINESS_REPORT.md). The accepted
-production provider chain uses Bailian embeddings, Cohere reranking, and DeepSeek grounded
-generation. Reproducing that chain elsewhere, or enabling optional Brave/government-site
-integrations, requires separately supplied credentials and approved network access. Redis-backed
-rate limiting is the non-test default and fails closed when Redis is unavailable. Attachment
-parsing is accepted for 60 files, but unsupported legacy/source cases and production OCR remain
-open boundaries. Production remains single-node rather than highly available. Source-discovery and
-attachment fetching support trusted DNS plus pinned transports; other outbound paths should still
-be paired with network egress controls. See [`ROADMAP.md`](ROADMAP.md) for future work.
+- ODIRAG 2.0 has not been released or deployed; Research Preview components are off by default
+  and have not been validated with real models or a human-annotated test set.
+- The lexical evidence gate is the main source of false refusals.
+- No OCR engine is bundled for scanned PDFs (the interface exists).
+- Alertmanager has an internal receiver only; no external notification channel is configured.
+- Production is single-node recovery, not high availability.
+- Git history still contains corpus text withdrawn from the current tree; rewriting it is an
+  owner decision pending legal review.
+
+See [`ROADMAP.md`](ROADMAP.md) and chapter 14 of the whitepaper for next steps.
 
 ## License
 

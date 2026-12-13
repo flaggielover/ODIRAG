@@ -1,0 +1,1247 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"/>
+<title>ODIRAG — Enterprise-grade Intelligent RAG Platform</title>
+<meta name="author" content="ODIRAG project"/>
+<meta name="description" content="ODIRAG 2.0 Technical Whitepaper"/>
+<meta name="keywords" content="RAG, retrieval-augmented generation, FastAPI, Qdrant, evidence, policy"/>
+<style>/* ODIRAG 2.0 whitepaper — print stylesheet for WeasyPrint.
+   Restrained, high-contrast, single column; one accent (tech blue). */
+
+@page {
+  size: A4;
+  margin: 17mm 16mm 16mm 16mm;
+  @top-left {
+    content: "ODIRAG 2.0 · Technical Whitepaper";
+    font: 500 7.5pt Inter, sans-serif; color: #98A2B3; letter-spacing: 0.02em;
+    vertical-align: bottom; padding-bottom: 4mm;
+  }
+  @top-right {
+    content: string(chapter, start);
+    font: 500 7.5pt Inter, sans-serif; color: #98A2B3;
+    vertical-align: bottom; padding-bottom: 4mm;
+  }
+  @bottom-left {
+    content: "Baseline 883016d · December 2026";
+    font: 400 7.5pt Inter, sans-serif; color: #98A2B3;
+    vertical-align: top; padding-top: 4mm;
+  }
+  @bottom-right {
+    content: counter(page);
+    font: 600 8pt Inter, sans-serif; color: #344054;
+    vertical-align: top; padding-top: 4mm;
+  }
+}
+@page cover { margin: 0; @top-left { content: none } @top-right { content: none }
+  @bottom-left { content: none } @bottom-right { content: none } }
+@page toc { @top-right { content: none } }
+
+html { font-family: Inter, "Helvetica Neue", Arial, sans-serif; font-size: 8.9pt;
+  line-height: 1.47; color: #1D2939;
+  font-feature-settings: "cv11", "ss01"; }
+body { margin: 0; }
+code, .mono { font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace; font-size: 0.86em;
+  color: #0B1220; background: #F2F4F7; padding: 0.05em 0.3em; border-radius: 3px; }
+pre { font-family: "JetBrains Mono", monospace; font-size: 7.8pt; line-height: 1.5;
+  background: #F7F8FA; border: 0.5pt solid #E4E7EC; border-radius: 6px; padding: 3mm 4mm;
+  white-space: pre-wrap; page-break-inside: avoid; }
+pre code { background: none; padding: 0; font-size: inherit; }
+a { color: #1D4ED8; text-decoration: none; }
+strong { font-weight: 600; color: #0B1220; }
+
+/* ---------- cover ---------- */
+.cover { page: cover; height: 297mm; box-sizing: border-box; padding: 34mm 24mm 20mm 24mm;
+  position: relative; background: #FFFFFF; page-break-after: always; }
+.cover-mark { font: 700 11pt Inter; letter-spacing: 0.32em; color: #2563EB; }
+.cover-rule { width: 18mm; height: 1.2mm; background: #2563EB; margin: 7mm 0 16mm 0;
+  border-radius: 1mm; }
+.cover-title { font: 700 34pt/1.12 Inter; color: #0B1220; letter-spacing: -0.02em; margin: 0;
+  bookmark-level: none; string-set: none; }
+.cover-sub { font: 500 15pt Inter; color: #344054; margin: 7mm 0 0 0; }
+.cover-lede { font: 400 10.5pt/1.6 Inter; color: #475467; max-width: 128mm; margin: 12mm 0 0 0; }
+.cover-meta { display: grid; grid-template-columns: 24mm 1fr; row-gap: 2.6mm; margin: 22mm 0 0 0;
+  font-size: 9pt; max-width: 140mm; }
+.cover-meta dt { color: #98A2B3; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em;
+  font-size: 7.5pt; padding-top: 0.6mm; }
+.cover-meta dd { margin: 0; color: #1D2939; }
+.cover-foot { position: absolute; left: 24mm; bottom: 20mm; font: 500 8pt Inter; color: #98A2B3; }
+
+/* ---------- contents ---------- */
+.toc { page: toc; page-break-after: always; }
+.toc-head { font: 700 20pt Inter; color: #0B1220; margin: 0 0 8mm 0; bookmark-level: 1;
+  bookmark-label: "Contents"; }
+.toc ul { list-style: none; margin: 0; padding: 0; columns: 2; column-gap: 9mm; }
+.toc li { break-inside: avoid; }
+.toc li a { display: block; position: relative; padding-right: 7mm; color: #1D2939; }
+.toc li a::after { content: target-counter(attr(href), page); position: absolute; right: 0; top: 0;
+  font-weight: 600; color: #344054; }
+.toc-1 { margin-top: 2.6mm; font-weight: 600; font-size: 9pt; break-after: avoid; }
+.toc-1 a { color: #0B1220 !important; }
+.toc-2 { margin-top: 0.7mm; font-size: 7.9pt; padding-left: 7mm; }
+.toc-2 a { color: #475467 !important; }
+.toc-num { display: inline-block; width: 7mm; color: #2563EB; font-weight: 600; }
+.toc-2 .toc-num { width: 10mm; color: #98A2B3; font-weight: 500; }
+.toc .badge { font-size: 6.2pt; margin-left: 1.5mm; vertical-align: 1pt; }
+
+/* ---------- headings ---------- */
+h1 { font: 700 18pt/1.2 Inter; color: #0B1220; letter-spacing: -0.015em; margin: 9mm 0 4mm 0;
+  padding-top: 5mm; border-top: 0.8pt solid #0B1220; string-set: chapter attr(data-title); bookmark-level: 1;
+  bookmark-label: attr(data-label); }
+.chapter:first-child h1:first-child { page-break-before: auto; }
+h1 .h-num { display: block; font: 600 9pt Inter; color: #2563EB; letter-spacing: 0.14em;
+  margin-bottom: 2.4mm; }
+h1 .h-num::before { content: "CHAPTER "; }
+h2 { font: 650 11.6pt/1.3 Inter; font-weight: 600; color: #0B1220; margin: 5.5mm 0 2mm 0;
+  bookmark-level: 2; bookmark-label: attr(data-label); page-break-after: avoid; }
+h2 .h-num { color: #2563EB; margin-right: 2.6mm; font-weight: 600; }
+h3 { font: 600 9.4pt/1.35 Inter; color: #0B1220; margin: 3.6mm 0 1.2mm 0; page-break-after: avoid;
+  bookmark-level: none; }
+p { margin: 0 0 2.6mm 0; orphans: 3; widows: 3; text-align: left; hyphens: manual; }
+ul, ol { margin: 0 0 3mm 0; padding-left: 5mm; }
+li { margin-bottom: 1mm; }
+li::marker { color: #2563EB; }
+
+/* lead paragraph under a chapter title */
+.lede { font-size: 10.4pt; line-height: 1.5; color: #344054; margin-bottom: 4mm; }
+
+/* ---------- figures ---------- */
+figure { margin: 3mm 0 4mm 0; page-break-inside: avoid; break-inside: avoid; }
+figure img { width: 156.6mm; display: block; margin: 0 auto; }
+figure.chart img { width: 153mm; }
+figure.narrow img { width: 149.6mm; margin: 0 auto; }
+figcaption { margin-top: 2.4mm; font-size: 8pt; line-height: 1.45; color: #475467;
+  border-top: 0.5pt solid #E4E7EC; padding-top: 2mm; }
+.fig-no { font-weight: 700; color: #2563EB; margin-right: 2mm; }
+.fig-title { font-weight: 600; color: #0B1220; }
+.fig-title::after { content: ". "; }
+.fig-cond { display: block; margin-top: 1mm; color: #667085; }
+.fig-cond b { font-weight: 600; color: #475467; }
+
+/* ---------- tables ---------- */
+table { width: 100%; border-collapse: collapse; margin: 2mm 0 4.5mm 0; font-size: 8.1pt;
+  line-height: 1.4; }
+tr { page-break-inside: avoid; }
+thead { display: table-header-group; }
+thead th { text-align: left; font-weight: 600; color: #0B1220; background: #F2F4F7;
+  padding: 1.8mm 2.4mm; border-bottom: 0.6pt solid #D0D5DD; }
+tbody td { padding: 1.6mm 2.4mm; border-bottom: 0.5pt solid #EAECF0; vertical-align: top; }
+tbody tr:last-child td { border-bottom: 0.6pt solid #D0D5DD; }
+td code, th code { font-size: 0.9em; }
+
+/* ---------- callouts ---------- */
+.note, .boundary, .verified, .example { border-radius: 6px; padding: 3mm 4mm; margin: 3mm 0 4mm 0;
+  font-size: 8.8pt; line-height: 1.5; page-break-inside: avoid; }
+.note { background: #F7F8FA; border: 0.5pt solid #E4E7EC; }
+.verified { background: #F6FEF9; border: 0.5pt solid #A6F4C5; }
+.boundary { background: #FFFCF5; border: 0.5pt solid #FEDF89; }
+.example { background: #F5F8FF; border: 0.5pt solid #C7D7FE; }
+.note p:last-child, .boundary p:last-child, .verified p:last-child, .example p:last-child { margin: 0; }
+.callout-head { display: block; font: 700 7.2pt Inter; letter-spacing: 0.06em; text-transform: uppercase;
+  margin-bottom: 1.2mm; }
+.verified .callout-head { color: #067647; }
+.boundary .callout-head { color: #B54708; }
+.note .callout-head { color: #475467; }
+.example .callout-head { color: #1D4ED8; }
+
+/* ---------- status badges ---------- */
+.badge { display: inline-block; font: 600 7pt/1 Inter; padding: 0.7mm 1.6mm 0.8mm 1.6mm;
+  border-radius: 8pt; border: 0.6pt solid; vertical-align: 0.5pt; white-space: nowrap; }
+.badge-live { color: #067647; background: #ECFDF3; border-color: #12B76A; }
+.badge-off { color: #B54708; background: #FFFAEB; border-color: #DC6803; }
+.badge-limited { color: #5925DC; background: #F4F3FF; border-color: #7A5AF8; }
+.badge-planned { color: #667085; background: #F9FAFB; border-color: #98A2B3; border-style: dashed; }
+
+/* ---------- key numbers ---------- */
+.kpis { display: flex; gap: 3mm; margin: 3mm 0 5mm 0; page-break-inside: avoid; }
+.kpi { flex: 1; border: 0.5pt solid #E4E7EC; border-radius: 6px; padding: 3mm 3.4mm; background: #FFFFFF; }
+.kpi b { display: block; font: 700 15pt/1.1 Inter; color: #0B1220; letter-spacing: -0.01em; }
+.kpi span { display: block; font-size: 7.6pt; line-height: 1.35; color: #475467; margin-top: 1.2mm; }
+
+.keep { page-break-inside: avoid; }
+.pagebreak { page-break-before: always; }
+.small { font-size: 8.4pt; color: #475467; }
+
+/* tabular figures only where numbers must line up (Inter's tabular set widens hyphens) */
+table, .kpi, .toc li a::after { font-variant-numeric: tabular-nums; }
+.keep { break-inside: avoid; page-break-inside: avoid; }
+.keep table { break-inside: avoid; }
+</style></head>
+<body>
+<section class="cover">
+  <div class="cover-mark">ODIRAG</div>
+  <div class="cover-rule"></div>
+  <h1 class="cover-title">Enterprise-grade<br/>Intelligent RAG Platform</h1>
+  <p class="cover-sub">ODIRAG 2.0 Technical Whitepaper</p>
+  <p class="cover-lede">Architecture, retrieval engineering, evidence-bound answers, policy
+  intelligence, security, data governance and automated quality assurance of ODIRAG 2.0.</p>
+  <dl class="cover-meta">
+    <dt>Baseline</dt><dd>master <code>883016d</code> (merge of pull request #9, 2026-12-12)</dd>
+    <dt>Scope</dt><dd>What is built, what is switched on by default, and what is not yet validated</dd>
+    <dt>Status</dt><dd>ODIRAG 2.0 has passed CI. It has not been released or deployed.</dd>
+  </dl>
+  <div class="cover-foot">Document 1.0 · baseline master 883016d · December 2026</div>
+</section>
+<section class="toc"><h1 class="toc-head unnumbered-head">Contents</h1><ul><li class="toc-1"><a href="#executive-summary"><span class="toc-num">1</span><span class="toc-text">Executive summary</span></a></li><li class="toc-2"><a href="#what-the-platform-does"><span class="toc-num">1.1</span><span class="toc-text">What the platform does</span></a></li><li class="toc-2"><a href="#how-to-read-status-in-this-document"><span class="toc-num">1.2</span><span class="toc-text">How to read status in this document</span></a></li><li class="toc-2"><a href="#sources-and-conventions"><span class="toc-num">1.3</span><span class="toc-text">Sources and conventions</span></a></li><li class="toc-1"><a href="#system-architecture"><span class="toc-num">2</span><span class="toc-text">System architecture</span></a></li><li class="toc-2"><a href="#the-whole-system-at-a-glance"><span class="toc-num">2.1</span><span class="toc-text">The whole system at a glance</span></a></li><li class="toc-2"><a href="#layers-and-dependency-direction"><span class="toc-num">2.2</span><span class="toc-text">Layers and dependency direction</span></a></li><li class="toc-2"><a href="#one-request-end-to-end"><span class="toc-num">2.3</span><span class="toc-text">One request, end to end</span></a></li><li class="toc-2"><a href="#deployment-topology"><span class="toc-num">2.4</span><span class="toc-text">Deployment topology</span></a></li><li class="toc-1"><a href="#from-question-to-answer"><span class="toc-num">3</span><span class="toc-text">From question to answer</span></a></li><li class="toc-2"><a href="#two-answer-modes"><span class="toc-num">3.1</span><span class="toc-text">Two answer modes</span></a></li><li class="toc-2"><a href="#structured-questions"><span class="toc-num">3.2</span><span class="toc-text">Structured questions</span></a></li><li class="toc-1"><a href="#ingestion-review-and-indexing"><span class="toc-num">4</span><span class="toc-text">Ingestion, review and indexing</span></a></li><li class="toc-1"><a href="#hybrid-retrieval-and-the-evidence-gate"><span class="toc-num">5</span><span class="toc-text">Hybrid retrieval and the evidence gate</span></a></li><li class="toc-2"><a href="#reranking-and-evidence-aggregation"><span class="toc-num">5.1</span><span class="toc-text">Reranking and evidence aggregation</span></a></li><li class="toc-1"><a href="#adaptive-retrieval"><span class="toc-num">6</span><span class="toc-text">Adaptive retrieval</span></a></li><li class="toc-1"><a href="#verified-answers-citations-and-refusal"><span class="toc-num">7</span><span class="toc-text">Verified answers, citations and refusal</span></a></li><li class="toc-2"><a href="#claim-level-verification"><span class="toc-num">7.1</span><span class="toc-text">Claim-level verification</span></a></li><li class="toc-2"><a href="#citations-and-traceability"><span class="toc-num">7.2</span><span class="toc-text">Citations and traceability</span></a></li><li class="toc-2"><a href="#refusal-and-uncertainty"><span class="toc-num">7.3</span><span class="toc-text">Refusal and uncertainty</span></a></li><li class="toc-1"><a href="#policy-intelligence"><span class="toc-num">8</span><span class="toc-text">Policy intelligence</span></a></li><li class="toc-1"><a href="#data-background-work-and-data-governance"><span class="toc-num">9</span><span class="toc-text">Data, background work and data governance</span></a></li><li class="toc-2"><a href="#where-state-lives"><span class="toc-num">9.1</span><span class="toc-text">Where state lives</span></a></li><li class="toc-2"><a href="#long-running-work-that-survives-restarts"><span class="toc-num">9.2</span><span class="toc-text">Long-running work that survives restarts</span></a></li><li class="toc-2"><a href="#data-governance-withdrawing-corpus-text"><span class="toc-num">9.3</span><span class="toc-text">Data governance: withdrawing corpus text</span></a></li><li class="toc-1"><a href="#quality-gates-and-operations"><span class="toc-num">10</span><span class="toc-text">Quality gates and operations</span></a></li><li class="toc-2"><a href="#automated-quality-gates"><span class="toc-num">10.1</span><span class="toc-text">Automated quality gates</span></a></li><li class="toc-2"><a href="#observability-error-handling-and-degradation"><span class="toc-num">10.2</span><span class="toc-text">Observability, error handling and degradation</span></a></li><li class="toc-1"><a href="#evaluation-as-a-quality-tool"><span class="toc-num">11</span><span class="toc-text">Evaluation as a quality tool</span></a></li><li class="toc-2"><a href="#evaluation-runs"><span class="toc-num">11.1</span><span class="toc-text">Evaluation runs</span></a></li><li class="toc-2"><a href="#a-benchmark-that-checks-itself"><span class="toc-num">11.2</span><span class="toc-text">A benchmark that checks itself</span></a></li><li class="toc-1"><a href="#security"><span class="toc-num">12</span><span class="toc-text">Security</span></a></li><li class="toc-2"><a href="#retrieved-text-is-untrusted"><span class="toc-num">12.1</span><span class="toc-text">Retrieved text is untrusted</span></a></li><li class="toc-1"><a href="#engineering-by-the-numbers"><span class="toc-num">13</span><span class="toc-text">Engineering by the numbers</span></a></li><li class="toc-2"><a href="#development-history"><span class="toc-num">13.1</span><span class="toc-text">Development history</span></a></li><li class="toc-2"><a href="#codebase-size-and-stack"><span class="toc-num">13.2</span><span class="toc-text">Codebase size and stack</span></a></li><li class="toc-2"><a href="#verified-performance-improvements"><span class="toc-num">13.3</span><span class="toc-text">Verified performance improvements</span></a></li><li class="toc-1"><a href="#current-boundaries-and-next-steps"><span class="toc-num">14</span><span class="toc-text">Current boundaries and next steps</span></a></li><li class="toc-2"><a href="#status-of-every-major-capability"><span class="toc-num">14.1</span><span class="toc-text">Status of every major capability</span></a></li><li class="toc-2"><a href="#recorded-technical-debt"><span class="toc-num">14.2</span><span class="toc-text">Recorded technical debt</span></a></li><li class="toc-2"><a href="#validation-that-needs-external-resources"><span class="toc-num">14.3</span><span class="toc-text">Validation that needs external resources</span></a></li><li class="toc-2"><a href="#sequencing"><span class="toc-num">14.4</span><span class="toc-text">Sequencing</span></a></li><li class="toc-1"><a href="#appendix"><span class="toc-num"></span><span class="toc-text">Appendix</span></a></li><li class="toc-2"><a href="#a-glossary"><span class="toc-num"></span><span class="toc-text">A. Glossary</span></a></li><li class="toc-2"><a href="#b-key-defaults"><span class="toc-num"></span><span class="toc-text">B. Key defaults</span></a></li><li class="toc-2"><a href="#c-reproducing-this-document"><span class="toc-num"></span><span class="toc-text">C. Reproducing this document</span></a></li></ul></section><main><div class="chapter" data-src="01_summary.md"><h1 id="executive-summary" data-label="1 Executive summary" data-title="Executive summary"><span class="h-num">1</span>Executive summary</h1>
+<p class="lede">ODIRAG is a full-stack platform for answering questions from official documents
+(Chinese government notices, industrial policy and similar high-trust sources) with evidence. It covers the
+whole path from source registration and crawling to parsing, human review, versioning, indexing,
+hybrid retrieval, evidence-checked answers with citations, evaluation and operations.</p>
+
+<p>The design rule is simple to state and demanding to build: <strong>answer only from verified evidence,
+and say so when the evidence is not enough.</strong> A refusal that names its reason is a correct result,
+not a failure, and every answer, refusal and error leaves a persisted trace of the documents
+retrieved, the passages used and the checks passed.</p>
+<p>ODIRAG 2.0 is the second major development cycle. It added six bodies of work, each a reviewed pull
+request: foundation work on reliability, security and performance; corpus data
+governance; a leakage-aware evaluation benchmark (Chapter 11); claim-level answer verification; adaptive
+retrieval; and policy-specific reasoning about issue dates, validity and repeal. The last three are
+a <strong>Research Preview</strong>, a release stage rather than an academic programme: merged, tested and
+documented, but off by default until validated in a real environment.</p>
+<div class="kpis">
+<div class="kpi"><b>2,214</b><span>backend tests passed in CI on the baseline commit (SQLite; 2,224 on PostgreSQL 16 + Redis 7)</span></div>
+<div class="kpi"><b>87%</b><span>backend coverage, statements and branches combined (20,918 statements)</span></div>
+<div class="kpi"><b>137</b><span>commits in six reviewed ODIRAG 2.0 pull requests</span></div>
+<div class="kpi"><b>27</b><span>tables behind 15 Alembic migrations; PostgreSQL is the source of truth</span></div>
+</div>
+
+<h2 id="what-the-platform-does" data-label="1.1 What the platform does" data-title="What the platform does"><span class="h-num">1.1</span>What the platform does</h2>
+<ul>
+<li><strong>Ingests official sources safely:</strong> a crawler hardened against server-side request forgery (SSRF); HTML, PDF, DOCX, XLSX, text and
+  ZIP-metadata parsers; de-duplication; immutable document versions with lineage.</li>
+<li><strong>Indexes only what a reviewer approved:</strong> heading-aware chunks with stable identities, embedded
+  into Qdrant (a vector database) and indexed for BM25 keyword search.</li>
+<li><strong>Retrieves through two channels:</strong> keyword (BM25) and semantic (vector) search merged by
+  position (Reciprocal Rank Fusion), optionally reordered by a reranker model, every step recorded.</li>
+<li><strong>Gates answers on evidence:</strong> an evidence-sufficiency gate and grounding rules decide whether to
+  answer; citations are rebuilt from stored records, never taken from model text.</li>
+<li><strong>Runs as an operable system:</strong> FastAPI, Celery, PostgreSQL, Redis, Qdrant, a Vue 3 console and
+  Nginx, with metrics and alerts, backup and point-in-time recovery, immutable releases with software bills of materials (SBOMs),
+  and transactional deploy and rollback.</li>
+</ul>
+<h2 id="how-to-read-status-in-this-document" data-label="1.2 How to read status in this document" data-title="How to read status in this document"><span class="h-num">1.2</span>How to read status in this document</h2>
+<p>Every capability carries one of four statuses, used consistently in text, tables and diagrams
+(solid lines and green marks for live paths; dashed lines and amber or violet marks otherwise).</p>
+<div class="keep">
+<table>
+<thead>
+<tr>
+<th>Status</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><span class="badge badge-live">On by default</span></td>
+<td>Implemented and on the default runtime path.</td>
+</tr>
+<tr>
+<td><span class="badge badge-off">Off by default</span></td>
+<td>Implemented and tested, but switched off by default or not called by the chat service.</td>
+</tr>
+<tr>
+<td><span class="badge badge-limited">Not validated in a real environment</span></td>
+<td>Implemented and accepted in review, but not yet validated in a real environment (a real model, real annotation or legal review).</td>
+</tr>
+<tr>
+<td><span class="badge badge-planned">Planned</span></td>
+<td>Not implemented. Roadmap only.</td>
+</tr>
+</tbody>
+</table>
+</div>
+<div class="boundary">
+<p><span class="callout-head">Current boundary</span>
+ODIRAG 2.0 is merged to master and passes CI. It has <strong>not</strong> been released or deployed. The last
+accepted deployment is release v0.1.0-r6 (pre-2.0): a single node, not highly available, serving
+182 documents and 821 chunks. The latest 100-question Gold evaluation on that corpus (run before
+the production embedding migration) was recorded as <em>partial</em>: all 10 out-of-scope questions were
+refused safely, but so were 32 of 90 answerable ones; the separate answer-quality guard failed.
+That gap is open.</p>
+</div>
+<h2 id="sources-and-conventions" data-label="1.3 Sources and conventions" data-title="Sources and conventions"><span class="h-num">1.3</span>Sources and conventions</h2>
+<p>All statements trace to source code, configuration, tests, CI logs or archived repository documents
+at baseline commit <code>883016d</code> (the merge of pull request #9 on 2026-12-12); the fact register (<code>FACT_CHECK.md</code>)
+lists the source of every number. Performance figures state their test conditions. Examples are
+synthetic and labelled <em>illustrative</em>; no restricted corpus text, document number or personal name
+is reproduced.</p></div>
+<div class="chapter" data-src="02_architecture.md"><h1 id="system-architecture" data-label="2 System architecture" data-title="System architecture"><span class="h-num">2</span>System architecture</h1>
+<p class="lede">ODIRAG is one backend codebase deployed as two kinds of process, an HTTP API and a
+Celery worker, around a single source of truth. Everything else (vectors, the keyword index,
+caches and queues) can be rebuilt.</p>
+
+<h2 id="the-whole-system-at-a-glance" data-label="2.1 The whole system at a glance" data-title="The whole system at a glance"><span class="h-num">2.1</span>The whole system at a glance</h2>
+<p><strong>The problem, and why the usual approach falls short.</strong> Question answering over official documents needs much more than search and
+generation: safe crawling, review and versioning, indexes consistent with what was approved, long
+jobs that survive restarts, and answers that can be explained after the fact. Prototype retrieval-augmented generation (RAG) stacks
+spread state across a vector database, files and process memory, so nothing can say which document
+version an answer came from.</p>
+<p><strong>The design.</strong> ODIRAG separates responsibilities along three lines:</p>
+<ul>
+<li><strong>One source of truth.</strong> PostgreSQL holds sources, crawl tasks, documents and versions, review
+  decisions, chunks, evaluation runs, query traces, feedback, lineage and alerts (27 tables, 15
+  Alembic migrations). Qdrant vectors and the BM25 snapshot are <em>derived</em> from relational chunks
+  with stable identities, so they are rebuilt rather than backed up.</li>
+<li><strong>The same services in two processes.</strong> FastAPI serves the console and API; the Celery worker
+  runs crawling, evaluation, source discovery and recovery sweeps with the same application
+  services, and Celery beat schedules the periodic ones.</li>
+<li><strong>Providers behind protocols.</strong> Embedding, reranking, vector store, cache and language model sit
+  behind small interfaces; <code>runtime.py</code> picks implementations from configuration, so development
+  runs deterministic local providers and production remote ones without touching business code.</li>
+</ul>
+<figure class="diagram" id="fig01"><img src="../diagrams/svg/fig01.svg" alt="ODIRAG global system architecture"/><figcaption><span class="fig-no">Figure 1</span><span class="fig-title">ODIRAG global system architecture</span><span class="fig-cap">Operators use the Vue console behind Nginx. The API and the Celery worker host the same application services; PostgreSQL is the source of truth, and Redis, Qdrant and the BM25 snapshot can be rebuilt from it. Research Preview modules are merged but off by default.</span></figcaption></figure>
+
+<p>The Vue 3 and TypeScript console has 14 views (dashboard, sources and source discovery, crawl
+tasks, review, documents, chat, evaluations, experiments, activity, monitoring and sign-in). The
+API exposes 88 route handlers; apart from sign-in, token refresh, health probes and the metrics
+endpoint, they require a JWT bearer token, and administrative routes require the admin role.</p>
+<h2 id="layers-and-dependency-direction" data-label="2.2 Layers and dependency direction" data-title="Layers and dependency direction"><span class="h-num">2.2</span>Layers and dependency direction</h2>
+<p>Routers translate HTTP into calls to application services; services orchestrate domain logic
+(crawler, parsers, chunking, retrieval, the RAG checks); only repositories and provider adapters
+touch infrastructure. Because dependencies point downwards only, the evaluation service drives
+exactly the chat path the API uses, and Research Preview modules sit beside production code with
+nothing on the default path depending on them.</p>
+<figure class="diagram" id="fig02"><img src="../diagrams/svg/fig02.svg" alt="Layered architecture and dependency direction" style="width: 146.2mm"/><figcaption><span class="fig-no">Figure 2</span><span class="fig-title">Layered architecture and dependency direction</span><span class="fig-cap">Dependencies point one way: routers call application services, services call domain logic, repositories and provider protocols, and only the bottom layer touches infrastructure. Names are the real packages under backend/app and frontend/src.</span></figcaption></figure>
+
+<figure class="diagram" id="fig03"><img src="../diagrams/svg/fig03.svg" alt="Core module dependencies" style="width: 146.2mm"/><figcaption><span class="fig-no">Figure 3</span><span class="fig-title">Core module dependencies</span><span class="fig-cap">Import relationships between the main backend modules, read from the source. EvaluationService drives the same ChatService the API uses; BM25RebuildService rebuilds the index the engine reads (dashed). From rag.verification the chat path uses only the lexical verifier and the shadow hook (empty by default); no research module is on the default path.</span></figcaption></figure>
+
+<h2 id="one-request-end-to-end" data-label="2.3 One request, end to end" data-title="One request, end to end"><span class="h-num">2.3</span>One request, end to end</h2>
+<p>The router authenticates and rate-limits; <code>ChatService</code> asks the query router whether the question
+is a structured count (a fixed SQL template, never model-written SQL), a retrieval question, or
+both. Retrieval runs and fuses both channels; the evidence gate and grounding decide what may be
+cited; the answer is assembled and checked. Whatever the outcome, a trace with per-stage status is
+written before the response leaves.</p>
+<figure class="diagram" id="fig04"><img src="../diagrams/svg/fig04.svg" alt="Frontend, API, services and infrastructure: one chat request"/><figcaption><span class="fig-no">Figure 4</span><span class="fig-title">Frontend, API, services and infrastructure: one chat request</span><span class="fig-cap">An authenticated chat request in the default hybrid-plus-rerank mode. Every call that leaves the process goes through a provider protocol, and every request, refusal and error included, ends with a persisted trace.</span></figcaption></figure>
+
+<h2 id="deployment-topology" data-label="2.4 Deployment topology" data-title="Deployment topology"><span class="h-num">2.4</span>Deployment topology</h2>
+<p>The <strong>development and demo stack</strong> (<code>docker-compose.yml</code>) starts eight services with one command,
+binds ports to loopback and uses deterministic embeddings and reranking for reproducible runs. The
+<strong>production stack</strong> (<code>deploy/production</code>) is single-node: TLS terminates on the host, application
+services sit on an edge network, data services on a private one, and monitoring is a separate
+Compose project. Releases are immutable images in GitHub Container Registry with SPDX-format SBOMs; deploy and rollback are
+transactional scripts that first recover any interrupted release.</p>
+<figure class="diagram" id="fig05"><img src="../diagrams/svg/fig05.svg" alt="Container and deployment topology"/><figcaption><span class="fig-no">Figure 5</span><span class="fig-title">Container and deployment topology</span><span class="fig-cap">Left: the one-command development stack (start script enables the ui and async profiles), eight services on loopback-only ports. Right: the accepted single-node production topology, with TLS on the host, edge and private networks and a separate monitoring project. Single-node recovery, not high availability; production still runs v0.1.0-r6.</span></figcaption></figure>
+
+<div class="verified">
+<p><span class="callout-head">Verified</span>
+CI on the baseline commit builds both images, runs the backend image as a non-root user in a smoke
+test, validates the Compose models and Nginx configuration, and runs a fault-injection test of the
+release transaction. The pre-2.0 release v0.1.0-r6 was accepted on a live single node with eight
+healthy application services.</p>
+</div>
+<div class="boundary">
+<p><span class="callout-head">Boundaries</span>
+The production design is single-node <em>recovery</em> (backups, point-in-time recovery, verified
+rollback), not high availability. ODIRAG 2.0 has not been deployed with this topology yet.</p>
+</div></div>
+<div class="chapter" data-src="03_answer_pipeline.md"><h1 id="from-question-to-answer" data-label="3 From question to answer" data-title="From question to answer"><span class="h-num">3</span>From question to answer</h1>
+<p class="lede">The chat path is a fixed sequence of stages. Each stage either passes evidence
+forward or ends the request with an explicit, typed outcome, and every stage reports its status
+into a persisted trace.</p>
+
+<h3>The problem</h3>
+<p>A retrieval-augmented generation (RAG) system retrieves passages and asks a language model to
+answer from them. The common failure is that it <em>answers anyway</em>: the model fills gaps with
+plausible text, cites passages that do not say what it says, or mixes an outdated rule with its
+replacement. For official documents a confident wrong answer is worse than none.</p>
+<h3>Why the usual approach falls short</h3>
+<p>A typical pipeline retrieves the top <em>k</em> passages, pastes them into a prompt and returns whatever
+the model writes. Relevance scores stand in for "enough evidence", the model's citations are
+trusted, and failures surface as exceptions or empty strings, with no record of <em>why</em>.</p>
+<h3>The ODIRAG design</h3>
+<p><code>ChatService</code> runs a typed stage sequence: <strong>routing → structured query → retrieval → rerank →
+evidence gate → evidence selection (grounding) → generation → citation validation → output safety
+→ answer validation → persistence</strong>. Three decisions follow:</p>
+<ol>
+<li><strong>Outcomes are first-class.</strong> A request ends as <em>answered</em>, <em>refused</em> or <em>error</em>. A refusal
+   carries reason codes and a fixed message (shown in Chinese) saying the question cannot be
+   answered reliably from verified evidence. Each stage reports ok, refused, degraded, skipped or
+   error.</li>
+<li><strong>Evidence decides, not scores.</strong> Scores only rank candidates. Whether evidence is <em>enough</em> is
+   decided by an evidence gate covering every aspect of the question, then by grounding rules on
+   authority, conflicts and newer versions (Chapter 5).</li>
+<li><strong>The model is never the authority on citations.</strong> In LLM mode the model may only cite chunk IDs
+   from the selected evidence; any other ID ends the request with a citation error, and the
+   displayed citation is rebuilt from the stored chunk record (Chapter 7).</li>
+</ol>
+<figure class="diagram" id="fig06"><img src="../diagrams/svg/fig06.svg" alt="End-to-end flow from question to answer" style="width: 146.2mm"/><figcaption><span class="fig-no">Figure 6</span><span class="fig-title">End-to-end flow from question to answer</span><span class="fig-cap">Each stage passes evidence forward or ends the request with a typed outcome; names are the enums in rag/outcome.py. In the default extractive mode the three LLM-only checks are recorded as skipped.</span></figcaption></figure>
+
+<h2 id="two-answer-modes" data-label="3.1 Two answer modes" data-title="Two answer modes"><span class="h-num">3.1</span>Two answer modes</h2>
+<table>
+<thead>
+<tr>
+<th>Mode</th>
+<th>What produces the answer</th>
+<th>Checks after evidence selection</th>
+<th>Status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Extractive (default)</td>
+<td>Quotes from the top three selected citations</td>
+<td>Citation, output-safety and answer validation are recorded as <em>skipped</em>: there is no generated text to check</td>
+<td><span class="badge badge-live">On by default</span></td>
+</tr>
+<tr>
+<td>LLM</td>
+<td>A language model, prompted with the selected evidence only</td>
+<td>Citation IDs must be in the selected evidence; output safety blocks unapproved links, images and raw HTML; the lexical answer verifier checks support</td>
+<td><span class="badge badge-live">On by default</span> when configured</td>
+</tr>
+</tbody>
+</table>
+<p>With the extractive default a fresh installation never shows unchecked model-written text. LLM
+answers are a configuration switch; the pre-2.0 v0.1.0-r6 deployment ran with remote embedding,
+rerank and language-model providers.</p>
+<h2 id="structured-questions" data-label="3.2 Structured questions" data-title="Structured questions"><span class="h-num">3.2</span>Structured questions</h2>
+<p>Counts over metadata ("how many notices did a department publish in a year?") are recognised by
+deterministic patterns and answered from fixed SQLAlchemy templates, never model-written SQL.
+Mixed questions run both the structured query and retrieval (<code>sql+rag</code>).</p>
+<div class="verified">
+<p><span class="callout-head">Verified</span>
+Stages, outcomes, failure categories and the refusal template live in <code>rag/outcome.py</code>, covered by
+tests that drive <code>ChatService</code> with stub providers, traces included. Evaluation calls the same
+<code>ChatService</code>, so it measures the production path, not a copy.</p>
+</div>
+<div class="boundary">
+<p><span class="callout-head">Boundaries</span>
+The lexical answer verifier is deliberately simple and only applies in LLM mode. Claim-level
+verification exists as Research Preview code and is not on this path (Chapter 7).</p>
+</div></div>
+<div class="chapter" data-src="04_ingestion.md"><h1 id="ingestion-review-and-indexing" data-label="4 Ingestion, review and indexing" data-title="Ingestion, review and indexing"><span class="h-num">4</span>Ingestion, review and indexing</h1>
+<p class="lede">Before a passage can be cited it has to come from a registered official source,
+survive parsing, cleaning and review, and be indexed with an identity that never changes.</p>
+
+<h3>The problem</h3>
+<p>Answer quality is bounded by corpus quality. Official sources repeat notices across pages, put the
+real content in PDF or spreadsheet attachments, revise documents in place and mix announcements
+with navigation noise. Without versions and approval, an index drifts from what anyone checked.</p>
+<h3>Why the usual approach falls short</h3>
+<p>Ad-hoc scripts download, split and embed in one pass. Re-runs duplicate or orphan vectors, no one
+can tell which page version a vector came from, and "approved for use" is not a state at all.</p>
+<h3>The ODIRAG design</h3>
+<ul>
+<li><strong>Safe acquisition.</strong> Crawl tasks run in the Celery worker against registered sources. The HTTP
+  client refuses non-public addresses (private, loopback, link-local, multicast, reserved),
+  re-validates DNS on every redirect and streams downloads with size limits (Chapter 12).</li>
+<li><strong>Parsing and cleaning.</strong> HTML, PDF, DOCX, XLSX, text and ZIP-metadata parsers sit behind one
+  registry; cleaners remove boilerplate; a canonical hash catches exact copies, and SimHash
+  fingerprints catch near-duplicates.</li>
+<li><strong>Versions and lineage.</strong> Each change creates an immutable document version; <code>data_lineage</code>
+  links source → crawl task → document version, so any chunk traces back to its page and fetch.</li>
+<li><strong>Review before use.</strong> A rule filter rejects obvious non-documents; a language model reviews the
+  rest against a versioned prompt with a strict output schema and extracts structured fields;
+  uncertain cases go to manual review in the console. If the model is unavailable, the document
+  waits in <em>pending LLM</em> instead of being approved by default.</li>
+<li><strong>Index only approved documents.</strong> Indexing splits approved documents into heading-aware chunks
+  (target 800 characters, minimum 160, maximum 1,200, overlap 120), embeds them into Qdrant and
+  rebuilds the BM25 snapshot. Stable, versioned chunk IDs make re-indexing idempotent, and
+  vectors for deleted chunks are removed.</li>
+</ul>
+<figure class="diagram" id="fig07"><img src="../diagrams/svg/fig07.svg" alt="Document import, parsing, chunking and index construction"/><figcaption><span class="fig-no">Figure 7</span><span class="fig-title">Document import, parsing, chunking and index construction</span><span class="fig-cap">Ingestion turns an official source into approved, versioned documents; indexing turns approved documents into chunks, vectors and a BM25 snapshot. Stable chunk identities make re-indexing idempotent.</span></figcaption></figure>
+
+<h3>Implementation notes</h3>
+<p>Attachments have a dedicated service and a back-fill script; their text is indexed as chunks of the
+parent document. Indexing runs in the API process on request (the re-index endpoint), not in the
+worker, and the BM25 rebuild runs in a background thread so the event loop keeps serving.</p>
+<div class="verified">
+<p><span class="callout-head">Verified</span>
+Moving the BM25 rebuild off the event loop cut the longest event-loop stall on a 30,000-chunk
+synthetic corpus from 5,797 ms to 148 ms (offline benchmark, 4-vCPU container; Chapter 13). Fetching
+indexed chunks with an explicit column list cut listing 12,000 chunks from 1.53 s to 0.16 s on a
+local PostgreSQL 16.</p>
+</div>
+<div class="boundary">
+<p><span class="callout-head">Boundaries</span>
+Scanned PDFs need an OCR provider; the OCR interface exists but no OCR engine is bundled. The
+crawler's live acceptance was carried out on the pre-2.0 release.</p>
+</div></div>
+<div class="chapter" data-src="05_retrieval.md"><h1 id="hybrid-retrieval-and-the-evidence-gate" data-label="5 Hybrid retrieval and the evidence gate" data-title="Hybrid retrieval and the evidence gate"><span class="h-num">5</span>Hybrid retrieval and the evidence gate</h1>
+<p class="lede">Keyword and semantic search fail in different ways, so ODIRAG runs both and fuses
+them by rank. What may be cited is then decided by explicit evidence rules, not by how high a
+passage scored.</p>
+
+<h3>The problem</h3>
+<p>Policy questions mix exact identifiers (a document number, a programme name, an amount) with
+paraphrase. Vectors miss identifiers; keyword search misses paraphrase. And a high similarity score
+says nothing about whether <em>all</em> parts of the question are covered.</p>
+<h3>Why the usual approach falls short</h3>
+<p>Many systems use one channel or add raw scores, but BM25 and cosine scores live on different,
+query-dependent scales, so a weighted sum needs constant re-tuning. Thresholding the top score as
+"enough evidence" accepts confident but partial matches.</p>
+<h3>The ODIRAG design</h3>
+<p><strong>Two channels, one filter set.</strong> The query analyser normalises the question, infers year and
+region filters and rejects unknown filter keys. BM25 and the vector channel (Qdrant) each return
+their top 20 under the same filters.</p>
+<p><strong>Fusion by rank.</strong> Reciprocal Rank Fusion (RRF) scores each chunk as the sum of
+1 / (k + rank) over the channels that found it, with k = 60. Only positions matter, so score
+scales never need reconciling. Duplicates merge by chunk ID; each candidate's channel is traced.</p>
+<p><strong>No silent fallback.</strong> If either channel fails, the stage is an error rather than a quiet
+one-channel answer. An index-consistency monitor flags vector hits that are missing from the BM25 index,
+differ from it, or come from another embedding model; it warns in the trace and
+never alters results.</p>
+<figure class="diagram" id="fig08"><img src="../diagrams/svg/fig08.svg" alt="Hybrid retrieval: BM25 and vector search fused by Reciprocal Rank Fusion"/><figcaption><span class="fig-no">Figure 8</span><span class="fig-title">Hybrid retrieval: BM25 and vector search fused by Reciprocal Rank Fusion</span><span class="fig-cap">Both channels return their top 20 under the same filters, and Reciprocal Rank Fusion merges them by position, not raw score. A failing channel is a recorded stage error; there is no silent single-channel fallback.</span></figcaption></figure>
+
+<h2 id="reranking-and-evidence-aggregation" data-label="5.1 Reranking and evidence aggregation" data-title="Reranking and evidence aggregation"><span class="h-num">5.1</span>Reranking and evidence aggregation</h2>
+<p>The chat path uses <code>hybrid_rerank</code> mode. A reranker reorders the fused candidates (keeping
+the top 8); duplicate or out-of-range indexes, scores outside [0, 1] or an empty result count as
+failure. The default policy is <strong>fail open</strong>: keep the fused order, mark the stage <em>degraded</em> and
+record <code>rerank_failed_open:&lt;code&gt;</code>; <strong>fail closed</strong> is configurable. With no reranker configured
+(the configuration default) the stage is skipped as <code>rerank_provider_disabled</code>. The final five
+candidates go to the evidence gate.</p>
+<p><strong>Evidence gate.</strong> <code>EvidenceSufficiencyGate</code> (<code>lexical-constraint-v1</code>) deliberately ignores
+retrieval scores. It splits the question into aspects and requires each to be supported (defaults:
+confidence ≥ 0.45, contribution ≥ 0.08 per hit, answer overlap 0.2). An empty result is refused as
+<code>retrieval_empty</code>, weak support as <code>insufficient_evidence</code>.</p>
+<p><strong>Grounding.</strong> <code>GroundingService</code> then keeps only official sources, refuses when the question is
+not covered or sources disagree on a policy's status, and drops an older version when a newer one
+with the same document number or policy key exists (<code>newer_policy_available</code>).</p>
+<figure class="diagram" id="fig09"><img src="../diagrams/svg/fig09.svg" alt="Reranking and evidence aggregation"/><figcaption><span class="fig-no">Figure 9</span><span class="fig-title">Reranking and evidence aggregation</span><span class="fig-cap">Validated reranking fails open by default (fused order kept, warning recorded) or closed when configured. The evidence gate ignores scores and checks every aspect of the question; grounding keeps only official, non-conflicting, current citations.</span></figcaption></figure>
+
+<div class="verified">
+<p><span class="callout-head">Verified</span>
+Replacing the BM25 scorer with an inverted-index implementation that scores only passages containing query terms made search on a 30,000-chunk
+synthetic corpus 59 times faster at the median (535 → 9.0 ms) and cut retained memory from 991 MB
+to 105 MB, with <em>identical</em> ranked results. The cost is a slower index build (3.70 → 5.45 s) and a
+higher build peak (991 → 1,195 MB). Conditions: synthetic Chinese-script text with natural (Zipf) word frequencies, 60 queries,
+top 20, 4-vCPU container; see Chapter 13.</p>
+</div>
+<div class="boundary">
+<p><span class="callout-head">Boundaries</span>
+The evidence gate is lexical: evidence that repeats the question's terms without answering can
+fool it, and it can refuse valid paraphrases; offline verification testing found it to be the main
+source of false refusals. Refusing is the safer failure, but the cost is real (Chapter 7).</p>
+</div></div>
+<div class="chapter" data-src="06_adaptive_retrieval.md"><h1 id="adaptive-retrieval" data-label="6 Adaptive retrieval" data-title="Adaptive retrieval"><span class="h-num">6</span>Adaptive retrieval</h1>
+<p class="lede">A single top-5 search can drop the evidence for one half of a two-part question.
+The adaptive retrieval controller can decompose, expand and iterate, but every step is bounded,
+logged and switched off by default, because an offline experiment found a larger fixed search did
+at least as well.</p>
+
+<h3>The problem</h3>
+<p>Questions such as "compare the eligibility rules of Programme A and Programme B" or "list the
+conditions and the exceptions" need evidence from several places. With one search and a final
+<em>k</em> of 5, the passages for one part can crowd out the other.</p>
+<h3>Why the usual approach falls short</h3>
+<p>Agent-style loops search again until satisfied. Without hard limits they are slow,
+non-deterministic and hard to debug: they retry, overrun their time and leave no record of why
+they stopped.</p>
+<h3>The ODIRAG design</h3>
+<p>The controller in <code>backend/app/retrieval/adaptive/</code> wraps the unchanged hybrid engine. Each
+behaviour (decomposition, multi-query variants, adaptive channel weights, diversity, dynamic <em>k</em>,
+iteration) has its own switch in <code>AdaptiveRetrievalConfig</code>, all off by default; with all off it is a
+single budgeted top-5 search.</p>
+<figure class="diagram" id="fig10"><img src="../diagrams/svg/fig10.svg" alt="Adaptive retrieval decision flow (Research Preview, off by default)" style="width: 149.6mm"/><figcaption><span class="fig-no">Figure 10</span><span class="fig-title">Adaptive retrieval decision flow (Research Preview, off by default)</span><span class="fig-cap">Research Preview, not called by the chat service. Every behaviour has its own flag, all off by default; with all flags off the controller is a single budgeted top-5 search. Values are the AdaptiveRetrievalConfig defaults.</span></figcaption></figure>
+
+<p><strong>Decomposition and iteration.</strong> A question is profiled by surface cues (comparison, enumeration,
+condition, exception). Decomposition yields up to 4 sub-queries with up to 2 variants each. A
+sub-query whose top three hits cover under 60% of its key terms gets one gap query next round, for
+at most 2 rounds; results interleave round-robin. Dynamic <em>k</em> starts at 5, adds 2 per extra
+sub-query and 2 for comparisons or enumerations, subtracts 2 for simple lookups, within 3 to 10.
+Diversity uses maximal marginal relevance (MMR), which penalises near-repeats of chosen
+passages (weight 0.3), with at most 2 chunks per document.</p>
+<figure class="diagram" id="fig11"><img src="../diagrams/svg/fig11.svg" alt="Sub-query decomposition and iterative retrieval (illustrative)"/><figcaption><span class="fig-no">Figure 11</span><span class="fig-title">Sub-query decomposition and iterative retrieval (illustrative)</span><span class="fig-cap">Illustrative, synthetic example with invented coverage numbers. It assumes a raised call budget: the default of 8 calls would stop before the gap query.</span></figcaption></figure>
+
+<p><strong>Budget and termination.</strong> One budget covers all backend calls: at most 8 calls, 2,000 ms and 1
+backend error, never retried. Timeouts are cooperative, so a backend that blocks is flagged as an
+overrun, not hidden. Every run ends with a termination record (stop reason, calls, elapsed time,
+overruns, timeouts, errors, degraded flag); partial results are still returned.</p>
+<figure class="diagram" id="fig12"><img src="../diagrams/svg/fig12.svg" alt="Retrieval budget, stop conditions and degradation (Research Preview)" style="width: 146.2mm"/><figcaption><span class="fig-no">Figure 12</span><span class="fig-title">Retrieval budget, stop conditions and degradation (Research Preview)</span><span class="fig-cap">One budget covers every backend call: 8 calls, 2,000 ms, 1 backend error, no retries. Cooperative timeouts cannot interrupt a blocking backend, so overruns are flagged rather than hidden; partial results are returned marked degraded.</span></figcaption></figure>
+
+<div class="verified">
+<p><span class="callout-head">What was measured</span>
+A small, simulated, lexical-only offline experiment (no dense model, reranker or Qdrant). At the
+same final <em>k</em> = 5, gap-driven iteration recovered documents the single search dropped in 6 of 30
+compound questions. But one fixed search with <em>k</em> = 10 to 15 was at least as complete in every
+condition, with one call and lower latency. <strong>The earlier claim that adaptive beats fixed retrieval was
+withdrawn</strong>; the recommendation is to tune the fixed pipeline's <em>k</em> first.</p>
+</div>
+<div class="boundary">
+<p><span class="callout-head">Boundaries</span>
+<span class="badge badge-off">Off by default</span> Not called by the chat service. <span class="badge badge-limited">Not validated in a real environment</span> Never run with the vector channel, the reranker or a
+real Qdrant; the compound questions come from only three independent topic clusters and were
+drafted by an AI model. Decomposition patterns target Chinese text.</p>
+</div></div>
+<div class="chapter" data-src="07_trustworthy_answers.md"><h1 id="verified-answers-citations-and-refusal" data-label="7 Verified answers, citations and refusal" data-title="Verified answers, citations and refusal"><span class="h-num">7</span>Verified answers, citations and refusal</h1>
+<p class="lede">An answer is only as trustworthy as the link between each of its statements and the
+evidence behind it. ODIRAG checks that link with deterministic rules today, and is developing
+claim-level verification as a Research Preview.</p>
+
+<h3>The problem</h3>
+<p>A generated answer can be fluent, cite real passages and still be wrong in one detail: "a one-off
+payment" where the notice says "two instalments", "at least 50" where it says "at most 50", a
+condition silently dropped. Whole-answer similarity measures do not see such errors, because
+almost every word matches.</p>
+<h3>Why the usual approach falls short</h3>
+<p>Typical guardrails compare the answer to the evidence as a whole (word overlap or embedding
+similarity) or ask a second model "is this supported?". The first misses single contradicted
+details; the second is costly, non-deterministic and itself needs verifying. Neither says <em>which</em>
+statement failed or why.</p>
+<h2 id="claim-level-verification" data-label="7.1 Claim-level verification" data-title="Claim-level verification"><span class="h-num">7.1</span>Claim-level verification <span class="badge badge-off">Off by default</span></h2>
+<p>The preview verifier <code>claims-rules-v2</code> splits an answer into <strong>atomic claims</strong>, each one statement
+bound to the citations it carries. Hedges and meta-statements are separated from factual claims.
+Every factual claim is checked by deterministic rule families: coverage of key terms; values
+(exact, upper bound, lower bound, range); dates with direction; exclusive sets; exceptions;
+polarity; modality ("may" versus "must"); condition strength; dropped qualifiers; roles and
+relations; and whether the cited chunk is the one that supports the claim. A claim is
+<em>supported</em>, <em>not supported</em> or <em>contradicted</em>, with a reason such as
+<code>claim_contradicted:&lt;check&gt;</code>; one failing factual claim rejects the whole answer.</p>
+<p><strong>How the layers relate.</strong> In production only the lexical verifier decides, and only in LLM mode.
+An optional shadow hook, empty by default, can run the composite <code>lexical+rules-v0</code> (lexical
+support plus number, negation and who-did-what checks) on the same input within 250 ms and 24,000
+characters; it never changes the answer. The preview tier adds <code>claims-rules-v2</code> and a hybrid
+policy, <code>hybrid-v2</code>, that sends at most four uncertain claims to a natural-language inference (NLI)
+model or an LLM judge under a fixed budget (8 calls, 6,000 prompt characters, 300 output tokens,
+20 s). Escalation fails closed on error or timeout; citation failures are never escalated.</p>
+<figure class="diagram" id="fig13"><img src="../diagrams/svg/fig13.svg" alt="Atomic claim splitting and claim-level fact checking (illustrative)" style="width: 146.2mm"/><figcaption><span class="fig-no">Figure 13</span><span class="fig-title">Atomic claim splitting and claim-level fact checking (illustrative)</span><span class="fig-cap">Illustrative, synthetic example of the claims-rules-v2 research verifier, which runs offline and is not on the chat path. One unsupported or contradicted factual or hedge claim rejects the whole answer.</span></figcaption></figure>
+
+<figure class="diagram" id="fig14"><img src="../diagrams/svg/fig14.svg" alt="How the rule, NLI and LLM verifiers relate" style="width: 146.2mm"/><figcaption><span class="fig-no">Figure 14</span><span class="fig-title">How the rule, NLI and LLM verifiers relate</span><span class="fig-cap">In production only the lexical verifier decides, in LLM mode; the shadow hook is empty by default and never changes an answer. Everything above it is Research Preview; the NLI and LLM judges have never run against a real model.</span></figcaption></figure>
+
+<div class="verified">
+<p><span class="callout-head">What was measured</span>
+On the v2 set (45 synthetic items, seen during development, so not an independent test), the
+evidence gate plus <code>claims-rules-v2</code> was correct on 35 items against 24 for the shadow-hook
+composite <code>lexical+rules-v0</code> with the same gate (McNemar's paired test, p = 0.00098). False accepts
+(unsupported answers passed) fell from 11 of 25 to 3 of 25, and false rejects (supported answers
+blocked) from 10 of 20 to 7 of 20.</p>
+</div>
+<h2 id="citations-and-traceability" data-label="7.2 Citations and traceability" data-title="Citations and traceability"><span class="h-num">7.2</span>Citations and traceability <span class="badge badge-live">On by default</span></h2>
+<p>A citation is never free text from the model. In LLM mode the model may only cite chunk IDs from
+the selected evidence; the displayed citation is rebuilt from the stored chunk record with document
+ID, chunk ID, title, source, publication date, URL, page and a quote of at most 220 characters.
+Each chunk links back through its document version and crawl task to the official source, and each
+request stores a query trace (retrieval candidates, selected evidence, stage statuses and timings)
+that user feedback refers to.</p>
+<figure class="diagram" id="fig15"><img src="../diagrams/svg/fig15.svg" alt="Citation binding and evidence traceability"/><figcaption><span class="fig-no">Figure 15</span><span class="fig-title">Citation binding and evidence traceability</span><span class="fig-cap">The model may only cite selected chunk IDs, and the displayed citation is rebuilt from the stored record. Lineage links each chunk to its official source; each request stores a query trace that feedback refers to.</span></figcaption></figure>
+
+<h2 id="refusal-and-uncertainty" data-label="7.3 Refusal and uncertainty" data-title="Refusal and uncertainty"><span class="h-num">7.3</span>Refusal and uncertainty <span class="badge badge-live">On by default</span></h2>
+<p>Every request ends in exactly one outcome. A refusal is a normal, typed result with reason codes,
+not an error. Errors are classified into a small, non-sensitive set of categories (missing
+credentials, timeout, transport, HTTP 4xx or 5xx, invalid response, provider error, cancelled,
+unexpected) so that operators can act on them without seeing payloads. Answered requests still carry
+uncertainty signals, such as a degraded rerank stage or superseded evidence dropped from the
+citations.</p>
+<figure class="diagram" id="fig16"><img src="../diagrams/svg/fig16.svg" alt="Refusal and uncertainty handling"/><figcaption><span class="fig-no">Figure 16</span><span class="fig-title">Refusal and uncertainty handling</span><span class="fig-cap">Every request ends in exactly one outcome. A refusal is a typed result with reason codes, errors fall into a small non-sensitive set, and answers still carry uncertainty signals.</span></figcaption></figure>
+
+<div class="boundary">
+<p><span class="callout-head">Boundaries</span>
+<span class="badge badge-off">Off by default</span> Claim-level verification and the hybrid policy are not wired into the chat service.
+<span class="badge badge-limited">Not validated in a real environment</span> The NLI and LLM judges have never been run against a real model; all verifier results
+come from synthetic development sets, and the human-annotated Benchmark V2 test split is still
+empty (Chapter 11).</p>
+</div></div>
+<div class="chapter" data-src="08_policy_intelligence.md"><h1 id="policy-intelligence" data-label="8 Policy intelligence" data-title="Policy intelligence"><span class="h-num">8</span>Policy intelligence</h1>
+<p class="lede">"Is this rule still in force?" is the question users of official documents care
+about most, and the one generic RAG handles worst. The policy intelligence module turns policy
+texts into evidence-backed facts about identity, dates, validity and repeal. It is a Research
+Preview, off by default.</p>
+
+<h3>The problem</h3>
+<p>Policies are issued, take effect, expire, are revised and are repealed, often by <em>another</em>
+document. A page's publication date is not the issue date; "valid for three years" does not say
+whether the last day counts; a newer notice may repeal an older one only in part. Text similarity
+sees none of this.</p>
+<h3>Why the usual approach falls short</h3>
+<p>The usual shortcuts ("newer law wins", ranking by issuer seniority, filling a missing effective
+date with the publication date, letting a model guess a policy "has probably expired") each produce
+confident answers that no document states.</p>
+<h3>The ODIRAG design</h3>
+<p><strong>Facts with evidence and a status.</strong> The extractor (<code>policy-facts-v2</code>) records document number,
+issuers, issue, signing, release and promulgation dates, page publication time (kept apart),
+effective date, validity period, level, jurisdiction, scope and relations. Every fact is one of:</p>
+<ul>
+<li><strong>stated</strong>: written in the text, with document ID, character offsets and the quote;</li>
+<li><strong>derived</strong>: computed from stated facts by a named rule, such as <code>effective_plus_period</code>
+  (end = start + period − 1 day); never promoted to stated;</li>
+<li><strong>unknown</strong>: not written. A missing value stays missing.</li>
+</ul>
+<p><strong>Identity and relations.</strong> Identity is normalised title plus document number plus jurisdiction,
+so same-titled notices from other regions or years differ. A relation (<em>repeals</em>, <em>revises</em>, <em>based
+on</em>, <em>legal basis</em>) has a modality (definite, proposed, conditional, reported), a scope (whole or
+partial) and a target (named, a distinct version, or unresolved). Only a stated repeal changes
+another policy's status; an unresolved target never implies one.</p>
+<figure class="diagram" id="fig17"><img src="../diagrams/svg/fig17.svg" alt="Policy fact extraction with evidence (illustrative)"/><figcaption><span class="fig-no">Figure 17</span><span class="fig-title">Policy fact extraction with evidence (illustrative)</span><span class="fig-cap">Illustrative, synthetic notice shown in English. Every fact is stated (with span and quote), derived by a named rule, or unknown; page publication time is kept apart from the issue date. Research Preview, off by default.</span></figcaption></figure>
+
+<figure class="diagram" id="fig18"><img src="../diagrams/svg/fig18.svg" alt="Policy identity and version relations (illustrative)"/><figcaption><span class="fig-no">Figure 18</span><span class="fig-title">Policy identity and version relations (illustrative)</span><span class="fig-cap">Illustrative, synthetic records. Identity is title plus document number plus jurisdiction, so same-titled records from other regions differ. Only a stated repeal changes status; other relations add an uncertainty note.</span></figcaption></figure>
+
+<p><strong>Status on a date</strong> comes only from stated facts: not yet effective, within stated validity,
+effective with no end stated, expired per validity, repealed per statement, repeal unresolved, or
+unknown. Within 15 days of the end of a <em>derived</em> window the status is unknown, as the counting
+convention is not stated. A repeal counts only if definite, whole, aimed at the same identity and
+already effective.</p>
+<figure class="diagram" id="fig19"><img src="../diagrams/svg/fig19.svg" alt="Effective date, validity window and repeal on one timeline (illustrative)"/><figcaption><span class="fig-no">Figure 19</span><span class="fig-title">Effective date, validity window and repeal on one timeline (illustrative)</span><span class="fig-cap">Illustrative, synthetic dates. A window derived from “valid for 3 years” is marked derived and is unknown within 15 days of its nominal end. Anything weaker than a definite, whole, effective repeal of the same identity yields repeal_unresolved.</span></figcaption></figure>
+
+<p><strong>Questions over time.</strong> An as-of date comes from the question (a day, or a month as a range) or
+the caller; "now" needs a reference date and never reads the system clock. When two sources state
+different values, both are reported with evidence; only an explicit precedence statement resolves
+a conflict, never issuer rank or date. The explanation cites a span for every premise, marks
+derived values as estimated and says "not stated in the document" for gaps.</p>
+<figure class="diagram" id="fig20"><img src="../diagrams/svg/fig20.svg" alt="Subject identification, conflict detection and as-of queries"/><figcaption><span class="fig-no">Figure 20</span><span class="fig-title">Subject identification, conflict detection and as-of queries</span><span class="fig-cap">The query date comes from the question or caller, never the system clock. Conflicting values are reported with both pieces of evidence and resolved only by an explicit precedence statement. Research Preview, not wired into chat.</span></figcaption></figure>
+
+<div class="verified">
+<p><span class="callout-head">What was measured</span>
+A development regression set of 25 synthetic cases with 44 expectations passes completely. These
+cases were written together with the rules, so a perfect score is by construction: it shows the
+rules behave as designed, not how accurate they are on real documents.</p>
+</div>
+<div class="boundary">
+<p><span class="callout-head">Boundaries</span>
+<span class="badge badge-off">Off by default</span> <code>PolicyIntelligenceConfig.enabled</code> is false and the module is not wired into chat.
+<span class="badge badge-limited">Not validated in a real environment</span> No independent, human-annotated evaluation on real policy texts exists yet; the
+end-inclusive counting convention for validity windows is not verified.</p>
+</div></div>
+<div class="chapter" data-src="09_data_tasks_governance.md"><h1 id="data-background-work-and-data-governance" data-label="9 Data, background work and data governance" data-title="Data, background work and data governance"><span class="h-num">9</span>Data, background work and data governance</h1>
+<p class="lede">Reliability comes from where state lives and how long jobs recover. Governance
+comes from knowing what data the repository may hold, and proving it.</p>
+
+<h2 id="where-state-lives" data-label="9.1 Where state lives" data-title="Where state lives"><span class="h-num">9.1</span>Where state lives</h2>
+<p><strong>The problem.</strong> RAG systems scatter state across a vector database used as primary storage, files
+on disk and a queue. After a crash, nobody knows which copy is right.</p>
+<p><strong>The design.</strong> Each store has one role. PostgreSQL is the source of truth; Qdrant vectors and the
+BM25 snapshot are derived indexes rebuilt from relational chunks with stable IDs. Redis holds only
+short-lived state (by default database 0 for the embedding cache and rate limits, 1 for the Celery
+broker, 2 for Celery results). Clients reach stores only through the API.</p>
+<figure class="diagram" id="fig21"><img src="../diagrams/svg/fig21.svg" alt="Data flow between services, PostgreSQL, Redis and Qdrant"/><figcaption><span class="fig-no">Figure 21</span><span class="fig-title">Data flow between services, PostgreSQL, Redis and Qdrant</span><span class="fig-cap">Which process touches which store. PostgreSQL is the source of truth; Qdrant and the BM25 snapshot are derived and rebuildable; Redis holds only short-lived cache, rate-limit and queue state.</span></figcaption></figure>
+
+<div class="verified">
+<p><span class="callout-head">Verified</span>
+Reusing one Redis client and batching cache reads (MGET) and writes (pipelines) cut the median cache
+hit from 0.72 to 0.32 ms, and embedding 2,000 texts from 2.96 to 1.01 s (cold cache) and 1.59 to
+0.54 s (warm) (Redis 7 on loopback, deterministic provider, offline benchmark).</p>
+</div>
+<h2 id="long-running-work-that-survives-restarts" data-label="9.2 Long-running work that survives restarts" data-title="Long-running work that survives restarts"><span class="h-num">9.2</span>Long-running work that survives restarts</h2>
+<p><strong>The problem.</strong> Crawls and evaluations run for minutes to hours while workers restart and messages
+are redelivered. Without care, a task runs twice or stays "running" forever.</p>
+<p><strong>The design.</strong> Task state lives in PostgreSQL, not in the queue.</p>
+<ul>
+<li><strong>Exactly one claimant.</strong> A worker claims a crawl task with one conditional update
+  (<code>UPDATE … WHERE status IN (pending, queued)</code>); a second worker's update matches no row.</li>
+<li><strong>Explicit states.</strong> Crawl tasks move through 12 states, from pending and queued to waiting for
+  review, completed, partially failed, failed or cancelled.</li>
+<li><strong>Recovery sweeps.</strong> Every 60 seconds, a crawl task active for over 30 minutes is re-queued, up to
+  3 attempts, then failed with an explicit reason. Evaluation runs hold a heartbeat-renewed lease;
+  a 5-minute sweep marks runs silent for 15 minutes <em>interrupted</em>, and an operator can resume them from per-question
+  checkpoints.</li>
+<li><strong>Safe delivery.</strong> Late acknowledgement, rejection of messages from lost workers, prefetch of one,
+  and soft and hard time limits.</li>
+</ul>
+<figure class="diagram" id="fig22"><img src="../diagrams/svg/fig22.svg" alt="Asynchronous task lifecycle and failure recovery"/><figcaption><span class="fig-no">Figure 22</span><span class="fig-title">Asynchronous task lifecycle and failure recovery</span><span class="fig-cap">Task state lives in PostgreSQL. One conditional UPDATE claims a crawl task; sweeps re-queue stalled crawls (up to 3 attempts) and mark silent evaluation runs interrupted, which an operator can resume from checkpoints. Intervals are the defaults.</span></figcaption></figure>
+
+<h2 id="data-governance-withdrawing-corpus-text" data-label="9.3 Data governance: withdrawing corpus text" data-title="Data governance: withdrawing corpus text"><span class="h-num">9.3</span>Data governance: withdrawing corpus text</h2>
+<p><strong>The problem.</strong> Publicly accessible is not freely redistributable, yet early development had
+copied passages of real documents into test fixtures and evaluation files. Deleting them breaks
+every evaluation that depends on them; keeping them republishes text without permission.</p>
+<p><strong>The design.</strong> A four-step process, documented in <code>docs/governance/DATA_GOVERNANCE.md</code>:</p>
+<ol>
+<li><strong>Inventory.</strong> A scanner compares the repository against a local reference corpus with
+   16-character windows and reports only positions, lengths and hashes, never text.</li>
+<li><strong>Classify.</strong> Verbatim passages (T1), any copied or reworded clause (T2) and bibliographic identifiers
+   (T3) are handled by separate rules; personal names are never published.</li>
+<li><strong>Withhold.</strong> Each restricted value is replaced by <code>withheld:sha256:&lt;hex&gt;</code>; every other byte stays
+   identical, and a registry records the original and new file hashes.</li>
+<li><strong>Verify.</strong> A test fails if any tracked file still contains a withheld value.</li>
+</ol>
+<p>Restoring text is for owner-authorised local use only: <code>restore</code> checks an explicitly supplied
+directory byte for byte; <code>archive-extract</code> runs only on a local clone at a pinned commit, offline,
+and refuses to run in CI.</p>
+<figure class="diagram" id="fig23"><img src="../diagrams/svg/fig23.svg" alt="Data governance: corpus withdrawal and controlled restore"/><figcaption><span class="fig-no">Figure 23</span><span class="fig-title">Data governance: corpus withdrawal and controlled restore</span><span class="fig-cap">Corpus text was inventoried, classified and withheld from the current tree by hash while keeping evaluations reproducible; restore is local and explicitly authorised only. Git history was not rewritten, pending the owner&#x27;s legal review.</span></figcaption></figure>
+
+<div class="boundary">
+<p><span class="callout-head">Boundaries</span>
+Git history was not rewritten: earlier commits still contain the original text. Rewriting history
+is an owner decision pending legal review. The 2,706 characters that still match the corpus
+are bibliographic identifiers, kept to record which documents were studied, and are listed for
+that review.</p>
+</div></div>
+<div class="chapter" data-src="10_quality_operations.md"><h1 id="quality-gates-and-operations" data-label="10 Quality gates and operations" data-title="Quality gates and operations"><span class="h-num">10</span>Quality gates and operations</h1>
+<p class="lede">Every change passes the same automated gates, every release is immutable and
+verifiable, and the running system reports enough about itself to be operated without reading
+code.</p>
+
+<h2 id="automated-quality-gates" data-label="10.1 Automated quality gates" data-title="Automated quality gates"><span class="h-num">10.1</span>Automated quality gates</h2>
+<p><strong>The problem.</strong> With a crawler, parsers, two retrieval channels, evidence rules, two answer modes,
+migrations, a console and deploy scripts, no single test type catches every break: type errors,
+schema drift, a broken migration, a console regression, a deploy that fails halfway.</p>
+<p><strong>The design.</strong> Four GitHub Actions workflows form a chain:</p>
+<figure class="diagram" id="fig24"><img src="../diagrams/svg/fig24.svg" alt="Automated tests, CI/CD and release quality gates"/><figcaption><span class="fig-no">Figure 24</span><span class="fig-title">Automated tests, CI/CD and release quality gates</span><span class="fig-cap">CI runs on pushes to master and on pull requests, PostgreSQL integration on backend pull requests; a version tag re-runs the gate before images are built, pinned and given an SBOM; deployment is manual and transactional. Counts are from CI on commit 883016d. ODIRAG 2.0 has not been released or deployed.</span></figcaption></figure>
+
+<ul>
+<li><strong>CI</strong> on pushes to master and every pull request: Ruff, Black, Mypy; a migration smoke test; pytest with
+  coverage; integrity-verifier tests; ESLint, <code>vue-tsc</code>, Vitest and Playwright journeys; a
+  production build; <code>bash -n</code> on every script; a fault-injection test of the release transaction;
+  Compose and Nginx validation; both images built, the backend smoke-tested as non-root.</li>
+<li><strong>PostgreSQL integration</strong>: a migration round trip and the full backend suite against real
+  PostgreSQL 16 and Redis 7 services.</li>
+<li><strong>Release</strong> on a version tag: the gate again from hash-locked dependencies (plus <code>npm audit</code>),
+  refusal to overwrite an existing tag, image push, digest and attestation checks, and a validated,
+  checksummed SPDX SBOM.</li>
+<li><strong>Production deploy</strong>, manual, on a dedicated runner: recover any unfinished transaction, check
+  data integrity, switch, restore the previous release on failure, and verify live (digests,
+  migration head, Nginx, integrity, one grounded answer and one out-of-scope refusal).</li>
+</ul>
+<figure class="chart" id="chart01_test_growth"><img src="../charts/svg/chart01_test_growth.svg" alt="Backend test growth across the ODIRAG 2.0 merges"/><figcaption><span class="fig-no">Chart 1</span><span class="fig-title">Backend test growth across the ODIRAG 2.0 merges</span><span class="fig-cap">Tests passed on master after each pull request merge. A test count measures how much behaviour is pinned down by automated checks, not answer quality.</span><span class="fig-cond"><b>Conditions.</b> GitHub Actions, job &#x27;Backend quality and tests&#x27;, Python 3.12, SQLite; merge commits e3bac84, 77c3a4f, 1b1af4e, 7f43da1, ad79ee5, 883016d (2026-12-11 to 2026-12-12). Pre-2.0 value from the archived acceptance documents.</span></figcaption></figure>
+
+<div class="verified">
+<p><span class="callout-head">Verified on the baseline commit</span>
+All four CI jobs succeeded. Backend: 2,214 passed, 18 skipped, 6 expected failures (SQLite,
+Python 3.12), and 2,224 passed, 8 skipped, 6 expected failures on PostgreSQL 16 + Redis 7.
+Coverage 87% (statements and branches combined; 20,918 statements, 5,512 branches). Frontend: 62 of 62 Vitest tests and 10 Playwright
+journeys passed (1 skipped). The SQLite suite and Vitest were re-run locally with identical results.</p>
+</div>
+<p>The test count grew from 959 after the first ODIRAG 2.0 merge to 2,214 after the sixth. It measures how much
+behaviour is pinned down, not answer quality, which is evaluated separately (Chapter 11).</p>
+<h2 id="observability-error-handling-and-degradation" data-label="10.2 Observability, error handling and degradation" data-title="Observability, error handling and degradation"><span class="h-num">10.2</span>Observability, error handling and degradation</h2>
+<p><strong>The problem.</strong> When an answer is wrong or slow, operators need the stage, provider and request,
+without logging user questions or secrets.</p>
+<p><strong>The design.</strong></p>
+<ul>
+<li><strong>Correlation.</strong> An <code>X-Request-ID</code> (accepted or generated) appears in JSON logs, error bodies and
+  response headers.</li>
+<li><strong>Metrics.</strong> Fifteen <code>odirag_*</code> metric families cover HTTP, database, provider calls and RAG stages, with
+  bounded labels; query text, document IDs, request IDs, URLs and keys are never labels.</li>
+<li><strong>Probes.</strong> <code>/health/live</code> checks the process; <code>/health/ready</code> fails closed with 503 unless every dependency is
+  healthy; <code>/api/system/health</code> reports <em>degraded</em> with 200 for the console.</li>
+<li><strong>Structured errors.</strong> Code, message, details and request ID: 422 validation, 409 conflict, 503 or
+  502 for an unavailable or invalid provider, 500 otherwise.</li>
+<li><strong>Two alerting paths.</strong> A monitoring Compose project (Prometheus, Alertmanager, Grafana, five
+  exporter types, 33 rules in 8 files); and in-app alerts refreshed by Celery beat every five
+  minutes (failure rates, index failures, unavailable services, latency and evaluation regressions,
+  abnormal cost), acknowledged and resolved in the console.</li>
+</ul>
+<figure class="diagram" id="fig25"><img src="../diagrams/svg/fig25.svg" alt="Observability, exception handling and degradation" style="width: 146.2mm"/><figcaption><span class="fig-no">Figure 25</span><span class="fig-title">Observability, exception handling and degradation</span><span class="fig-cap">Requests carry an ID, emit bounded metrics and end in an answer, a refusal or a structured error. Two alerting paths watch the system; the table lists how each failure degrades. Alertmanager has an internal receiver only.</span></figcaption></figure>
+
+<div class="boundary">
+<p><span class="callout-head">Boundaries</span>
+Alertmanager has an internal receiver only; external notification delivery is blocked until an
+authorised channel is configured. The monitoring stack was accepted on the pre-2.0 deployment.</p>
+</div></div>
+<div class="chapter" data-src="11_evaluation.md"><h1 id="evaluation-as-a-quality-tool" data-label="11 Evaluation as a quality tool" data-title="Evaluation as a quality tool"><span class="h-num">11</span>Evaluation as a quality tool</h1>
+<p class="lede">In ODIRAG, evaluation is part of quality assurance: it runs the production answer
+path, is reproducible, and is itself checked for the shortcuts that make a benchmark look better
+than the system is.</p>
+
+<h3>The problem</h3>
+<p>A good score should mean the system used evidence well. Hand-made sets drift towards patterns
+(refusal questions phrased one way, answerable ones quoting a title, near-duplicates on both sides
+of a split), so a system can score well by reacting to wording.</p>
+<h3>Why the usual approach falls short</h3>
+<p>Random splits put questions about the same document or template on both sides, and nobody checks
+whether labels can be predicted from the question text alone.</p>
+<h2 id="evaluation-runs" data-label="11.1 Evaluation runs" data-title="Evaluation runs"><span class="h-num">11.1</span>Evaluation runs <span class="badge badge-live">On by default</span></h2>
+<p>The evaluation service drives the API's own <code>ChatService</code> under a production protocol against a
+pinned corpus version, as Celery jobs with per-question checkpoints, a heartbeat lease and
+resumption (Chapter 9). Per-question results are stored, compared across runs and experiments, and
+kept as audit artefacts.</p>
+<h2 id="a-benchmark-that-checks-itself" data-label="11.2 A benchmark that checks itself" data-title="A benchmark that checks itself"><span class="h-num">11.2</span>A benchmark that checks itself</h2>
+<p>The first finding came from auditing the existing 100-question hand-labelled (Gold) set. A
+deliberately weak naive Bayes classifier that reads <strong>only the question text</strong> predicted whether
+the system should refuse with 0.99 accuracy (95% confidence interval 0.95–1.00); always guessing
+the majority answer scores 0.90. Cross-validation was grouped by source document, and 98 of 100
+questions quoted a title. The
+set rewarded wording cues, not evidence use.</p>
+<p>Benchmark V2 was built in response, as tooling with a versioned schema:</p>
+<ul>
+<li><strong>Leakage-free splits.</strong> Items sharing a document, evidence chunk, document family, template or
+  variant family, or with near-duplicate questions (word-overlap similarity ≥ 0.85) form one component,
+  assigned whole to one split (train 60%, dev 20%, test 20% by default).</li>
+<li><strong>Independence by provenance.</strong> Items that are synthetic, LLM-generated or imported from legacy
+  sets are never assigned to the test split.</li>
+<li><strong>Deterministic checks</strong> (integrity, duplicates, leakage, temporal cutoff, evidence spans,
+  coverage, template coupling, annotator agreement); errors block a release, warnings need a human.</li>
+<li><strong>The shortcut baseline</strong> above, run routinely with cross-validation grouped by leakage component.</li>
+</ul>
+<figure class="diagram" id="fig26"><img src="../diagrams/svg/fig26.svg" alt="Benchmark V2: leakage-free splits and quality checks"/><figcaption><span class="fig-no">Figure 26</span><span class="fig-title">Benchmark V2: leakage-free splits and quality checks</span><span class="fig-cap">Items linked by a shared document, chunk, family, template or near-duplicate question form one component that goes to a single split; non-independent items never enter test. The example is illustrative and synthetic.</span></figcaption></figure>
+
+<div class="verified">
+<p><span class="callout-head">What was measured</span>
+On the new 61-item candidate set the question-only classifier reached 0.59 against a majority
+baseline of 0.87: no refusal shortcut was detected, which does not prove there is none (a weak
+signal remains under one grouping). No candidate quotes a title in brackets, but 69% still name
+the policy. Both must be re-checked on the human-annotated set.</p>
+</div>
+<div class="boundary">
+<p><span class="callout-head">Boundaries</span>
+<span class="badge badge-limited">Not validated in a real environment</span> The human-annotated Benchmark V2 test split has zero items so far; all Research Preview results in
+this document come from development or synthetic sets. The last live quality evaluation (pre-2.0,
+100 legacy Gold questions) was recorded as partial, with the answer-quality guard failing.</p>
+</div></div>
+<div class="chapter" data-src="12_security.md"><h1 id="security" data-label="12 Security" data-title="Security"><span class="h-num">12</span>Security</h1>
+<p class="lede">Security is enforced in layers, from the network edge to the release pipeline, and a
+production process refuses to start with an unsafe configuration.</p>
+
+<h3>The problem</h3>
+<p>A RAG platform fetches internet content (server-side request forgery risk), holds provider
+credentials, exposes administrative operations, and passes third-party text to a language model, where
+hidden instructions can hijack it (prompt injection).</p>
+<h3>Why the usual approach falls short</h3>
+<p>Security added late lives in conventions ("do not expose the database", "set a strong key") that erode
+until a debug flag or default secret reaches production. Prompt-injection defences that rely on the
+model obeying a system prompt are not controls at all.</p>
+<h3>The ODIRAG design</h3>
+<ul>
+<li><strong>Edge and runtime.</strong> Nginx is the only published entry point; monitoring binds to loopback;
+  containers run with <code>no-new-privileges</code>; the backend runs as non-root (tested in CI).</li>
+<li><strong>Identity and access.</strong> JWT bearer tokens (30-minute access, 7-day refresh) with a per-user token
+  version for revocation; PBKDF2-SHA256 passwords; every <code>/api</code> route except sign-in, token refresh and
+  the health check needs a user, administrative
+  routes the admin role. A Redis fixed-window rate limit fails closed with 503 if Redis is down.</li>
+<li><strong>Start-up guards.</strong> Staging and production refuse to start with a signing key under 32
+  characters or left at its placeholder, debug on, a plaintext admin password, rate limiting off or
+  not Redis-backed, or stand-in providers. Secrets are <code>SecretStr</code>, masked when printed.</li>
+<li><strong>Outbound requests.</strong> The crawler accepts only URLs resolving to public addresses and re-checks
+  DNS on every redirect.</li>
+<li><strong>Model output.</strong> In LLM mode, cited IDs must name supplied chunks; output safety allows only exact
+  citation URLs and rejects images and raw HTML, so a manipulated answer cannot make the console
+  fetch a remote resource.</li>
+<li><strong>Supply chain.</strong> Hash-locked Python dependencies, <code>npm audit</code> in the release gate, GitHub Actions
+  pinned by commit SHA, immutable release tags, digest-verified images and SPDX SBOMs.</li>
+</ul>
+<figure class="diagram" id="fig27"><img src="../diagrams/svg/fig27.svg" alt="Security controls by layer"/><figcaption><span class="fig-no">Figure 27</span><span class="fig-title">Security controls by layer</span><span class="fig-cap">Most controls are on the default path, and production refuses to start with a weak key, debug mode, a plaintext admin password or rate limiting off. Prompt-injection screening exists but is off by default.</span></figcaption></figure>
+
+<h2 id="retrieved-text-is-untrusted" data-label="12.1 Retrieved text is untrusted" data-title="Retrieved text is untrusted"><span class="h-num">12.1</span>Retrieved text is untrusted <span class="badge badge-off">Off by default</span></h2>
+<p>The untrusted-content policy (<code>untrusted-content-v1</code>) screens third-party evidence for instructions
+addressed to the model (role tokens, invisible format characters, forged notices, text about the retrieval
+system itself) after mapping look-alike characters to one form. <em>Observe</em> mode only records signals;
+experimental <em>enforce</em> mode wraps each item in a per-request random boundary with a trust label,
+quarantines suspicious items and checks output for leaked boundaries. Imperative mood is not
+treated as an attack: policy text is full of legitimate imperatives.</p>
+<div class="boundary">
+<p><span class="callout-head">Boundaries</span>
+<span class="badge badge-off">Off by default</span> Screening defaults to <em>off</em>. <span class="badge badge-limited">Not validated in a real environment</span> Enforce mode has not been measured with a real model.
+Screening lowers the odds of prompt injection; it cannot rule it out. The controls that do not
+depend on the model (citation binding, output safety, answer verification) are the ones relied on.</p>
+</div></div>
+<div class="chapter" data-src="13_engineering_numbers.md"><h1 id="engineering-by-the-numbers" data-label="13 Engineering by the numbers" data-title="Engineering by the numbers"><span class="h-num">13</span>Engineering by the numbers</h1>
+<p class="lede">Measured facts about the codebase and its development, each with its source and
+conditions. Size and test counts describe the engineering effort; they are not quality claims.</p>
+
+<h2 id="development-history" data-label="13.1 Development history" data-title="Development history"><span class="h-num">13.1</span>Development history</h2>
+<p>The repository holds 198 commits (189 excluding merges) since its first commit on 2026-08-04: 52
+in the first development period in August 2026, and 137 in the ODIRAG 2.0 cycle in December 2026.
+ODIRAG 2.0 was six pull requests, each reviewed in several rounds and gated on CI: the foundation
+(#5) merged on 2026-12-11; data governance (#10), Benchmark V2 (#6), claim verification (#7),
+adaptive retrieval (#8) and policy intelligence (#9) followed on 2026-12-12. Research Preview work
+stayed behind switches, so merging it did not change default behaviour.</p>
+<figure class="chart" id="chart02_commits_per_pr"><img src="../charts/svg/chart02_commits_per_pr.svg" alt="Commits per ODIRAG 2.0 pull request"/><figcaption><span class="fig-no">Chart 2</span><span class="fig-title">Commits per ODIRAG 2.0 pull request</span><span class="fig-cap">137 non-merge commits in six pull requests, merged in the order shown. Each pull request was reviewed and passed CI before merge.</span><span class="fig-cond"><b>Conditions.</b> git log d85b954..883016d on commit 883016d; repository history: 198 commits (189 non-merge) since 2026-08-04.</span></figcaption></figure>
+
+<h2 id="codebase-size-and-stack" data-label="13.2 Codebase size and stack" data-title="Codebase size and stack"><span class="h-num">13.2</span>Codebase size and stack</h2>
+<p>Measured with cloc on an archive of the baseline commit, the repository holds 710 files. Python
+dominates: the backend (37,532 lines of code in 224 files), its tests (23,124 lines in 128 files)
+and engineering scripts. The console adds 5,499 lines of Vue, TypeScript and CSS. About 143,000
+lines in 127 Markdown and result files are design records, preview test reports and acceptance
+evidence.</p>
+<figure class="chart" id="chart03_code_size"><img src="../charts/svg/chart03_code_size.svg" alt="Source size by area"/><figcaption><span class="fig-no">Chart 3</span><span class="fig-title">Source size by area</span><span class="fig-cap">Lines of code per area. Documentation (Markdown and result files) and data files are excluded from the bars and reported in the text.</span><span class="fig-cond"><b>Conditions.</b> cloc 1.98 on git archive of 883016d.</span></figcaption></figure>
+
+<figure class="chart" id="chart04_languages"><img src="../charts/svg/chart04_languages.svg" alt="Technology stack by language"/><figcaption><span class="fig-no">Chart 4</span><span class="fig-title">Technology stack by language</span><span class="fig-cap">Python carries the backend, tests and engineering scripts; TypeScript and Vue the console; Shell and YAML the deployment, release and monitoring assets.</span><span class="fig-cond"><b>Conditions.</b> cloc 1.98 on git archive of 883016d; JSON 137,500 and Markdown 14,825 lines not shown.</span></figcaption></figure>
+
+<table>
+<thead>
+<tr>
+<th>Layer</th>
+<th>Technology</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>API and services</td>
+<td>Python 3.11+ (CI on 3.12), FastAPI, Pydantic settings, SQLAlchemy 2 (async), Alembic</td>
+</tr>
+<tr>
+<td>Background work</td>
+<td>Celery worker and beat, Redis as broker and result backend</td>
+</tr>
+<tr>
+<td>Storage</td>
+<td>PostgreSQL 16 (source of truth), Qdrant (vectors), Redis 7 (cache, limits, queues), BM25 snapshot on a data volume</td>
+</tr>
+<tr>
+<td>Console</td>
+<td>Vue 3, TypeScript, Vite; Vitest and Playwright</td>
+</tr>
+<tr>
+<td>Delivery</td>
+<td>Docker Compose, Nginx, GitHub Actions, GHCR images, SPDX SBOMs</td>
+</tr>
+<tr>
+<td>Operations</td>
+<td>Prometheus, Alertmanager, Grafana and exporters; backup, point-in-time recovery and drill scripts</td>
+</tr>
+</tbody>
+</table>
+<h2 id="verified-performance-improvements" data-label="13.3 Verified performance improvements" data-title="Verified performance improvements"><span class="h-num">13.3</span>Verified performance improvements</h2>
+<p>Each foundation performance fix was benchmarked offline before and after the change, on
+synthetic data, with results recorded in the repository; none is a production measurement.</p>
+<figure class="chart" id="chart05_performance"><img src="../charts/svg/chart05_performance.svg" alt="Verified performance changes (offline benchmarks)"/><figcaption><span class="fig-no">Chart 5</span><span class="fig-title">Verified performance changes (offline benchmarks)</span><span class="fig-cap">Each panel has its own scale. Before is the earlier implementation, after the merged one; ratios are before ÷ after. The last panel is the price paid: building the faster BM25 index takes longer and peaks at 1,195 MB instead of 991 MB.</span><span class="fig-cond"><b>Conditions.</b> Offline benchmarks on synthetic data in a 4-vCPU cloud container. BM25: synthetic Zipf-distributed CJK text, 60 queries, top-20, identical ranked results. list_indexed_chunks: local PostgreSQL 16, median of 5. Embedding cache: Redis 7 on loopback with a deterministic provider. Shadow verifier: one 8,000-character answer. Not production measurements.</span></figcaption></figure>
+
+<p>The BM25 scorer change returned identical rankings; its cost, a slower build with a higher memory
+peak (991 to 1,195 MB), is the last panel. Exact values and result files are in the fact register.</p></div>
+<div class="chapter" data-src="14_boundaries_roadmap.md"><h1 id="current-boundaries-and-next-steps" data-label="14 Current boundaries and next steps" data-title="Current boundaries and next steps"><span class="h-num">14</span>Current boundaries and next steps</h1>
+<p class="lede">What ODIRAG 2.0 does not yet do, what has not been validated, and what has to happen
+before the Research Preview can be switched on.</p>
+
+<h2 id="status-of-every-major-capability" data-label="14.1 Status of every major capability" data-title="Status of every major capability"><span class="h-num">14.1</span>Status of every major capability</h2>
+<table>
+<thead>
+<tr>
+<th>Capability</th>
+<th>Status</th>
+<th>What is missing</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Ingestion, review, versioning, indexing</td>
+<td><span class="badge badge-live">On by default</span></td>
+<td>OCR engine for scanned PDFs (interface only)</td>
+</tr>
+<tr>
+<td>Hybrid retrieval, RRF, rerank with fail-open policy</td>
+<td><span class="badge badge-live">On by default</span></td>
+<td>Full Qdrant consistency validation at production scale</td>
+</tr>
+<tr>
+<td>Evidence gate, grounding, citations, refusal</td>
+<td><span class="badge badge-live">On by default</span></td>
+<td>Fewer false refusals: the lexical gate is the main source of them</td>
+</tr>
+<tr>
+<td>Extractive and LLM answer modes, lexical verifier</td>
+<td><span class="badge badge-live">On by default</span></td>
+<td>Real-model evaluation of answer quality on a human-annotated set</td>
+</tr>
+<tr>
+<td>Evaluation runs with checkpoints and leases</td>
+<td><span class="badge badge-live">On by default</span></td>
+<td>Independent heartbeat task (heartbeat is renewed at checkpoints)</td>
+</tr>
+<tr>
+<td>Benchmark V2 tooling (offline)</td>
+<td><span class="badge badge-limited">Not validated in a real environment</span></td>
+<td>Human-annotated, double-reviewed test split (0 items today)</td>
+</tr>
+<tr>
+<td>Shadow verifier hook</td>
+<td><span class="badge badge-off">Off by default</span></td>
+<td>Shadow-mode logging in a real deployment</td>
+</tr>
+<tr>
+<td>Claim-level verification, hybrid escalation</td>
+<td><span class="badge badge-off">Off by default</span> <span class="badge badge-limited">Not validated in a real environment</span></td>
+<td>Real NLI and LLM judge runs; independent test data</td>
+</tr>
+<tr>
+<td>Adaptive retrieval</td>
+<td><span class="badge badge-off">Off by default</span> <span class="badge badge-limited">Not validated in a real environment</span></td>
+<td>Experiment with the dense channel, reranker and real Qdrant</td>
+</tr>
+<tr>
+<td>Policy intelligence</td>
+<td><span class="badge badge-off">Off by default</span> <span class="badge badge-limited">Not validated in a real environment</span></td>
+<td>Annotated evaluation on real policy texts; legal-date conventions</td>
+</tr>
+<tr>
+<td>Untrusted-content screening</td>
+<td><span class="badge badge-off">Off by default</span> <span class="badge badge-limited">Not validated in a real environment</span></td>
+<td>Measurement of enforce mode with a real model</td>
+</tr>
+<tr>
+<td>External alert notifications</td>
+<td><span class="badge badge-planned">Planned</span></td>
+<td>An authorised notification channel</td>
+</tr>
+<tr>
+<td>High availability</td>
+<td><span class="badge badge-planned">Planned</span></td>
+<td>Multi-node topology; today's design is single-node recovery</td>
+</tr>
+</tbody>
+</table>
+<h2 id="recorded-technical-debt" data-label="14.2 Recorded technical debt" data-title="Recorded technical debt"><span class="h-num">14.2</span>Recorded technical debt</h2>
+<p>The final stabilisation review recorded ten debt items instead of rushing fixes. The most
+relevant: the evaluation heartbeat is renewed only at checkpoints; a run can stay queued if the
+broker publish fails; a Redis cache error fails retrieval instead of degrading, and cache keys omit
+the vector space; six tests marked as expected failures do not check which exception is raised; the vector store is not yet
+part of the corpus version.</p>
+<h2 id="validation-that-needs-external-resources" data-label="14.3 Validation that needs external resources" data-title="Validation that needs external resources"><span class="h-num">14.3</span>Validation that needs external resources</h2>
+<div class="keep">
+<p>Out of reach in this cycle, and prerequisites for enabling any Research Preview component:</p>
+<ul>
+<li>a full Qdrant consistency check and a production-scale migration;</li>
+<li>real NLI inference and real LLM-judge runs;</li>
+<li>a double-annotated Benchmark V2 test split;</li>
+<li>evaluation with a real language model on the real corpus;</li>
+<li>prompt-injection testing against a real model;</li>
+<li>measured content-security-policy behaviour at the production edge proxy;</li>
+<li>complete Celery kill and redelivery fault experiments.</li>
+</ul>
+</div>
+<h2 id="sequencing" data-label="14.4 Sequencing" data-title="Sequencing"><span class="h-num">14.4</span>Sequencing</h2>
+<ol>
+<li><strong>Deploy ODIRAG 2.0</strong> through the release and transactional deploy path with every Research
+   Preview switch off, delivering the foundation fixes on their own.</li>
+<li><strong>Build the independent Benchmark V2 test split</strong> and re-run the quality evaluation.</li>
+<li><strong>Run the shadow verifier in production</strong> and compare it with the live verifier before anything
+   may change an answer.</li>
+<li><strong>Evaluate each Research Preview component</strong> against the unchanged pipeline, one at a time, and enable
+   only what measurably helps.</li>
+</ol>
+<div class="note">
+<p><span class="callout-head">Data boundary</span>
+Corpus redistribution rights, a legal review and a human privacy review are prerequisites for any
+formal data release. None has been completed.</p>
+</div></div>
+<div class="chapter" data-src="15_appendix.md"><h1 id="appendix" class="unnumbered" data-label="Appendix" data-title="Appendix">Appendix</h1>
+<h2 id="a-glossary" class="unnumbered" data-label="A. Glossary" data-title="A. Glossary">A. Glossary</h2>
+<table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Meaning in this document</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>RAG</td>
+<td>Retrieval-augmented generation: answering from passages retrieved for the question rather than from a model's memory.</td>
+</tr>
+<tr>
+<td>Chunk</td>
+<td>A passage of an approved document (about 800 characters, split at headings) with a stable, versioned ID.</td>
+</tr>
+<tr>
+<td>BM25</td>
+<td>A keyword ranking function: scores passages by how often the question's terms occur, adjusted for length and rarity.</td>
+</tr>
+<tr>
+<td>Vector search</td>
+<td>Semantic search: question and passages are embedded as vectors and compared by similarity.</td>
+</tr>
+<tr>
+<td>RRF</td>
+<td>Reciprocal Rank Fusion: merges rankings by position, 1 / (60 + rank) per channel.</td>
+</tr>
+<tr>
+<td>Reranker</td>
+<td>A model that reorders candidate passages by relevance to the question.</td>
+</tr>
+<tr>
+<td>Evidence gate</td>
+<td>The rule that decides whether retrieved passages cover every aspect of the question.</td>
+</tr>
+<tr>
+<td>Grounding</td>
+<td>The rules that decide which passages may be cited (official, current, non-conflicting).</td>
+</tr>
+<tr>
+<td>Atomic claim</td>
+<td>One self-contained statement from an answer, checked on its own against its evidence.</td>
+</tr>
+<tr>
+<td>NLI</td>
+<td>Natural-language inference: classifying whether a text entails, contradicts or is neutral to another.</td>
+</tr>
+<tr>
+<td>Leakage component</td>
+<td>A group of benchmark items linked by a shared document, chunk, family, template or near-duplicate question; it never spans splits.</td>
+</tr>
+<tr>
+<td>SSRF</td>
+<td>Server-side request forgery: tricking a server into fetching internal addresses.</td>
+</tr>
+<tr>
+<td>SBOM</td>
+<td>Software bill of materials: the list of components inside a released image.</td>
+</tr>
+<tr>
+<td>Research Preview</td>
+<td>A release stage, not academic research: merged, tested, documented code that is off by default until validated in a real environment.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="b-key-defaults" class="unnumbered" data-label="B. Key defaults" data-title="B. Key defaults">B. Key defaults</h2>
+<table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Default</th>
+<th>Where</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Chat retrieval mode</td>
+<td><code>hybrid_rerank</code></td>
+<td><code>services/chat.py</code></td>
+</tr>
+<tr>
+<td>BM25 / vector top <em>k</em>, RRF <em>k</em></td>
+<td>20 / 20, 60</td>
+<td><code>config.py</code></td>
+</tr>
+<tr>
+<td>Rerank keep / final top <em>k</em></td>
+<td>8 / 5</td>
+<td><code>config.py</code></td>
+</tr>
+<tr>
+<td>Rerank provider, failure policy</td>
+<td>none, fail open</td>
+<td><code>config.py</code></td>
+</tr>
+<tr>
+<td>Answer provider</td>
+<td>extractive</td>
+<td><code>config.py</code></td>
+</tr>
+<tr>
+<td>Evidence gate: confidence, hit contribution, answer overlap</td>
+<td>0.45, 0.08, 0.2</td>
+<td><code>config.py</code></td>
+</tr>
+<tr>
+<td>Chunking: target, min, max, overlap (characters)</td>
+<td>800, 160, 1,200, 120</td>
+<td><code>config/chunking.yaml</code></td>
+</tr>
+<tr>
+<td>Access / refresh token lifetime</td>
+<td>30 minutes / 7 days</td>
+<td><code>config.py</code></td>
+</tr>
+<tr>
+<td>Crawl recovery: stale after, attempts, sweep</td>
+<td>30 min, 3, every 60 s</td>
+<td><code>config.py</code>, <code>tasks/celery_app.py</code></td>
+</tr>
+<tr>
+<td>Evaluation: stale after, sweep</td>
+<td>15 min, every 300 s</td>
+<td><code>config.py</code>, <code>tasks/celery_app.py</code></td>
+</tr>
+<tr>
+<td>Shadow verifiers, untrusted-content mode</td>
+<td>none, off</td>
+<td><code>config.py</code></td>
+</tr>
+<tr>
+<td>Adaptive retrieval switches</td>
+<td>all off</td>
+<td><code>retrieval/adaptive/controller.py</code></td>
+</tr>
+<tr>
+<td>Policy intelligence</td>
+<td>disabled</td>
+<td><code>policy_intelligence</code></td>
+</tr>
+</tbody>
+</table>
+<h2 id="c-reproducing-this-document" class="unnumbered" data-label="C. Reproducing this document" data-title="C. Reproducing this document">C. Reproducing this document</h2>
+<p>Rebuild from the sources in <code>docs/whitepaper/</code>; system packages, fonts and the pinned Python
+environment (<code>requirements.txt</code>) are listed in its README:</p>
+<pre><code class="language-bash">python docs/whitepaper/tools/collect_stats.py --commit 883016d \
+       --out docs/whitepaper/data/repo_stats.json      # git and cloc statistics
+python docs/whitepaper/diagrams/render_all.py          # 27 diagrams: SVG + PNG + catalog
+python docs/whitepaper/charts/make_charts.py           # 5 charts: SVG + PNG + catalog
+python docs/whitepaper/build/build.py                  # HTML + PDF into dist/
+</code></pre>
+<p>Diagrams are Python-drawn SVG (overflowing text is rejected), charts use matplotlib, and WeasyPrint
+sets the PDF. Every number traces to a row in <code>FACT_CHECK.md</code> with its source and verification level.</p></div></main></body></html>

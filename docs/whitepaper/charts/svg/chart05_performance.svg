@@ -1,0 +1,609 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN"
+  "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="379.224567pt" height="326.183703pt" viewBox="0 0 379.224567 326.183703" xmlns="http://www.w3.org/2000/svg" version="1.1">
+ <metadata>
+  <rdf:RDF xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:cc="http://creativecommons.org/ns#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+   <cc:Work>
+    <dc:type rdf:resource="http://purl.org/dc/dcmitype/StillImage"/>
+    <dc:format>image/svg+xml</dc:format>
+    <dc:creator>
+     <cc:Agent>
+      <dc:title>Matplotlib v3.11.2, https://matplotlib.org/</dc:title>
+     </cc:Agent>
+    </dc:creator>
+   </cc:Work>
+  </rdf:RDF>
+ </metadata>
+ <defs>
+  <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
+ </defs>
+ <g id="figure_1">
+  <g id="patch_1">
+   <path d="M 0 326.183703 
+L 379.224567 326.183703 
+L 379.224567 0 
+L 0 0 
+z
+" style="fill: #ffffff"/>
+  </g>
+  <g id="axes_1">
+   <g id="patch_2">
+    <path d="M 2.88 80.32185 
+L 106.620157 80.32185 
+L 106.620157 25.43625 
+L 2.88 25.43625 
+z
+" style="fill: #ffffff"/>
+   </g>
+   <g id="matplotlib.axis_1">
+    <g id="xtick_1">
+     <g id="line2d_1"/>
+     <g id="text_1">
+      <text style="font-size: 7.2px; font-family: 'Inter'; text-anchor: middle; fill: #667085" x="25.278443" y="90.79685" transform="rotate(-0 25.278443 90.79685)">before</text>
+     </g>
+    </g>
+    <g id="xtick_2">
+     <g id="line2d_2"/>
+     <g id="text_2">
+      <text style="font-size: 7.2px; font-family: 'Inter'; text-anchor: middle; fill: #667085" x="84.221714" y="90.79685" transform="rotate(-0 84.221714 90.79685)">after</text>
+     </g>
+    </g>
+    <g id="text_3">
+     <text style="font-size: 6.8px; font-family: 'Inter'; text-anchor: middle; fill: #667085" x="54.750079" y="102.121069" transform="rotate(-0 54.750079 102.121069)">30 k chunks</text>
+    </g>
+   </g>
+   <g id="matplotlib.axis_2"/>
+   <g id="patch_3">
+    <path d="M 7.595462 80.32185 
+L 42.961424 80.32185 
+L 42.961424 37.442475 
+L 7.595462 37.442475 
+z
+" clip-path="url(#pc4d4f6f66f)" style="fill: #667085"/>
+   </g>
+   <g id="patch_4">
+    <path d="M 66.538733 80.32185 
+L 101.904696 80.32185 
+L 101.904696 79.600515 
+L 66.538733 79.600515 
+z
+" clip-path="url(#pc4d4f6f66f)" style="fill: #2563eb"/>
+   </g>
+   <g id="patch_5">
+    <path d="M 2.88 80.32185 
+L 106.620157 80.32185 
+" style="fill: none; stroke: #e4e7ec; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
+   </g>
+   <g id="text_4">
+    <text style="font-weight: 600; font-size: 7.4px; font-family: 'Inter'; text-anchor: middle; fill: #0b1220" x="25.278443" y="34.371133" transform="rotate(-0 25.278443 34.371133)">535 ms</text>
+   </g>
+   <g id="text_5">
+    <text style="font-weight: 600; font-size: 7.4px; font-family: 'Inter'; text-anchor: middle; fill: #0b1220" x="84.221714" y="76.529173" transform="rotate(-0 84.221714 76.529173)">9 ms</text>
+   </g>
+   <g id="text_6">
+    <text style="font-weight: 700; font-size: 7.4px; font-family: 'Inter'; text-anchor: start; fill: #2563eb" x="2.88" y="22.004721" transform="rotate(-0 2.88 22.004721)">59× faster</text>
+   </g>
+   <g id="text_7">
+    <text style="font-weight: 600; font-size: 7.8px; font-family: 'Inter'; text-anchor: start; fill: #0b1220" x="2.88" y="10.43625" transform="rotate(-0 2.88 10.43625)">BM25 search, median</text>
+   </g>
+  </g>
+  <g id="axes_2">
+   <g id="patch_6">
+    <path d="M 137.742205 80.32185 
+L 241.482362 80.32185 
+L 241.482362 25.43625 
+L 137.742205 25.43625 
+z
+" style="fill: #ffffff"/>
+   </g>
+   <g id="matplotlib.axis_3">
+    <g id="xtick_3">
+     <g id="line2d_3"/>
+     <g id="text_8">
+      <text style="font-size: 7.2px; font-family: 'Inter'; text-anchor: middle; fill: #667085" x="160.140648" y="90.79685" transform="rotate(-0 160.140648 90.79685)">before</text>
+     </g>
+    </g>
+    <g id="xtick_4">
+     <g id="line2d_4"/>
+     <g id="text_9">
+      <text style="font-size: 7.2px; font-family: 'Inter'; text-anchor: middle; fill: #667085" x="219.083919" y="90.79685" transform="rotate(-0 219.083919 90.79685)">after</text>
+     </g>
+    </g>
+    <g id="text_10">
+     <text style="font-size: 6.8px; font-family: 'Inter'; text-anchor: middle; fill: #667085" x="189.612283" y="102.121069" transform="rotate(-0 189.612283 102.121069)">30 k chunks</text>
+    </g>
+   </g>
+   <g id="matplotlib.axis_4"/>
+   <g id="patch_7">
+    <path d="M 142.457666 80.32185 
+L 177.823629 80.32185 
+L 177.823629 37.442475 
+L 142.457666 37.442475 
+z
+" clip-path="url(#p48646cc137)" style="fill: #667085"/>
+   </g>
+   <g id="patch_8">
+    <path d="M 201.400938 80.32185 
+L 236.766901 80.32185 
+L 236.766901 79.466796 
+L 201.400938 79.466796 
+z
+" clip-path="url(#p48646cc137)" style="fill: #2563eb"/>
+   </g>
+   <g id="patch_9">
+    <path d="M 137.742205 80.32185 
+L 241.482362 80.32185 
+" style="fill: none; stroke: #e4e7ec; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
+   </g>
+   <g id="text_11">
+    <text style="font-weight: 600; font-size: 7.4px; font-family: 'Inter'; text-anchor: middle; fill: #0b1220" x="160.140648" y="34.371133" transform="rotate(-0 160.140648 34.371133)">677 ms</text>
+   </g>
+   <g id="text_12">
+    <text style="font-weight: 600; font-size: 7.4px; font-family: 'Inter'; text-anchor: middle; fill: #0b1220" x="219.083919" y="76.395454" transform="rotate(-0 219.083919 76.395454)">13.5 ms</text>
+   </g>
+   <g id="text_13">
+    <text style="font-weight: 700; font-size: 7.4px; font-family: 'Inter'; text-anchor: start; fill: #2563eb" x="137.742205" y="22.004721" transform="rotate(-0 137.742205 22.004721)">50× faster</text>
+   </g>
+   <g id="text_14">
+    <text style="font-weight: 600; font-size: 7.8px; font-family: 'Inter'; text-anchor: start; fill: #0b1220" x="137.742205" y="10.43625" transform="rotate(-0 137.742205 10.43625)">BM25 search, p95</text>
+   </g>
+  </g>
+  <g id="axes_3">
+   <g id="patch_10">
+    <path d="M 272.604409 80.32185 
+L 376.344567 80.32185 
+L 376.344567 25.43625 
+L 272.604409 25.43625 
+z
+" style="fill: #ffffff"/>
+   </g>
+   <g id="matplotlib.axis_5">
+    <g id="xtick_5">
+     <g id="line2d_5"/>
+     <g id="text_15">
+      <text style="font-size: 7.2px; font-family: 'Inter'; text-anchor: middle; fill: #667085" x="295.002853" y="90.79685" transform="rotate(-0 295.002853 90.79685)">before</text>
+     </g>
+    </g>
+    <g id="xtick_6">
+     <g id="line2d_6"/>
+     <g id="text_16">
+      <text style="font-size: 7.2px; font-family: 'Inter'; text-anchor: middle; fill: #667085" x="353.946124" y="90.79685" transform="rotate(-0 353.946124 90.79685)">after</text>
+     </g>
+    </g>
+    <g id="text_17">
+     <text style="font-size: 6.8px; font-family: 'Inter'; text-anchor: middle; fill: #667085" x="324.474488" y="102.121069" transform="rotate(-0 324.474488 102.121069)">30 k chunks</text>
+    </g>
+   </g>
+   <g id="matplotlib.axis_6"/>
+   <g id="patch_11">
+    <path d="M 277.319871 80.32185 
+L 312.685834 80.32185 
+L 312.685834 37.442475 
+L 277.319871 37.442475 
+z
+" clip-path="url(#p664f438abf)" style="fill: #667085"/>
+   </g>
+   <g id="patch_12">
+    <path d="M 336.263142 80.32185 
+L 371.629105 80.32185 
+L 371.629105 75.778627 
+L 336.263142 75.778627 
+z
+" clip-path="url(#p664f438abf)" style="fill: #2563eb"/>
+   </g>
+   <g id="patch_13">
+    <path d="M 272.604409 80.32185 
+L 376.344567 80.32185 
+" style="fill: none; stroke: #e4e7ec; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
+   </g>
+   <g id="text_18">
+    <text style="font-weight: 600; font-size: 7.4px; font-family: 'Inter'; text-anchor: middle; fill: #0b1220" x="295.002853" y="34.371133" transform="rotate(-0 295.002853 34.371133)">991 MB</text>
+   </g>
+   <g id="text_19">
+    <text style="font-weight: 600; font-size: 7.4px; font-family: 'Inter'; text-anchor: middle; fill: #0b1220" x="353.946124" y="72.707284" transform="rotate(-0 353.946124 72.707284)">105 MB</text>
+   </g>
+   <g id="text_20">
+    <text style="font-weight: 700; font-size: 7.4px; font-family: 'Inter'; text-anchor: start; fill: #2563eb" x="272.604409" y="22.004721" transform="rotate(-0 272.604409 22.004721)">9.4× smaller</text>
+   </g>
+   <g id="text_21">
+    <text style="font-weight: 600; font-size: 7.8px; font-family: 'Inter'; text-anchor: start; fill: #0b1220" x="272.604409" y="10.43625" transform="rotate(-0 272.604409 10.43625)">BM25 retained memory</text>
+   </g>
+  </g>
+  <g id="axes_4">
+   <g id="patch_14">
+    <path d="M 2.88 190.09305 
+L 106.620157 190.09305 
+L 106.620157 135.20745 
+L 2.88 135.20745 
+z
+" style="fill: #ffffff"/>
+   </g>
+   <g id="matplotlib.axis_7">
+    <g id="xtick_7">
+     <g id="line2d_7"/>
+     <g id="text_22">
+      <text style="font-size: 7.2px; font-family: 'Inter'; text-anchor: middle; fill: #667085" x="25.278443" y="200.56805" transform="rotate(-0 25.278443 200.56805)">before</text>
+     </g>
+    </g>
+    <g id="xtick_8">
+     <g id="line2d_8"/>
+     <g id="text_23">
+      <text style="font-size: 7.2px; font-family: 'Inter'; text-anchor: middle; fill: #667085" x="84.221714" y="200.56805" transform="rotate(-0 84.221714 200.56805)">after</text>
+     </g>
+    </g>
+    <g id="text_24">
+     <text style="font-size: 6.8px; font-family: 'Inter'; text-anchor: middle; fill: #667085" x="54.750079" y="211.892269" transform="rotate(-0 54.750079 211.892269)">30 k chunks</text>
+    </g>
+   </g>
+   <g id="matplotlib.axis_8"/>
+   <g id="patch_15">
+    <path d="M 7.595462 190.09305 
+L 42.961424 190.09305 
+L 42.961424 147.213675 
+L 7.595462 147.213675 
+z
+" clip-path="url(#p10aefa67ec)" style="fill: #667085"/>
+   </g>
+   <g id="patch_16">
+    <path d="M 66.538733 190.09305 
+L 101.904696 190.09305 
+L 101.904696 188.99832 
+L 66.538733 188.99832 
+z
+" clip-path="url(#p10aefa67ec)" style="fill: #2563eb"/>
+   </g>
+   <g id="patch_17">
+    <path d="M 2.88 190.09305 
+L 106.620157 190.09305 
+" style="fill: none; stroke: #e4e7ec; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
+   </g>
+   <g id="text_25">
+    <text style="font-weight: 600; font-size: 7.4px; font-family: 'Inter'; text-anchor: middle; fill: #0b1220" x="25.278443" y="144.142333" transform="rotate(-0 25.278443 144.142333)">5,797 ms</text>
+   </g>
+   <g id="text_26">
+    <text style="font-weight: 600; font-size: 7.4px; font-family: 'Inter'; text-anchor: middle; fill: #0b1220" x="84.221714" y="185.926978" transform="rotate(-0 84.221714 185.926978)">148 ms</text>
+   </g>
+   <g id="text_27">
+    <text style="font-weight: 700; font-size: 7.4px; font-family: 'Inter'; text-anchor: start; fill: #2563eb" x="2.88" y="131.775921" transform="rotate(-0 2.88 131.775921)">39× shorter</text>
+   </g>
+   <g id="text_28">
+    <text style="font-weight: 600; font-size: 7.8px; font-family: 'Inter'; text-anchor: start; fill: #0b1220" x="2.88" y="120.20745" transform="rotate(-0 2.88 120.20745)">Rebuild event-loop stall</text>
+   </g>
+  </g>
+  <g id="axes_5">
+   <g id="patch_18">
+    <path d="M 137.742205 190.09305 
+L 241.482362 190.09305 
+L 241.482362 135.20745 
+L 137.742205 135.20745 
+z
+" style="fill: #ffffff"/>
+   </g>
+   <g id="matplotlib.axis_9">
+    <g id="xtick_9">
+     <g id="line2d_9"/>
+     <g id="text_29">
+      <text style="font-size: 7.2px; font-family: 'Inter'; text-anchor: middle; fill: #667085" x="160.140648" y="200.56805" transform="rotate(-0 160.140648 200.56805)">before</text>
+     </g>
+    </g>
+    <g id="xtick_10">
+     <g id="line2d_10"/>
+     <g id="text_30">
+      <text style="font-size: 7.2px; font-family: 'Inter'; text-anchor: middle; fill: #667085" x="219.083919" y="200.56805" transform="rotate(-0 219.083919 200.56805)">after</text>
+     </g>
+    </g>
+    <g id="text_31">
+     <text style="font-size: 6.8px; font-family: 'Inter'; text-anchor: middle; fill: #667085" x="189.612283" y="211.892269" transform="rotate(-0 189.612283 211.892269)">12 k chunks</text>
+    </g>
+   </g>
+   <g id="matplotlib.axis_10"/>
+   <g id="patch_19">
+    <path d="M 142.457666 190.09305 
+L 177.823629 190.09305 
+L 177.823629 147.213675 
+L 142.457666 147.213675 
+z
+" clip-path="url(#p6b8534b4ef)" style="fill: #667085"/>
+   </g>
+   <g id="patch_20">
+    <path d="M 201.400938 190.09305 
+L 236.766901 190.09305 
+L 236.766901 185.608932 
+L 201.400938 185.608932 
+z
+" clip-path="url(#p6b8534b4ef)" style="fill: #2563eb"/>
+   </g>
+   <g id="patch_21">
+    <path d="M 137.742205 190.09305 
+L 241.482362 190.09305 
+" style="fill: none; stroke: #e4e7ec; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
+   </g>
+   <g id="text_32">
+    <text style="font-weight: 600; font-size: 7.4px; font-family: 'Inter'; text-anchor: middle; fill: #0b1220" x="160.140648" y="144.142333" transform="rotate(-0 160.140648 144.142333)">1.53 s</text>
+   </g>
+   <g id="text_33">
+    <text style="font-weight: 600; font-size: 7.4px; font-family: 'Inter'; text-anchor: middle; fill: #0b1220" x="219.083919" y="182.53759" transform="rotate(-0 219.083919 182.53759)">0.16 s</text>
+   </g>
+   <g id="text_34">
+    <text style="font-weight: 700; font-size: 7.4px; font-family: 'Inter'; text-anchor: start; fill: #2563eb" x="137.742205" y="131.775921" transform="rotate(-0 137.742205 131.775921)">9.6× faster</text>
+   </g>
+   <g id="text_35">
+    <text style="font-weight: 600; font-size: 7.8px; font-family: 'Inter'; text-anchor: start; fill: #0b1220" x="137.742205" y="120.20745" transform="rotate(-0 137.742205 120.20745)">list_indexed_chunks</text>
+   </g>
+  </g>
+  <g id="axes_6">
+   <g id="patch_22">
+    <path d="M 272.604409 190.09305 
+L 376.344567 190.09305 
+L 376.344567 135.20745 
+L 272.604409 135.20745 
+z
+" style="fill: #ffffff"/>
+   </g>
+   <g id="matplotlib.axis_11">
+    <g id="xtick_11">
+     <g id="line2d_11"/>
+     <g id="text_36">
+      <text style="font-size: 7.2px; font-family: 'Inter'; text-anchor: middle; fill: #667085" x="295.002853" y="200.56805" transform="rotate(-0 295.002853 200.56805)">before</text>
+     </g>
+    </g>
+    <g id="xtick_12">
+     <g id="line2d_12"/>
+     <g id="text_37">
+      <text style="font-size: 7.2px; font-family: 'Inter'; text-anchor: middle; fill: #667085" x="353.946124" y="200.56805" transform="rotate(-0 353.946124 200.56805)">after</text>
+     </g>
+    </g>
+    <g id="text_38">
+     <text style="font-size: 6.8px; font-family: 'Inter'; text-anchor: middle; fill: #667085" x="324.474488" y="211.892269" transform="rotate(-0 324.474488 211.892269)">median</text>
+    </g>
+   </g>
+   <g id="matplotlib.axis_12"/>
+   <g id="patch_23">
+    <path d="M 277.319871 190.09305 
+L 312.685834 190.09305 
+L 312.685834 147.213675 
+L 277.319871 147.213675 
+z
+" clip-path="url(#p5ff416dc2a)" style="fill: #667085"/>
+   </g>
+   <g id="patch_24">
+    <path d="M 336.263142 190.09305 
+L 371.629105 190.09305 
+L 371.629105 171.03555 
+L 336.263142 171.03555 
+z
+" clip-path="url(#p5ff416dc2a)" style="fill: #2563eb"/>
+   </g>
+   <g id="patch_25">
+    <path d="M 272.604409 190.09305 
+L 376.344567 190.09305 
+" style="fill: none; stroke: #e4e7ec; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
+   </g>
+   <g id="text_39">
+    <text style="font-weight: 600; font-size: 7.4px; font-family: 'Inter'; text-anchor: middle; fill: #0b1220" x="295.002853" y="144.142333" transform="rotate(-0 295.002853 144.142333)">0.72 ms</text>
+   </g>
+   <g id="text_40">
+    <text style="font-weight: 600; font-size: 7.4px; font-family: 'Inter'; text-anchor: middle; fill: #0b1220" x="353.946124" y="167.964208" transform="rotate(-0 353.946124 167.964208)">0.32 ms</text>
+   </g>
+   <g id="text_41">
+    <text style="font-weight: 700; font-size: 7.4px; font-family: 'Inter'; text-anchor: start; fill: #2563eb" x="272.604409" y="131.775921" transform="rotate(-0 272.604409 131.775921)">2.2× faster</text>
+   </g>
+   <g id="text_42">
+    <text style="font-weight: 600; font-size: 7.8px; font-family: 'Inter'; text-anchor: start; fill: #0b1220" x="272.604409" y="120.20745" transform="rotate(-0 272.604409 120.20745)">Embedding cache hit</text>
+   </g>
+  </g>
+  <g id="axes_7">
+   <g id="patch_26">
+    <path d="M 2.88 299.86425 
+L 106.620157 299.86425 
+L 106.620157 244.97865 
+L 2.88 244.97865 
+z
+" style="fill: #ffffff"/>
+   </g>
+   <g id="matplotlib.axis_13">
+    <g id="xtick_13">
+     <g id="line2d_13"/>
+     <g id="text_43">
+      <text style="font-size: 7.2px; font-family: 'Inter'; text-anchor: middle; fill: #667085" x="25.278443" y="310.33925" transform="rotate(-0 25.278443 310.33925)">before</text>
+     </g>
+    </g>
+    <g id="xtick_14">
+     <g id="line2d_14"/>
+     <g id="text_44">
+      <text style="font-size: 7.2px; font-family: 'Inter'; text-anchor: middle; fill: #667085" x="84.221714" y="310.33925" transform="rotate(-0 84.221714 310.33925)">after</text>
+     </g>
+    </g>
+    <g id="text_45">
+     <text style="font-size: 6.8px; font-family: 'Inter'; text-anchor: middle; fill: #667085" x="54.750079" y="321.663469" transform="rotate(-0 54.750079 321.663469)">cache miss</text>
+    </g>
+   </g>
+   <g id="matplotlib.axis_14"/>
+   <g id="patch_27">
+    <path d="M 7.595462 299.86425 
+L 42.961424 299.86425 
+L 42.961424 256.984875 
+L 7.595462 256.984875 
+z
+" clip-path="url(#p2a0f028289)" style="fill: #667085"/>
+   </g>
+   <g id="patch_28">
+    <path d="M 66.538733 299.86425 
+L 101.904696 299.86425 
+L 101.904696 285.233112 
+L 66.538733 285.233112 
+z
+" clip-path="url(#p2a0f028289)" style="fill: #2563eb"/>
+   </g>
+   <g id="patch_29">
+    <path d="M 2.88 299.86425 
+L 106.620157 299.86425 
+" style="fill: none; stroke: #e4e7ec; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
+   </g>
+   <g id="text_46">
+    <text style="font-weight: 600; font-size: 7.4px; font-family: 'Inter'; text-anchor: middle; fill: #0b1220" x="25.278443" y="253.913533" transform="rotate(-0 25.278443 253.913533)">2.96 s</text>
+   </g>
+   <g id="text_47">
+    <text style="font-weight: 600; font-size: 7.4px; font-family: 'Inter'; text-anchor: middle; fill: #0b1220" x="84.221714" y="282.16177" transform="rotate(-0 84.221714 282.16177)">1.01 s</text>
+   </g>
+   <g id="text_48">
+    <text style="font-weight: 700; font-size: 7.4px; font-family: 'Inter'; text-anchor: start; fill: #2563eb" x="2.88" y="241.547121" transform="rotate(-0 2.88 241.547121)">2.9× faster</text>
+   </g>
+   <g id="text_49">
+    <text style="font-weight: 600; font-size: 7.8px; font-family: 'Inter'; text-anchor: start; fill: #0b1220" x="2.88" y="229.97865" transform="rotate(-0 2.88 229.97865)">2,000 embeddings, cold</text>
+   </g>
+  </g>
+  <g id="axes_8">
+   <g id="patch_30">
+    <path d="M 137.742205 299.86425 
+L 241.482362 299.86425 
+L 241.482362 244.97865 
+L 137.742205 244.97865 
+z
+" style="fill: #ffffff"/>
+   </g>
+   <g id="matplotlib.axis_15">
+    <g id="xtick_15">
+     <g id="line2d_15"/>
+     <g id="text_50">
+      <text style="font-size: 7.2px; font-family: 'Inter'; text-anchor: middle; fill: #667085" x="160.140648" y="310.33925" transform="rotate(-0 160.140648 310.33925)">before</text>
+     </g>
+    </g>
+    <g id="xtick_16">
+     <g id="line2d_16"/>
+     <g id="text_51">
+      <text style="font-size: 7.2px; font-family: 'Inter'; text-anchor: middle; fill: #667085" x="219.083919" y="310.33925" transform="rotate(-0 219.083919 310.33925)">after</text>
+     </g>
+    </g>
+    <g id="text_52">
+     <text style="font-size: 6.8px; font-family: 'Inter'; text-anchor: middle; fill: #667085" x="189.612283" y="321.663469" transform="rotate(-0 189.612283 321.663469)">8,000 chars</text>
+    </g>
+   </g>
+   <g id="matplotlib.axis_16"/>
+   <g id="patch_31">
+    <path d="M 142.457666 299.86425 
+L 177.823629 299.86425 
+L 177.823629 256.984875 
+L 142.457666 256.984875 
+z
+" clip-path="url(#pbdd8c587ed)" style="fill: #667085"/>
+   </g>
+   <g id="patch_32">
+    <path d="M 201.400938 299.86425 
+L 236.766901 299.86425 
+L 236.766901 298.885306 
+L 201.400938 298.885306 
+z
+" clip-path="url(#pbdd8c587ed)" style="fill: #2563eb"/>
+   </g>
+   <g id="patch_33">
+    <path d="M 137.742205 299.86425 
+L 241.482362 299.86425 
+" style="fill: none; stroke: #e4e7ec; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
+   </g>
+   <g id="text_53">
+    <text style="font-weight: 600; font-size: 7.4px; font-family: 'Inter'; text-anchor: middle; fill: #0b1220" x="160.140648" y="253.913533" transform="rotate(-0 160.140648 253.913533)">10.6 s</text>
+   </g>
+   <g id="text_54">
+    <text style="font-weight: 600; font-size: 7.4px; font-family: 'Inter'; text-anchor: middle; fill: #0b1220" x="219.083919" y="295.813964" transform="rotate(-0 219.083919 295.813964)">0.242 s</text>
+   </g>
+   <g id="text_55">
+    <text style="font-weight: 700; font-size: 7.4px; font-family: 'Inter'; text-anchor: start; fill: #2563eb" x="137.742205" y="241.547121" transform="rotate(-0 137.742205 241.547121)">44× faster</text>
+   </g>
+   <g id="text_56">
+    <text style="font-weight: 600; font-size: 7.8px; font-family: 'Inter'; text-anchor: start; fill: #0b1220" x="137.742205" y="229.97865" transform="rotate(-0 137.742205 229.97865)">Shadow verifier</text>
+   </g>
+  </g>
+  <g id="axes_9">
+   <g id="patch_34">
+    <path d="M 272.604409 299.86425 
+L 376.344567 299.86425 
+L 376.344567 244.97865 
+L 272.604409 244.97865 
+z
+" style="fill: #ffffff"/>
+   </g>
+   <g id="matplotlib.axis_17">
+    <g id="xtick_17">
+     <g id="line2d_17"/>
+     <g id="text_57">
+      <text style="font-size: 7.2px; font-family: 'Inter'; text-anchor: middle; fill: #667085" x="295.002853" y="310.33925" transform="rotate(-0 295.002853 310.33925)">before</text>
+     </g>
+    </g>
+    <g id="xtick_18">
+     <g id="line2d_18"/>
+     <g id="text_58">
+      <text style="font-size: 7.2px; font-family: 'Inter'; text-anchor: middle; fill: #667085" x="353.946124" y="310.33925" transform="rotate(-0 353.946124 310.33925)">after</text>
+     </g>
+    </g>
+    <g id="text_59">
+     <text style="font-size: 6.8px; font-family: 'Inter'; text-anchor: middle; fill: #667085" x="324.474488" y="321.663469" transform="rotate(-0 324.474488 321.663469)">30 k chunks</text>
+    </g>
+   </g>
+   <g id="matplotlib.axis_18"/>
+   <g id="patch_35">
+    <path d="M 277.319871 299.86425 
+L 312.685834 299.86425 
+L 312.685834 270.753482 
+L 277.319871 270.753482 
+z
+" clip-path="url(#p59692f0633)" style="fill: #667085"/>
+   </g>
+   <g id="patch_36">
+    <path d="M 336.263142 299.86425 
+L 371.629105 299.86425 
+L 371.629105 256.984875 
+L 336.263142 256.984875 
+z
+" clip-path="url(#p59692f0633)" style="fill: #2563eb"/>
+   </g>
+   <g id="patch_37">
+    <path d="M 272.604409 299.86425 
+L 376.344567 299.86425 
+" style="fill: none; stroke: #e4e7ec; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
+   </g>
+   <g id="text_60">
+    <text style="font-weight: 600; font-size: 7.4px; font-family: 'Inter'; text-anchor: middle; fill: #0b1220" x="295.002853" y="267.682139" transform="rotate(-0 295.002853 267.682139)">3.7 s</text>
+   </g>
+   <g id="text_61">
+    <text style="font-weight: 600; font-size: 7.4px; font-family: 'Inter'; text-anchor: middle; fill: #0b1220" x="353.946124" y="253.913533" transform="rotate(-0 353.946124 253.913533)">5.45 s</text>
+   </g>
+   <g id="text_62">
+    <text style="font-weight: 700; font-size: 7.4px; font-family: 'Inter'; text-anchor: start; fill: #b54708" x="272.604409" y="241.547121" transform="rotate(-0 272.604409 241.547121)">47% slower (the cost)</text>
+   </g>
+   <g id="text_63">
+    <text style="font-weight: 600; font-size: 7.8px; font-family: 'Inter'; text-anchor: start; fill: #b54708" x="272.604409" y="229.97865" transform="rotate(-0 272.604409 229.97865)">BM25 index build</text>
+   </g>
+  </g>
+ </g>
+ <defs>
+  <clipPath id="pc4d4f6f66f">
+   <rect x="2.88" y="25.43625" width="103.740157" height="54.8856"/>
+  </clipPath>
+  <clipPath id="p48646cc137">
+   <rect x="137.742205" y="25.43625" width="103.740157" height="54.8856"/>
+  </clipPath>
+  <clipPath id="p664f438abf">
+   <rect x="272.604409" y="25.43625" width="103.740157" height="54.8856"/>
+  </clipPath>
+  <clipPath id="p10aefa67ec">
+   <rect x="2.88" y="135.20745" width="103.740157" height="54.8856"/>
+  </clipPath>
+  <clipPath id="p6b8534b4ef">
+   <rect x="137.742205" y="135.20745" width="103.740157" height="54.8856"/>
+  </clipPath>
+  <clipPath id="p5ff416dc2a">
+   <rect x="272.604409" y="135.20745" width="103.740157" height="54.8856"/>
+  </clipPath>
+  <clipPath id="p2a0f028289">
+   <rect x="2.88" y="244.97865" width="103.740157" height="54.8856"/>
+  </clipPath>
+  <clipPath id="pbdd8c587ed">
+   <rect x="137.742205" y="244.97865" width="103.740157" height="54.8856"/>
+  </clipPath>
+  <clipPath id="p59692f0633">
+   <rect x="272.604409" y="244.97865" width="103.740157" height="54.8856"/>
+  </clipPath>
+ </defs>
+</svg>

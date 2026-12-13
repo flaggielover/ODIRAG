@@ -1,0 +1,402 @@
+[
+  {
+    "id": "fig01",
+    "number": 1,
+    "title": "ODIRAG global system architecture",
+    "caption": "Operators use the Vue console behind Nginx. The API and the Celery worker host the same application services; PostgreSQL is the source of truth, and Redis, Qdrant and the BM25 snapshot can be rebuilt from it. Research Preview modules are merged but off by default.",
+    "sources": [
+      "ARCHITECTURE.md",
+      "backend/app/runtime.py",
+      "backend/app/services/",
+      "docker-compose.yml",
+      "backend/app/tasks/celery_app.py"
+    ],
+    "source_file": "diagrams/src/fig01_global_architecture.py"
+  },
+  {
+    "id": "fig02",
+    "number": 2,
+    "title": "Layered architecture and dependency direction",
+    "caption": "Dependencies point one way: routers call application services, services call domain logic, repositories and provider protocols, and only the bottom layer touches infrastructure. Names are the real packages under backend/app and frontend/src.",
+    "sources": [
+      "ARCHITECTURE.md (Backend Boundaries)",
+      "backend/app/*",
+      "frontend/src/*"
+    ],
+    "source_file": "diagrams/src/fig02_layers.py"
+  },
+  {
+    "id": "fig03",
+    "number": 3,
+    "title": "Core module dependencies",
+    "caption": "Import relationships between the main backend modules, read from the source. EvaluationService drives the same ChatService the API uses; BM25RebuildService rebuilds the index the engine reads (dashed). From rag.verification the chat path uses only the lexical verifier and the shadow hook (empty by default); no research module is on the default path.",
+    "sources": [
+      "backend/app/services/chat.py",
+      "backend/app/retrieval/engine.py",
+      "backend/app/runtime.py",
+      "backend/app/services/evaluation.py",
+      "backend/app/services/document_index.py",
+      "backend/app/retrieval/adaptive/",
+      "backend/app/rag/verification/",
+      "backend/app/policy_intelligence/"
+    ],
+    "source_file": "diagrams/src/fig03_module_dependencies.py"
+  },
+  {
+    "id": "fig04",
+    "number": 4,
+    "title": "Frontend, API, services and infrastructure: one chat request",
+    "caption": "An authenticated chat request in the default hybrid-plus-rerank mode. Every call that leaves the process goes through a provider protocol, and every request, refusal and error included, ends with a persisted trace.",
+    "sources": [
+      "backend/app/api/routes/chat.py",
+      "backend/app/services/chat.py",
+      "backend/app/retrieval/engine.py",
+      "backend/app/rate_limit.py",
+      "frontend/src/utils/safeMarkdown.ts"
+    ],
+    "source_file": "diagrams/src/fig04_request_interaction.py"
+  },
+  {
+    "id": "fig05",
+    "number": 5,
+    "title": "Container and deployment topology",
+    "caption": "Left: the one-command development stack (start script enables the ui and async profiles), eight services on loopback-only ports. Right: the accepted single-node production topology, with TLS on the host, edge and private networks and a separate monitoring project. Single-node recovery, not high availability; production still runs v0.1.0-r6.",
+    "sources": [
+      "docker-compose.yml",
+      "deploy/production/compose.yml",
+      "deploy/production/monitoring/compose.yml",
+      "deploy/production/scripts/",
+      "PRODUCTION_READINESS_REPORT.md"
+    ],
+    "source_file": "diagrams/src/fig05_deployment.py"
+  },
+  {
+    "id": "fig06",
+    "number": 6,
+    "title": "End-to-end flow from question to answer",
+    "caption": "Each stage passes evidence forward or ends the request with a typed outcome; names are the enums in rag/outcome.py. In the default extractive mode the three LLM-only checks are recorded as skipped.",
+    "sources": [
+      "backend/app/services/chat.py",
+      "backend/app/rag/outcome.py",
+      "backend/app/rag/evidence.py",
+      "backend/app/rag/grounding.py",
+      "backend/app/rag/output_safety.py",
+      "backend/app/router/query_router.py"
+    ],
+    "source_file": "diagrams/src/fig06_end_to_end_qa.py"
+  },
+  {
+    "id": "fig07",
+    "number": 7,
+    "title": "Document import, parsing, chunking and index construction",
+    "caption": "Ingestion turns an official source into approved, versioned documents; indexing turns approved documents into chunks, vectors and a BM25 snapshot. Stable chunk identities make re-indexing idempotent.",
+    "sources": [
+      "backend/app/crawler/",
+      "backend/app/parsers/registry.py",
+      "backend/app/cleaners/",
+      "backend/app/deduplication/",
+      "backend/app/services/versioning.py",
+      "backend/app/services/review.py",
+      "backend/app/services/indexing.py",
+      "backend/app/chunking/heading.py",
+      "config/chunking.yaml",
+      "backend/app/services/bm25.py"
+    ],
+    "source_file": "diagrams/src/fig07_ingestion_indexing.py"
+  },
+  {
+    "id": "fig08",
+    "number": 8,
+    "title": "Hybrid retrieval: BM25 and vector search fused by Reciprocal Rank Fusion",
+    "caption": "Both channels return their top 20 under the same filters, and Reciprocal Rank Fusion merges them by position, not raw score. A failing channel is a recorded stage error; there is no silent single-channel fallback.",
+    "sources": [
+      "backend/app/retrieval/engine.py",
+      "backend/app/retrieval/rrf.py",
+      "backend/app/retrieval/analysis.py",
+      "backend/app/services/bm25.py",
+      "backend/app/vector_store/",
+      "backend/app/embeddings/"
+    ],
+    "source_file": "diagrams/src/fig08_hybrid_retrieval.py"
+  },
+  {
+    "id": "fig09",
+    "number": 9,
+    "title": "Reranking and evidence aggregation",
+    "caption": "Validated reranking fails open by default (fused order kept, warning recorded) or closed when configured. The evidence gate ignores scores and checks every aspect of the question; grounding keeps only official, non-conflicting, current citations.",
+    "sources": [
+      "backend/app/retrieval/engine.py",
+      "backend/app/rerank/",
+      "backend/app/rag/evidence.py",
+      "backend/app/rag/grounding.py",
+      "backend/app/config.py"
+    ],
+    "source_file": "diagrams/src/fig09_rerank_evidence.py"
+  },
+  {
+    "id": "fig10",
+    "number": 10,
+    "title": "Adaptive retrieval decision flow (Research Preview, off by default)",
+    "caption": "Research Preview, not called by the chat service. Every behaviour has its own flag, all off by default; with all flags off the controller is a single budgeted top-5 search. Values are the AdaptiveRetrievalConfig defaults.",
+    "sources": [
+      "backend/app/retrieval/adaptive/controller.py",
+      "backend/app/retrieval/adaptive/profile.py",
+      "backend/app/retrieval/adaptive/planning.py",
+      "backend/app/retrieval/adaptive/sufficiency.py",
+      "backend/app/retrieval/adaptive/assembly.py",
+      "docs/research/phase4/ADAPTIVE_RETRIEVAL_RESEARCH.md"
+    ],
+    "source_file": "diagrams/src/fig10_adaptive_decision.py"
+  },
+  {
+    "id": "fig11",
+    "number": 11,
+    "title": "Sub-query decomposition and iterative retrieval (illustrative)",
+    "caption": "Illustrative, synthetic example with invented coverage numbers. It assumes a raised call budget: the default of 8 calls would stop before the gap query.",
+    "sources": [
+      "backend/app/retrieval/adaptive/planning.py",
+      "backend/app/retrieval/adaptive/sufficiency.py",
+      "backend/app/retrieval/adaptive/assembly.py",
+      "backend/app/retrieval/adaptive/controller.py"
+    ],
+    "source_file": "diagrams/src/fig11_decomposition_iterative.py"
+  },
+  {
+    "id": "fig12",
+    "number": 12,
+    "title": "Retrieval budget, stop conditions and degradation (Research Preview)",
+    "caption": "One budget covers every backend call: 8 calls, 2,000 ms, 1 backend error, no retries. Cooperative timeouts cannot interrupt a blocking backend, so overruns are flagged rather than hidden; partial results are returned marked degraded.",
+    "sources": [
+      "backend/app/retrieval/adaptive/controller.py",
+      "docs/research/phase4/ADAPTIVE_RETRIEVAL_RESEARCH.md"
+    ],
+    "source_file": "diagrams/src/fig12_budget_stop.py"
+  },
+  {
+    "id": "fig13",
+    "number": 13,
+    "title": "Atomic claim splitting and claim-level fact checking (illustrative)",
+    "caption": "Illustrative, synthetic example of the claims-rules-v2 research verifier, which runs offline and is not on the chat path. One unsupported or contradicted factual or hedge claim rejects the whole answer.",
+    "sources": [
+      "backend/app/rag/verification/claims.py",
+      "backend/app/rag/verification/claim_verifier.py",
+      "backend/app/rag/verification/semantics.py",
+      "docs/research/phase3/VERIFICATION_RESEARCH.md"
+    ],
+    "source_file": "diagrams/src/fig13_claim_checking.py"
+  },
+  {
+    "id": "fig14",
+    "number": 14,
+    "title": "How the rule, NLI and LLM verifiers relate",
+    "caption": "In production only the lexical verifier decides, in LLM mode; the shadow hook is empty by default and never changes an answer. Everything above it is Research Preview; the NLI and LLM judges have never run against a real model.",
+    "sources": [
+      "backend/app/services/chat.py",
+      "backend/app/runtime.py",
+      "backend/app/config.py",
+      "backend/app/rag/verification/lexical.py",
+      "backend/app/rag/verification/composite.py",
+      "backend/app/rag/verification/rules.py",
+      "backend/app/rag/verification/shadow.py",
+      "backend/app/rag/verification/claim_verifier.py",
+      "backend/app/rag/verification/hybrid.py",
+      "backend/app/rag/verification/nli.py",
+      "backend/app/rag/verification/llm_judge.py",
+      "docs/research/phase3/VERIFICATION_RESEARCH.md"
+    ],
+    "source_file": "diagrams/src/fig14_verifier_layers.py"
+  },
+  {
+    "id": "fig15",
+    "number": 15,
+    "title": "Citation binding and evidence traceability",
+    "caption": "The model may only cite selected chunk IDs, and the displayed citation is rebuilt from the stored record. Lineage links each chunk to its official source; each request stores a query trace that feedback refers to.",
+    "sources": [
+      "backend/app/services/chat.py",
+      "backend/app/rag/grounding.py",
+      "backend/app/models/document.py",
+      "backend/app/models/observability.py",
+      "backend/app/services/indexing.py"
+    ],
+    "source_file": "diagrams/src/fig15_citation_traceability.py"
+  },
+  {
+    "id": "fig16",
+    "number": 16,
+    "title": "Refusal and uncertainty handling",
+    "caption": "Every request ends in exactly one outcome. A refusal is a typed result with reason codes, errors fall into a small non-sensitive set, and answers still carry uncertainty signals.",
+    "sources": [
+      "backend/app/rag/outcome.py",
+      "backend/app/services/chat.py",
+      "backend/app/rag/grounding.py",
+      "backend/app/metrics.py"
+    ],
+    "source_file": "diagrams/src/fig16_refusal_uncertainty.py"
+  },
+  {
+    "id": "fig17",
+    "number": 17,
+    "title": "Policy fact extraction with evidence (illustrative)",
+    "caption": "Illustrative, synthetic notice shown in English. Every fact is stated (with span and quote), derived by a named rule, or unknown; page publication time is kept apart from the issue date. Research Preview, off by default.",
+    "sources": [
+      "backend/app/policy_intelligence/extraction.py",
+      "backend/app/policy_intelligence/models.py",
+      "docs/research/phase5/POLICY_INTELLIGENCE_RESEARCH.md"
+    ],
+    "source_file": "diagrams/src/fig17_policy_facts.py"
+  },
+  {
+    "id": "fig18",
+    "number": 18,
+    "title": "Policy identity and version relations (illustrative)",
+    "caption": "Illustrative, synthetic records. Identity is title plus document number plus jurisdiction, so same-titled records from other regions differ. Only a stated repeal changes status; other relations add an uncertainty note.",
+    "sources": [
+      "backend/app/policy_intelligence/identity.py",
+      "backend/app/policy_intelligence/models.py",
+      "backend/app/policy_intelligence/temporal.py",
+      "docs/research/phase5/POLICY_INTELLIGENCE_RESEARCH.md"
+    ],
+    "source_file": "diagrams/src/fig18_policy_identity.py"
+  },
+  {
+    "id": "fig19",
+    "number": 19,
+    "title": "Effective date, validity window and repeal on one timeline (illustrative)",
+    "caption": "Illustrative, synthetic dates. A window derived from “valid for 3 years” is marked derived and is unknown within 15 days of its nominal end. Anything weaker than a definite, whole, effective repeal of the same identity yields repeal_unresolved.",
+    "sources": [
+      "backend/app/policy_intelligence/temporal.py",
+      "backend/app/policy_intelligence/extraction.py",
+      "docs/research/phase5/POLICY_INTELLIGENCE_RESEARCH.md"
+    ],
+    "source_file": "diagrams/src/fig19_policy_timeline.py"
+  },
+  {
+    "id": "fig20",
+    "number": 20,
+    "title": "Subject identification, conflict detection and as-of queries",
+    "caption": "The query date comes from the question or caller, never the system clock. Conflicting values are reported with both pieces of evidence and resolved only by an explicit precedence statement. Research Preview, not wired into chat.",
+    "sources": [
+      "backend/app/policy_intelligence/asof.py",
+      "backend/app/policy_intelligence/temporal.py",
+      "backend/app/policy_intelligence/conflicts.py",
+      "backend/app/policy_intelligence/identity.py",
+      "backend/app/policy_intelligence/render.py"
+    ],
+    "source_file": "diagrams/src/fig20_policy_query.py"
+  },
+  {
+    "id": "fig21",
+    "number": 21,
+    "title": "Data flow between services, PostgreSQL, Redis and Qdrant",
+    "caption": "Which process touches which store. PostgreSQL is the source of truth; Qdrant and the BM25 snapshot are derived and rebuildable; Redis holds only short-lived cache, rate-limit and queue state.",
+    "sources": [
+      "backend/app/config.py",
+      "backend/app/runtime.py",
+      "backend/app/tasks/celery_app.py",
+      "backend/app/api/routes/",
+      "backend/app/services/indexing.py",
+      "backend/app/bm25/index.py",
+      "backend/app/models/",
+      "deploy/production/compose.yml"
+    ],
+    "source_file": "diagrams/src/fig21_data_flow.py"
+  },
+  {
+    "id": "fig22",
+    "number": 22,
+    "title": "Asynchronous task lifecycle and failure recovery",
+    "caption": "Task state lives in PostgreSQL. One conditional UPDATE claims a crawl task; sweeps re-queue stalled crawls (up to 3 attempts) and mark silent evaluation runs interrupted, which an operator can resume from checkpoints. Intervals are the defaults.",
+    "sources": [
+      "backend/app/tasks/celery_app.py",
+      "backend/app/tasks/recovery.py",
+      "backend/app/repositories/crawl.py",
+      "backend/app/models/source.py",
+      "backend/app/services/evaluation.py",
+      "backend/app/repositories/evaluation.py",
+      "backend/app/config.py"
+    ],
+    "source_file": "diagrams/src/fig22_task_lifecycle.py"
+  },
+  {
+    "id": "fig23",
+    "number": 23,
+    "title": "Data governance: corpus withdrawal and controlled restore",
+    "caption": "Corpus text was inventoried, classified and withheld from the current tree by hash while keeping evaluations reproducible; restore is local and explicitly authorised only. Git history was not rewritten, pending the owner's legal review.",
+    "sources": [
+      "docs/governance/DATA_GOVERNANCE.md",
+      "scripts/governance/corpus_exposure_scan.py",
+      "scripts/governance/withheld_text.py",
+      "backend/app/benchmark/withheld.py",
+      "data/evaluation/v2/legacy_phase_j/withheld.json"
+    ],
+    "source_file": "diagrams/src/fig23_data_governance.py"
+  },
+  {
+    "id": "fig24",
+    "number": 24,
+    "title": "Automated tests, CI/CD and release quality gates",
+    "caption": "CI runs on pushes to master and on pull requests, PostgreSQL integration on backend pull requests; a version tag re-runs the gate before images are built, pinned and given an SBOM; deployment is manual and transactional. Counts are from CI on commit 883016d. ODIRAG 2.0 has not been released or deployed.",
+    "sources": [
+      ".github/workflows/ci.yml",
+      ".github/workflows/postgres-integration.yml",
+      ".github/workflows/release.yml",
+      ".github/workflows/production-deploy.yml",
+      "deploy/production/scripts/deploy-release.sh",
+      "deploy/production/scripts/verify-release.sh",
+      "deploy/production/tests/test-release-lifecycle.sh"
+    ],
+    "source_file": "diagrams/src/fig24_quality_gates.py"
+  },
+  {
+    "id": "fig25",
+    "number": 25,
+    "title": "Observability, exception handling and degradation",
+    "caption": "Requests carry an ID, emit bounded metrics and end in an answer, a refusal or a structured error. Two alerting paths watch the system; the table lists how each failure degrades. Alertmanager has an internal receiver only.",
+    "sources": [
+      "backend/app/logging.py",
+      "backend/app/metrics.py",
+      "backend/app/errors.py",
+      "backend/app/api/routes/health.py",
+      "backend/app/services/observability.py",
+      "backend/app/tasks/monitoring.py",
+      "backend/app/services/chat.py",
+      "backend/app/retrieval/engine.py",
+      "backend/app/rate_limit.py",
+      "deploy/production/monitoring/"
+    ],
+    "source_file": "diagrams/src/fig25_observability.py"
+  },
+  {
+    "id": "fig26",
+    "number": 26,
+    "title": "Benchmark V2: leakage-free splits and quality checks",
+    "caption": "Items linked by a shared document, chunk, family, template or near-duplicate question form one component that goes to a single split; non-independent items never enter test. The example is illustrative and synthetic.",
+    "sources": [
+      "backend/app/benchmark/splits.py",
+      "backend/app/benchmark/schema.py",
+      "backend/app/benchmark/checks.py",
+      "backend/app/benchmark/shortcut.py"
+    ],
+    "source_file": "diagrams/src/fig26_benchmark_splits.py"
+  },
+  {
+    "id": "fig27",
+    "number": 27,
+    "title": "Security controls by layer",
+    "caption": "Most controls are on the default path, and production refuses to start with a weak key, debug mode, a plaintext admin password or rate limiting off. Prompt-injection screening exists but is off by default.",
+    "sources": [
+      "backend/app/config.py",
+      "backend/app/security.py",
+      "backend/app/dependencies.py",
+      "backend/app/rate_limit.py",
+      "backend/app/crawler/urls.py",
+      "backend/app/crawler/dns.py",
+      "backend/app/rag/output_safety.py",
+      "backend/app/rag/untrusted_content.py",
+      "deploy/production/compose.yml",
+      ".github/workflows/release.yml",
+      "docs/governance/DATA_GOVERNANCE.md"
+    ],
+    "source_file": "diagrams/src/fig27_security_controls.py"
+  }
+]

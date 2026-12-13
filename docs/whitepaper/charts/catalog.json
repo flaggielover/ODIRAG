@@ -1,0 +1,51 @@
+[
+  {
+    "id": "chart01_test_growth",
+    "title": "Backend test growth across the ODIRAG 2.0 merges",
+    "caption": "Tests passed on master after each pull request merge. A test count measures how much behaviour is pinned down by automated checks, not answer quality.",
+    "conditions": "GitHub Actions, job 'Backend quality and tests', Python 3.12, SQLite; merge commits e3bac84, 77c3a4f, 1b1af4e, 7f43da1, ad79ee5, 883016d (2026-12-11 to 2026-12-12). Pre-2.0 value from the archived acceptance documents.",
+    "sources": [
+      "FACT_CHECK.md M10, M11"
+    ]
+  },
+  {
+    "id": "chart02_commits_per_pr",
+    "title": "Commits per ODIRAG 2.0 pull request",
+    "caption": "137 non-merge commits in six pull requests, merged in the order shown. Each pull request was reviewed and passed CI before merge.",
+    "conditions": "git log d85b954..883016d on commit 883016d; repository history: 198 commits (189 non-merge) since 2026-08-04.",
+    "sources": [
+      "data/repo_stats.json",
+      "FACT_CHECK.md M7–M9"
+    ]
+  },
+  {
+    "id": "chart03_code_size",
+    "title": "Source size by area",
+    "caption": "Lines of code per area. Documentation (Markdown and result files) and data files are excluded from the bars and reported in the text.",
+    "conditions": "cloc 1.98 on git archive of 883016d.",
+    "sources": [
+      "data/repo_stats.json",
+      "tools/collect_stats.py"
+    ]
+  },
+  {
+    "id": "chart04_languages",
+    "title": "Technology stack by language",
+    "caption": "Python carries the backend, tests and engineering scripts; TypeScript and Vue the console; Shell and YAML the deployment, release and monitoring assets.",
+    "conditions": "cloc 1.98 on git archive of 883016d; JSON 137,500 and Markdown 14,825 lines not shown.",
+    "sources": [
+      "data/repo_stats.json"
+    ]
+  },
+  {
+    "id": "chart05_performance",
+    "title": "Verified performance changes (offline benchmarks)",
+    "caption": "Each panel has its own scale. Before is the earlier implementation, after the merged one; ratios are before ÷ after. The last panel is the price paid: building the faster BM25 index takes longer and peaks at 1,195 MB instead of 991 MB.",
+    "conditions": "Offline benchmarks on synthetic data in a 4-vCPU cloud container. BM25: synthetic Zipf-distributed CJK text, 60 queries, top-20, identical ranked results. list_indexed_chunks: local PostgreSQL 16, median of 5. Embedding cache: Redis 7 on loopback with a deterministic provider. Shadow verifier: one 8,000-character answer. Not production measurements.",
+    "sources": [
+      "FACT_CHECK.md P1–P5",
+      "docs/v2/results/*.json",
+      "docs/v2/PHASE_1_5_VALIDATION.md"
+    ]
+  }
+]

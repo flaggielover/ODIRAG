@@ -1,5 +1,11 @@
 # ODIRAG Implementation Status
 
+> **Public-copy note.** Local workstation paths are replaced by descriptive placeholders:
+> `<workstation-repo-root>` (the development workstation's repository directory) and
+> `%LOCALAPPDATA%` (the Windows per-user application-data directory). The public service domain,
+> loopback addresses, reserved test address ranges and image digests are kept: they are public or
+> non-secret and are part of the technical evidence.
+
 ## Production Engineering Closure (2026-08-17, latest authoritative)
 
 This section supersedes older deployment, provider-availability, security, disaster-recovery,
@@ -393,7 +399,7 @@ Last updated: 2026-08-14
 - 2026-08-08 task 13 historical race evidence: Coze returned HTTP 200, but local processing ended `TASK_STATE_CHANGED`. Source-column/row locking and queued-to-running handling were corrected; task 14 then completed. The `image_ocr` schema, duplicate-URL version refresh, and manual-review idempotency paths were also corrected.
 - 2026-08-08 task 14 OCR/quality evidence: article metadata in order was `(0, image, needs_ocr=true, OCR_FAILED, rejected)`, `(0, image, needs_ocr=true, OCR_FAILED, rejected)`, `(5358, image_ocr, needs_ocr=false, ocr_performed, accepted, score=70)`, `(349, html, rejected, score=0)`, `(203, html, rejected, score=10)`. Document 3 changed from v1 length 0/image/rejected/score 0 to v2 length 5,358/image_ocr/accepted/score 0.70, proving OCR-triggered quality re-evaluation. Existing `POST /reviews/3/approve` made it approved; task 14 remained completed with pending count 0.
 - 2026-08-08 indexing boundary (historical): two pre-credential reindex attempts returned HTTP 503 `PROVIDER_UNAVAILABLE`, followed by one credentialed-but-invalid HTTP 401 attempt on 2026-08-09. The corrected credential subsequently completed the live reindex, so neither missing configuration nor provider authentication is a current Embedding blocker.
-- 2026-08-06：Docker Desktop 的 WSL 数据已迁移到 `D:\RAG\.docker\desktop-data`，`C:\Users\Lenovo\AppData\Local\Docker\wsl` 是指向该目录的 NTFS junction；原始静态备份和回滚副本均保留在 D 盘，未删除 VHD、Volume 或数据库。Docker Desktop 无损重启后 Linux Engine 恢复，八个 Compose 服务再次全部 healthy，8080 首页和 `/api/system/health` 均为 HTTP 200。
+- 2026-08-06：Docker Desktop 的 WSL 数据已迁移到 `<workstation-repo-root>\.docker\desktop-data`，`%LOCALAPPDATA%\Docker\wsl` 是指向该目录的 NTFS junction；原始静态备份和回滚副本均保留在 D 盘，未删除 VHD、Volume 或数据库。Docker Desktop 无损重启后 Linux Engine 恢复，八个 Compose 服务再次全部 healthy，8080 首页和 `/api/system/health` 均为 HTTP 200。
 - 配置兼容：`ODIRAG_TRUSTED_PROXY_IPS` 现在在 pydantic-settings 2.14.2 下同时接受 JSON 字符串数组、历史逗号格式、空值和多余空格；非法 JSON、非字符串数组项和非法 IP/CIDR 以脱敏配置错误停止启动。宿主环境测试、`.env` 来源测试、最终镜像 CSV/JSON 容器测试和默认 Compose recreation 均通过。
 - Alembic：正式依赖约束为 `alembic>=1.18,<1.19`，`backend/requirements.lock` 固定 `1.18.5`，Dockerfile 和 CI 都消费约束。fresh builder 实际安装 1.18.5，`pip check` 无破损；隔离 PostgreSQL 已完成 fresh upgrade/downgrade/upgrade；现有 PostgreSQL 已无损升级到 `0008_rerank_observability (head)` 且 `alembic check` 无漂移。
 - 前端供应链：原 2 个 high 来自直接 dev dependency `@playwright/test` 经传递依赖 `playwright` 命中 GHSA-7mvr-c777-76hp（受影响 `<1.55.1`）；已精确升级至 1.55.1，无 major 升级。`npm audit` 和 `npm audit --omit=dev` 均为 0，`npm ls --all` 无 invalid/extraneous 必需依赖。
@@ -409,7 +415,7 @@ Last updated: 2026-08-14
 
 ## Assumptions
 
-- The empty `D:\RAG` directory is the intended repository root.
+- The empty `<workstation-repo-root>` directory is the intended repository root.
 - The initial host audit observed Python 3.14.6; the current repository-local backend venv used for final checks is Python 3.13.7, while the container runtime is based on Python 3.12. The package supports Python 3.11+.
 - PostgreSQL remains the production business database; SQLite is permitted only for deterministic local tests and degraded development startup.
 - External LLM, embedding, rerank, Qdrant, Redis, and live-site integrations must report unavailable until configured and must never return fabricated production results.
@@ -529,7 +535,7 @@ Last updated: 2026-08-14
 - 2026-08-06 migration remediation established the 1.18.5 constraint and isolated round-trip through `0006`; on 2026-08-09 the existing database advanced to `0007_evidence_sufficiency (head)` and still has no generated operations.
 - 2026-08-09 final code regression (historical): backend 265 passed in 47.61 seconds; Ruff/Black/mypy passed (206 formatted files including migrations/154 typed source files). Frontend lint/type-check/Vitest 18/build passed and fixture Playwright 9 passed plus 1 explicit live skip. Coverage was not rerun; 81.33% remains the historical 257-test baseline. Historical reindex failures confirm fail-closed behavior; the corrected real reindex and current Phase M Black gate now pass.
 - 2026-08-06 supply-chain remediation: direct dev dependency `@playwright/test` and transitive `playwright` were pinned to 1.55.1, closing GHSA-7mvr-c777-76hp without a major upgrade. Both npm audit modes report zero. Final backend builder `pip check` passed with Alembic 1.18.5. Docker Scout reports 0C/0H/0M/0L for final backend digest `dd27a657d1bf` (133 packages) and frontend digest `2d41a3e3c971` (26 packages); builder digest is `cd7bcad2eceb`.
-- 2026-08-06 Docker data relocation: active WSL VHDs are on D through a verified NTFS junction; initial backup, rollback snapshot, and failed blank-disk quarantine are retained under ignored `D:\RAG\.docker`. Current active data survived Docker Desktop stop/start and eight-service recreation; no Docker data, project volume, or database was deleted.
+- 2026-08-06 Docker data relocation: active WSL VHDs are on D through a verified NTFS junction; initial backup, rollback snapshot, and failed blank-disk quarantine are retained under ignored `<workstation-repo-root>\.docker`. Current active data survived Docker Desktop stop/start and eight-service recreation; no Docker data, project volume, or database was deleted.
 - Coze batch current evidence: task 14 completed with strict schema-valid 5 discovered/fetched/documents, 1 accepted and 4 rejected. The third document's refreshed OCR version changed from empty image/rejected to length 5,358 image_ocr/accepted and was then approved. Task 9 remains the historical first bounded persistence PASS-LIVE checkpoint; task 13 remains the historical HTTP-200-then-`TASK_STATE_CHANGED` race checkpoint.
 - Phase 16 reports/checklist generated: `PRODUCTION_READINESS_REPORT.md` and `PRODUCTION_ACCEPTANCE_CHECKLIST.md`; production verdict remains NOT ACCEPTED pending live evidence
 - scsia.org example: task 14 persisted five current documents. Two image records still report `OCR_FAILED` and remain rejected; the third was re-extracted by OCR to length 5,358 and accepted, while the two HTML records of lengths 349/203 remain rejected. This remains association-path OCR evidence; task 23 separately completed official indexing and cited-answer acceptance.

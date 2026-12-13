@@ -1,0 +1,5 @@
+# The repository root ignores every build/ and dist/ directory. Here both hold whitepaper
+# sources and deliverables, so re-include them (scoped to docs/whitepaper/ only).
+!build/
+!dist/
+__pycache__/
