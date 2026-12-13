@@ -1,34 +1,4 @@
-:root {
-  color: #1f2926;
-  background: #f3f5f2;
-  font-family:
-    Inter, "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
-  font-synthesis: none;
-  text-rendering: optimizeLegibility;
-  --bg: #f3f5f2;
-  --surface: #ffffff;
-  --surface-muted: #f7f8f6;
-  --surface-strong: #eef1ed;
-  --text: #1f2926;
-  --text-muted: #63706b;
-  --text-faint: #8a9590;
-  --border: #d9dfdb;
-  --border-strong: #bcc8c2;
-  --primary: #11685b;
-  --primary-hover: #0d564b;
-  --primary-soft: #e4f1ed;
-  --blue: #245ea8;
-  --blue-soft: #e9f0fb;
-  --amber: #9a5b0a;
-  --amber-soft: #fff2d8;
-  --red: #b42318;
-  --red-soft: #fdecea;
-  --green: #217a4a;
-  --green-soft: #e6f4eb;
-  --charcoal: #17352f;
-  --shadow: 0 8px 24px rgba(24, 44, 38, 0.08);
-  letter-spacing: 0;
-}
+@import "./tokens.css";
 
 * {
   box-sizing: border-box;
