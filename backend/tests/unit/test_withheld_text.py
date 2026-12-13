@@ -440,9 +440,13 @@ def _markdown_strings(text: str) -> list[str]:
     return found
 
 
-def _tracked_strings(name: str, text: str) -> list[str] | None:
+def _tracked_strings(path: Path) -> list[str] | None:
     import ast
 
+    name = path.name
+    if not name.endswith((".json", ".jsonl", ".py", ".md")):
+        return None
+    text = path.read_text(encoding="utf-8")
     if name.endswith(".json"):
         return _strings(json.loads(text))
     if name.endswith(".jsonl"):
@@ -453,9 +457,15 @@ def _tracked_strings(name: str, text: str) -> list[str] | None:
             for node in ast.walk(ast.parse(text))
             if isinstance(node, ast.Constant) and isinstance(node.value, str)
         ]
-    if name.endswith(".md"):
-        return _markdown_strings(text)
-    return None
+    return _markdown_strings(text)
+
+
+def test_hash_guard_only_decodes_supported_files(tmp_path: Path) -> None:
+    binary = tmp_path / "snapshot.png"
+    binary.write_bytes(b"\x89PNG\r\n\x1a\n")
+    assert _tracked_strings(binary) is None
+    with pytest.raises(UnicodeDecodeError):
+        _tracked_strings(binary.rename(tmp_path / "invalid.md"))
 
 
 def test_hash_guard_scope_on_synthetic_text(scan: ModuleType, tmp_path: Path) -> None:
@@ -472,7 +482,9 @@ def test_hash_guard_scope_on_synthetic_text(scan: ModuleType, tmp_path: Path) ->
     hashes = {_sha(value)}
 
     def caught(name: str, text: str) -> bool:
-        strings = _tracked_strings(name, text)
+        path = tmp_path / name
+        path.write_text(text, encoding="utf-8")
+        strings = _tracked_strings(path)
         assert strings is not None
         return bool({_sha(item) for item in strings} & hashes)
 
@@ -528,7 +540,7 @@ def test_no_tracked_file_holds_a_withheld_value() -> None:
         path = REPO / name
         if not name or not path.is_file():
             continue
-        strings = _tracked_strings(name, path.read_text(encoding="utf-8"))
+        strings = _tracked_strings(path)
         if strings is None:
             continue
         scanned += name.endswith(".md")
