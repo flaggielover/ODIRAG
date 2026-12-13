@@ -1,16 +1,18 @@
 <script setup lang="ts">
-import { FileText, RefreshCw, Search } from '@lucide/vue'
+import { BookOpen, Table2, FileText, RefreshCw, Search } from '@lucide/vue'
 import { onMounted, reactive, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 
 import { api } from '@/api/resources'
 import type { DocumentSummary, Source } from '@/api/types'
+import DocumentReader from '@/components/DocumentReader.vue'
 import AsyncState from '@/components/AsyncState.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import { useAsyncTask } from '@/composables/useAsync'
 import { formatDate, formatDateTime, formatNumber } from '@/utils/format'
 
+const reading = ref(false)
 const documents = ref<DocumentSummary[]>([])
 const sources = ref<Source[]>([])
 const filters = reactive({ q: '', final_status: '', index_status: '', source_id: '' })
@@ -45,6 +47,10 @@ function reset(): void {
 <template>
   <PageHeader title="文档" :meta="`${documents.length} 篇文档`">
     <template #actions>
+      <button class="button button-secondary" type="button" :aria-pressed="reading" @click="reading = !reading">
+        <component :is="reading ? Table2 : BookOpen" :size="16" />
+        {{ reading ? '列表视图' : '连续阅读' }}
+      </button>
       <button class="button button-secondary" type="button" :disabled="loading" @click="load"><RefreshCw :size="16" :class="{ spin: loading }" aria-hidden="true" />刷新</button>
     </template>
   </PageHeader>
@@ -62,7 +68,8 @@ function reset(): void {
   </form>
 
   <AsyncState :loading="loading" :error="error" :empty="documents.length === 0" empty-text="没有匹配的文档" @retry="load">
-    <div class="table-frame">
+    <DocumentReader v-if="reading" :documents="documents" />
+    <div v-else class="table-frame">
       <div class="table-scroll" tabindex="0">
         <table class="data-table documents-table">
           <thead><tr><th>文档</th><th>来源</th><th>发布日期</th><th>地区 / 类型</th><th>审核</th><th>索引</th><th>版本</th><th>抓取时间</th></tr></thead>

@@ -6,12 +6,14 @@ import { RouterLink } from 'vue-router'
 import { api } from '@/api/resources'
 import type { Alert, CrawlTask, EvaluationRun, HealthResponse, MetricsResponse } from '@/api/types'
 import AsyncState from '@/components/AsyncState.vue'
+import MetricDetail from '@/components/MetricDetail.vue'
 import MetricTile from '@/components/MetricTile.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import { useAsyncTask } from '@/composables/useAsync'
 import { formatDateTime, formatDuration, formatNumber, formatPercent } from '@/utils/format'
 
+const focusMetric=ref(0)
 const metrics = ref<MetricsResponse | null>(null)
 const health = ref<HealthResponse | null>(null)
 const alerts = ref<Alert[]>([])
@@ -58,9 +60,11 @@ async function load(): Promise<void> {
         <RouterLink to="/documents">浏览文档 ↗</RouterLink>
         <RouterLink to="/reviews">人工审核 ↗</RouterLink>
       </div>
-      <section class="metric-grid" aria-label="核心指标">
+      <section class="metric-grid dashboard-metrics" aria-label="核心指标">
         <MetricTile
           label="知识库文档"
+          :interaction="{selected:focusMetric===0}"
+          @click="focusMetric=0"
           :value="formatNumber(metrics.knowledge.document_count)"
           :detail="`${formatNumber(metrics.knowledge.indexed_count)} 已索引`"
           :icon="BookOpenCheck"
@@ -68,6 +72,8 @@ async function load(): Promise<void> {
         />
         <MetricTile
           label="窗口内抓取任务"
+          :interaction="{selected:focusMetric===1}"
+          @click="focusMetric=1"
           :value="formatNumber(metrics.crawler.task_count)"
           :detail="`失败率 ${formatPercent(metrics.crawler.task_failure_rate)}`"
           :icon="DatabaseZap"
@@ -75,12 +81,16 @@ async function load(): Promise<void> {
         />
         <MetricTile
           label="RAG 查询"
+          :interaction="{selected:focusMetric===2}"
+          @click="focusMetric=2"
           :value="formatNumber(metrics.rag.query_count)"
           :detail="`P95 ${formatDuration(metrics.rag.p95_latency_ms)}`"
           :icon="BotMessageSquare"
         />
         <MetricTile
           label="未解决告警"
+          :interaction="{selected:focusMetric===3}"
+          @click="focusMetric=3"
           :value="formatNumber(openAlerts.length)"
           :detail="health ? `系统状态：${health.status}` : undefined"
           :icon="AlertTriangle"
@@ -88,6 +98,7 @@ async function load(): Promise<void> {
         />
       </section>
 
+      <MetricDetail :metrics="metrics" :active="focusMetric" :alerts="openAlerts.map(item=>item.severity)"/>
       <section class="content-grid content-grid-wide">
         <div class="panel">
           <header class="panel-header">

@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { ArrowDown, ArrowUpRight, Menu, X, ArrowRight, Search } from '@lucide/vue'
-import { ref } from 'vue'
+import { ref, onMounted, onBeforeUnmount } from 'vue'
 import { auth } from '@/auth/state'
 import Wordmark from '@/components/Wordmark.vue'
+import QualityBreakdown from '@/components/story/QualityBreakdown.vue'
+import ChapterIndex from '@/components/story/ChapterIndex.vue'
 import FieldArt from '@/components/FieldArt.vue'
 import PipelineDemo from '@/components/story/PipelineDemo.vue'
 import ArchitectureDemo from '@/components/story/ArchitectureDemo.vue'
@@ -10,10 +12,15 @@ import EvidenceDemo from '@/components/story/EvidenceDemo.vue'
 import KnowledgeGraph from '@/components/story/KnowledgeGraph.vue'
 import PolicyDemo from '@/components/story/PolicyDemo.vue'
 import VersionCompare from '@/components/VersionCompare.vue'
-import { question, policies } from '@/components/story/sample'
+import { policies } from '@/components/story/sample'
 import '@/styles/story.css'
 
 const tab = ref(0)
+const edition = ref(2)
+function applyEdition(value: number) {
+  edition.value = value
+  tab.value = 0
+}
 const entries = [
   { path: '/chat', name: '智能问答' },
   { path: '/documents', name: '知识库文档' },
@@ -31,6 +38,18 @@ const links = [
   ['architecture', '系统架构'],
   ['quality', '工程质量'],
 ]
+const active = ref('product')
+let observer: IntersectionObserver
+onMounted(() => {
+  observer = new IntersectionObserver(
+    (entries) => {
+      for (const entry of entries) if (entry.isIntersecting) active.value = entry.target.id
+    },
+    { rootMargin: '-15% 0px -55% 0px' },
+  )
+  document.querySelectorAll('.story section[id]').forEach((el) => observer.observe(el))
+})
+onBeforeUnmount(() => observer.disconnect())
 </script>
 <template>
   <div class="story" @keydown.esc="menu = false">
@@ -38,9 +57,14 @@ const links = [
       <div class="wrap">
         <Wordmark />
         <nav :class="{ open: menu }" aria-label="产品导航">
-          <a v-for="[anchor, name] in links" :key="anchor" :href="'#' + anchor" @click="menu = false">{{
-            name
-          }}</a>
+          <a
+            v-for="[anchor, name] in links"
+            :key="anchor"
+            :href="'#' + anchor"
+            :aria-current="active === anchor ? 'location' : undefined"
+            @click="menu = false"
+            >{{ name }}</a
+          >
         </nav>
         <button aria-label="搜索命令" class="shortcut" @click="$emit('commands')">
           <Search :size="16" /><kbd>⌘ K</kbd>
@@ -66,30 +90,30 @@ const links = [
             Beyond answers.<br />
             Towards <br /><em>understanding.</em>
           </h1>
-          <p>ODIRAG 是面向企业的智能知识检索系统。<br />让每一个回答有据可查，让每一次决策有迹可循。</p>
+          <p>用 ODIRAG 检索企业知识。追溯回答的每一处引用，<br />核对原文、版本与生效时间。</p>
           <div class="actions">
             <RouterLink view-transition class="launch" to="/chat"
               >开始问答 <ArrowRight :size="18"
             /></RouterLink>
-            <a class="launch outline" href="#pipeline">探索工作原理 <ArrowDown :size="17" /></a>
+            <a class="launch outline" href="#pipeline">试算研发补助 <ArrowDown :size="17" /></a>
           </div>
         </div>
         <FieldArt />
       </section>
+      <ChapterIndex class="wrap" @visit="tab = $event" />
       <section id="pipeline" class="wrap chapter">
         <div class="track">
           <div class="eyebrow">01 / How it works</div>
           <h2>从问题到答案</h2>
           <div class="demo-label">交互演示 · 合成数据</div>
-          <p class="query">{{ question }}</p>
-          <PipelineDemo />
+          <PipelineDemo v-model:edition="edition" @evidence="tab = 0" />
         </div>
       </section>
       <div class="studio">
         <section id="explore" class="wrap chapter">
           <div class="eyebrow">02 / Evidence lab</div>
           <h2>从结论回到原文</h2>
-          <div class="demo-label">Preview · 合成政策与引用，仅演示交互</div>
+          <div class="demo-label">合成数据 · 点击引用或切换视图核验政策</div>
           <div class="tools switcher">
             <button
               v-for="(name, i) in ['证据追溯', '政策时间轴', '知识图谱', '版本对照']"
@@ -102,10 +126,10 @@ const links = [
             </button>
           </div>
           <div :key="tab" class="exhibit">
-            <EvidenceDemo v-if="tab === 0" />
-            <PolicyDemo v-else-if="tab === 1" />
-            <KnowledgeGraph v-else-if="tab === 2" />
-            <VersionCompare v-else :versions="policies" />
+            <EvidenceDemo v-if="tab === 0" v-model:edition="edition" />
+            <PolicyDemo v-else-if="tab === 1" :edition="edition" @apply="applyEdition" />
+            <KnowledgeGraph v-else-if="tab === 2" :edition="edition" />
+            <VersionCompare v-else :versions="policies" :initial-right="edition" />
           </div>
         </section>
       </div>
@@ -126,13 +150,14 @@ const links = [
         <div class="eyebrow">04 / Engineering quality</div>
         <h2>用评测检验回答</h2>
         <p>2026 年 8 月 15 日 · Gold 第 16 次评测 · 100 道人工核验问题</p>
+        <QualityBreakdown />
         <div class="figures">
           <div><strong>88.5%</strong>召回率 Recall@5</div>
           <div><strong>28.81%</strong>分块引用精确率</div>
           <div><strong>58 / 90</strong>有依据问题获答数</div>
           <div><strong>0</strong>执行错误</div>
         </div>
-        <p>本轮未通过质量门槛，90 道有依据的问题中有 32 道被拒答。数据来自嵌入模型迁移前的历史评测。</p>
+        <p>本轮未通过质量门槛。数据来自嵌入模型迁移前的历史评测。</p>
         <a
           class="text-button"
           href="https://github.com/flaggielover/ODIRAG/blob/883016d6b1d4a5bfc6521054481f223e0bb651e5/EVALUATION.md"

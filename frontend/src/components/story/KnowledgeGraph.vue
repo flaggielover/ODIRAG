@@ -1,12 +1,15 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { Plus, Minus } from '@lucide/vue'
+import { example } from './sample'
+const props = defineProps<{ edition: number }>()
+const sample = example(props.edition)
 const nodes = ref([
-  { name: '补助办法', x: 50, y: 46, desc: '青屿市研发补助办法 · 2025 年版' },
+  { name: '补助办法', x: 50, y: 46, desc: '青屿市研发补助办法 · ' + sample.year + ' 年版' },
   { name: '创新局', x: 20, y: 22, desc: '办法的发布机构。' },
   { name: '小微企业', x: 78, y: 24, desc: '第二条规定的申请主体。' },
-  { name: '第六条', x: 24, y: 71, desc: '补助比例为核定研发支出的 15%。' },
-  { name: '第七条', x: 77, y: 72, desc: '每家企业每年最高 30 万元。' },
+  { name: '第六条', x: 24, y: 71, desc: sample.evidence[0]!.quote },
+  { name: '第七条', x: 77, y: 72, desc: sample.evidence[1]!.quote },
   { name: '研发支出', x: 49, y: 88, desc: '项目须提供支出凭证。' },
   { name: '受理窗口', x: 50, y: 12, desc: '第九条规定的核定结果通知渠道。' },
 ])
@@ -54,6 +57,7 @@ function startDrag(event: PointerEvent, index: number) {
 </script>
 <template>
   <div class="tools">
+    <strong>{{ sample.year }} 年版</strong>
     <select v-model="filter" class="select" aria-label="关系筛选" @change="selected = 0">
       <option v-for="name in ['全部', '发布', '适用', '条款']" :key="name" :value="name">
         {{ name }}关系
@@ -66,10 +70,7 @@ function startDrag(event: PointerEvent, index: number) {
     <button class="icon-button" aria-label="放大" :disabled="zoom >= 2" @click="zoom += 0.25">
       <Plus :size="18" />
     </button>
-    <button
-      class="choice"
-      @click="toggleLinks()"
-    >
+    <button class="choice" @click="toggleLinks()">
       {{ expanded ? '收起关联' : '展开条款与企业关联' }}
     </button>
   </div>
@@ -84,7 +85,8 @@ function startDrag(event: PointerEvent, index: number) {
           :x2="nodes[link.to]!.x + '%'"
           :y2="nodes[link.to]!.y + '%'"
           :stroke="link.from === selected || link.to === selected ? '#b9512e' : '#969285'"
-          stroke-dasharray="5 3"
+          :class="{ linked: link.from === selected || link.to === selected }"
+          stroke-dasharray="6 4"
         />
       </svg>
       <button
@@ -137,5 +139,22 @@ function startDrag(event: PointerEvent, index: number) {
 .plot button[aria-pressed='true'] {
   background: var(--primary);
   color: white;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .linked {
+    animation: travel 2s linear 2;
+  }
+  @keyframes travel {
+    to {
+      stroke-dashoffset: -60;
+    }
+  }
+}
+.viewport {
+  border-radius: 12px;
+  background-color: var(--surface);
+}
+.plot button[aria-pressed='true'] {
+  box-shadow: 0 0 0 6px #c17a5b30;
 }
 </style>

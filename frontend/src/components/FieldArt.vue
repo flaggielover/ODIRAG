@@ -2,12 +2,51 @@
 import { ArrowLeft, ArrowRight, Pause, Play } from '@lucide/vue'
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 
-const props = defineProps<{ still?: boolean }>()
+import { flock } from './story/landscape'
 const canvas = ref<HTMLCanvasElement>()
 const reduced = window.matchMedia('(prefers-reduced-motion: reduce)')
 const paused = ref(reduced.matches)
 const figure = ref(0)
-const names = ['知识场', '证据链', '语义流']
+const names = ['循迹', '证据链', '知识场', '语义流']
+const plates = new Map<number, HTMLImageElement>()
+function prepare(index: number) {
+  if (index > 1 || plates.has(index)) return
+  const image = new Image()
+  image.decoding = 'async'
+  image.onload = () => {
+    if (index === figure.value) draw()
+  }
+  image.onerror = () => {
+    if (index === figure.value) change(2 - index)
+    plates.delete(index)
+  }
+  plates.set(index, image)
+  image.src = index === 0 ? '/prints/day.webp' : '/prints/night.webp'
+}
+const scrub = ref(0)
+let dragging = false
+let origin = 0
+let offset = 0
+function scrubTo(event: Event) {
+  setPaused(true)
+  seek((event.target as HTMLInputElement).valueAsNumber)
+}
+function seek(t: number) {
+  scrub.value = Math.max(0, Math.min(100, t))
+  phase = (scrub.value / 100) * tau
+  draw()
+}
+function start(e: PointerEvent) {
+  canvas.value!.setPointerCapture(e.pointerId)
+  origin = e.clientX
+  offset = scrub.value
+  dragging = true
+}
+function track(e: PointerEvent) {
+  const width = canvas.value!.clientWidth
+  if (dragging) seek((offset + ((e.clientX - origin) / width) * 100 + 100) % 100)
+  else move((2 * e.offsetX) / width - 1)
+}
 const tau = 2 * Math.PI
 const { cos, sin } = Math
 let phase = 0,
@@ -26,10 +65,26 @@ let resize: ResizeObserver
 function draw() {
   const ctx = canvas.value?.getContext('2d')
   if (!ctx) return
-  const scale = ctx.canvas.width / 640
+  const w = ctx.canvas.width
+  if (!w) return
+  if (figure.value < 2) {
+    const night = figure.value === 1
+    const plate = plates.get(figure.value)
+    if (!plate?.naturalWidth) return
+    const zoom = 1.045 + 0.03 * sin(phase)
+    ctx.setTransform(w / 800, 0, 0, ctx.canvas.height / 600, 0, 0)
+    ctx.translate(400 * (1 - zoom) + tilt * 5, 300 * (1 - zoom))
+    ctx.scale(zoom, zoom)
+    ctx.drawImage(plate, 0, 0, 800, 600)
+    flock(ctx, phase / 0.33, tilt, night)
+    return
+  }
+  ctx.setTransform(1, 0, 0, 1, 0, 0)
+  ctx.clearRect(0, 0, w, ctx.canvas.height)
+  const scale = ctx.canvas.height / 560
   ctx.setTransform(scale, 0, 0, scale, 0, 0)
-  ctx.clearRect(0, 0, 640, 560)
-  ctx.translate(320, 280)
+
+  ctx.translate(w / scale / 2, 280)
   ctx.scale(0.9, 0.9)
   ctx.rotate(-0.44 + tilt * 0.24)
   const wave = phase + (morph * tau) / 3
@@ -77,33 +132,40 @@ function draw() {
 }
 
 function tick(now: number) {
-  if (!visible || props.still || paused.value) return
+  if (!visible || paused.value) return
   const dt = Math.min(60, now - last)
   if (dt >= 32) {
     last = now
-    if (!paused.value) phase += dt * 0.00019
+    if (!dragging) {
+      phase = (phase + dt * 0.00033) % tau
+      scrub.value = (phase / tau) * 100
+    }
     morph += (target - morph) * 0.105
     tilt += (pointer - tilt) * 0.14
     draw()
   }
-  if (!paused.value || Math.abs(target - morph) > 0.001 || Math.abs(pointer - tilt) > 0.001)
-    frame = requestAnimationFrame(tick)
+  frame = requestAnimationFrame(tick)
 }
 function resume() {
   cancelAnimationFrame(frame)
-  if (visible && !props.still) frame = requestAnimationFrame(tick)
+  if (visible && !paused.value) frame = requestAnimationFrame(tick)
 }
 function move(distance: number) {
-  if (paused.value || props.still) return
+  if (paused.value) return
   pointer = Math.max(-1, Math.min(1, distance))
 }
 function change(delta: number) {
   figure.value = (figure.value + delta + names.length) % names.length
-  target += delta
-  if (paused.value) {
-    morph = target
-    draw()
-  } else resume()
+  prepare(figure.value)
+  target = figure.value
+  if (!paused.value && !reduced.matches)
+    canvas.value?.animate([{ clipPath: 'inset(0 0 0 100%)' }, { clipPath: 'inset(0)' }], {
+      duration: 480,
+      easing: 'ease-out',
+    })
+  if (paused.value) morph = target
+  draw()
+  resume()
 }
 function setPaused(value: boolean) {
   paused.value = value
@@ -119,10 +181,11 @@ function scroll() {
   move(window.scrollY / window.innerHeight)
 }
 onMounted(() => {
+  prepare(0)
   const el = canvas.value!
   resize = new ResizeObserver(() => {
     el.width = Math.round(el.clientWidth * Math.min(devicePixelRatio, 2))
-    el.height = Math.round((el.width * 560) / 640)
+    el.height = Math.round(el.width * 0.75)
     draw()
   })
   resize.observe(el)
@@ -136,6 +199,10 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   cancelAnimationFrame(frame)
+  for (const image of plates.values()) {
+    image.onload = null
+    image.onerror = null
+  }
   observer.disconnect()
   resize.disconnect()
   reduced.removeEventListener('change', preference)
@@ -147,20 +214,32 @@ onBeforeUnmount(() => {
   <figure class="field-art">
     <canvas
       ref="canvas"
-      width="640"
-      height="560"
-      aria-label="细线环绕形成的知识场"
+      width="800"
+      height="600"
+      :aria-label="figure < 2 ? '河谷中的读者，书页化为飞鸟' : '细线环绕形成的知识场'"
       role="img"
-      @pointermove="move(($event.offsetX / canvas!.clientWidth - 0.5) * 2)"
+      @pointerdown="start"
+      @pointermove="track"
+      @lostpointercapture="dragging = false"
       @pointerleave="move(0)"
     />
-    <figcaption v-if="!still">
-      <span aria-live="polite">FIG. 0{{ figure + 1 }} &nbsp; / &nbsp; {{ names[figure] }}</span>
+    <figcaption>
       <button class="icon-button" aria-label="上一幅" @click="change(-1)"><ArrowLeft :size="16" /></button>
-      <button class="icon-button" :aria-label="paused ? '播放动画' : '暂停动画'" @click="setPaused(!paused)">
-        <component :is="paused ? Play : Pause" :size="14" />
-      </button>
+      <span aria-live="polite">0{{ figure + 1 }} / {{ names[figure] }}</span>
       <button class="icon-button" aria-label="下一幅" @click="change(1)"><ArrowRight :size="16" /></button>
+      <input
+        type="range"
+        :value="scrub"
+        min="0"
+        max="100"
+        step="0.1"
+        :style="{ '--progress': scrub + '%' }"
+        aria-label="画面进度"
+        @input="scrubTo"
+      />
+      <button class="icon-button" :aria-label="paused ? '播放动画' : '暂停动画'" @click="setPaused(!paused)">
+        <component :is="paused ? Play : Pause" :size="15" />
+      </button>
     </figcaption>
   </figure>
 </template>
@@ -174,24 +253,49 @@ figure {
 canvas {
   display: block;
   width: 100%;
-  aspect-ratio: 8/7;
+  aspect-ratio: 4/3;
+  border-radius: 14px;
+  touch-action: pan-y;
+  cursor: grab;
+  background: #eee8dd;
+}
+canvas:active {
+  cursor: grabbing;
 }
 figcaption {
   display: flex;
   align-items: center;
-  justify-content: center;
-  color: var(--text-muted);
-  font: 12px var(--mono);
+  color: var(--text);
+  font: 13px var(--mono);
   gap: 6px;
-  margin-top: 8px;
+  margin-top: 10px;
 }
 figcaption span {
-  margin-right: 14px;
-  letter-spacing: 1px;
+  min-width: 6.7em;
+  text-align: center;
 }
 button {
-  border: 1px solid #c7bfb2;
   border-radius: 50%;
   color: var(--text);
+  background: var(--surface-strong);
+  flex-shrink: 0;
+}
+input {
+  flex: 1;
+  min-width: 24px;
+  margin: 0 12px;
+  height: 30px;
+  appearance: none;
+  background: linear-gradient(to right, var(--primary) var(--progress), #cfc7ba var(--progress)) center/100%
+    2px no-repeat;
+  cursor: ew-resize;
+  accent-color: var(--primary);
+}
+input::-webkit-slider-thumb {
+  appearance: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--primary);
 }
 </style>

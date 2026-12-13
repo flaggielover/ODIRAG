@@ -1,13 +1,4 @@
 // Entirely fictional. Shared by the guided walkthrough and the policy lab.
-export const question = '青屿市的研发补助，2025 年 6 月能申请多少？'
-export const evidence = [
-  {
-    claim: '符合条件的小微企业可申请研发支出的 15%',
-    section: '第六条',
-    quote: '按核定研发支出的 15% 给予补助。',
-  },
-  { claim: '每家企业每年最高 30 万元', section: '第七条', quote: '每家企业每年获得的补助不得超过 30 万元。' },
-]
 export const policies = [
   { version: 1, start: '2023-01-01', end: '2024-01-01', reason: '已到期', rate: 5, cap: 10 },
   { version: 2, start: '2024-01-01', end: '2025-01-01', reason: '已废止', rate: 10, cap: 20 },
@@ -29,3 +20,25 @@ export const policies = [
     '第十条　' + (p.start ? '本办法自 ' + p.start + ' 起施行。' : '施行日期待定。'),
   ].join('\n'),
 }))
+
+export function example(edition: number) {
+  const policy = policies[edition]!
+  const year = policy.start.slice(0, 4)
+  return {
+    ...policy,
+    year,
+    question: '青屿市的研发补助，' + year + ' 年 6 月能申请多少？',
+    evidence: [
+      {
+        claim: '符合条件的小微企业可申请研发支出的 ' + policy.rate + '%',
+        section: '第六条',
+        quote: '按核定研发支出的 ' + policy.rate + '% 给予补助。',
+      },
+      {
+        claim: '每家企业每年最高 ' + policy.cap + ' 万元',
+        section: '第七条',
+        quote: '每家企业每年获得的补助不得超过 ' + policy.cap + ' 万元。',
+      },
+    ],
+  }
+}
