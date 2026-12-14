@@ -4,6 +4,14 @@ import re
 from dataclasses import dataclass
 from datetime import date
 
+from app.rag.requirements import (
+    generic_scope,
+    predicate,
+    qualifications,
+    scope_requested,
+    scope_supported,
+)
+from app.rag.timing import asks_effective_date, policy_timing
 from app.retrieval.models import RetrievalHit
 
 
@@ -58,15 +66,32 @@ class GroundingService:
             if len(official_eligible) < self.minimum_hits:
                 reasons.append("official_source_required")
             eligible = official_eligible
-        if eligible and not any(self._overlap(query, hit.content) for hit in eligible):
+        commencement = asks_effective_date(predicate(query))
+        if eligible and not any(
+            self._overlap(query, hit.content)
+            or (commencement and policy_timing(hit).supported)
+            or (generic_scope(query) and scope_supported(query, hit.content))
+            for hit in eligible
+        ):
             reasons.append("question_not_covered")
         conflicts = tuple(self._detect_conflicts(eligible))
         if conflicts and self.refuse_on_conflict:
             reasons.append("conflicting_evidence")
         outdated, outdated_ids = self._detect_outdated(eligible)
         citations = tuple(
-            self._citation(hit) for hit in eligible if hit.chunk_id not in outdated_ids
+            self._citation(hit, commencement)
+            for hit in eligible
+            if hit.chunk_id not in outdated_ids
         )
+        if scope_requested(predicate(query)):
+            originals = {h.chunk_id: h.content for h in eligible}
+            for citation in citations:
+                if any(
+                    " ".join(c.split()) not in citation.quote
+                    for c in qualifications(originals[citation.chunk_id])
+                ):
+                    reasons.append("incomplete_scope_citation")
+                    break
         return EvidenceDecision(
             not reasons,
             tuple(dict.fromkeys(reasons)),
@@ -75,8 +100,16 @@ class GroundingService:
             citations,
         )
 
-    def _citation(self, hit: RetrievalHit) -> Citation:
+    def _citation(self, hit: RetrievalHit, commencement: bool = False) -> Citation:
         quote = re.sub(r"\s+", " ", hit.content).strip()[: self.quote_chars]
+        if commencement and (timing := policy_timing(hit)).supported:
+            # Preserve the exact normalized source span (including spaces).
+            normalized = " ".join(hit.content.split())
+            offsets = [i for i, c in enumerate(normalized) if c != " "]
+            start = normalized.replace(" ", "").index(timing.quote)
+            quote = normalized[offsets[start] : offsets[start + len(timing.quote) - 1] + 1][
+                : self.quote_chars
+            ]
         metadata = hit.metadata
         return Citation(
             document_id=hit.document_id,

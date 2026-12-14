@@ -6,6 +6,18 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from app.rag.requirements import (
+    Requirement,
+    answer_complete,
+    fact_in_body,
+    generic_scope,
+    normalize_recipient,
+    predicate,
+    quantity_patterns,
+    requirements,
+    scope_requested,
+)
+from app.rag.timing import TimingKind, asks_effective_date, policy_timing, timing_blocked
 from app.retrieval import RetrievalHit
 
 _ANSWER_CLAIM_SEPARATOR = re.compile(r"[。！？!?；;\n]+")
@@ -49,45 +61,7 @@ _DATE_CITATION = re.compile(
     r"(?:并|请)?(?:引用|指出|提供|注明)(?:该|上述)?日期的(?:依据|出处|原文)"
 )
 _SCOPE_CITATION = re.compile(r"(?:并|请)?引用(?:关于)?(?:适用条件|适用范围|适用对象)的原文")
-_NAMED_SUBJECT = re.compile(r"^《([^《》]+)》(?!.*《)")
 _DATE_REQUEST = re.compile(r"什么时候|何时|日期|时间")
-_EFFECTIVE = re.compile(r"施行|生效|开始实施")
-_DEADLINE = re.compile(r"截止|截至|申报期限|申请期限")
-_SCOPE_REQUEST = re.compile(r"适用于哪些对象|适用范围|支持对象|适用对象|申报对象")
-_SCOPE_CUE = re.compile(r"适用|支持对象|申报对象|申请对象|面向|实施范围|用于规范")
-_BODY_DATE = r"(?:(?:19|20)\d{2}[-年/.])?\d{1,2}[-月/.]\d{1,2}日?|(?:19|20)\d{2}年"
-_EFFECTIVE_DATE = re.compile(
-    rf"(?:{_BODY_DATE})(?:起|开始)?(?:正式)?(?:施行|实施|生效)"
-    rf"|(?:施行|生效|实施)(?:日期|时间)?(?:为|是|自|于|[:：])?(?:{_BODY_DATE})"
-)
-
-
-def _fact_in_body(question: str, content: str) -> bool:
-    """Bind requested events to the text, never a publication timestamp or a title."""
-    if not (
-        _DATE_REQUEST.search(question) or _SCOPE_REQUEST.search(question) or "多少" in question
-    ):
-        return True
-    compact = re.sub(r"\s+", "", content)
-    if _DATE_REQUEST.search(question):
-        if _EFFECTIVE.search(question) and not _EFFECTIVE_DATE.search(compact):
-            return False
-        if _DEADLINE.search(question) and not any(
-            _DEADLINE.search(sentence) and _DATE_EVIDENCE.search(sentence)
-            for sentence in re.split(r"[。；;]", compact)
-        ):
-            return False
-    if _SCOPE_REQUEST.search(question) and not _SCOPE_CUE.search(content):
-        return False
-    if "多少" in question and ("万元" in question or "最高" in question):
-        if "最高" in question and "最高" not in compact:
-            return False
-        if "比例" in question or "百分比" in question:
-            return bool(_PERCENT_EVIDENCE.search(compact))
-        if any(term in question for term in ("万元", "补贴", "补助", "金额")):
-            return bool(_MONEY_EVIDENCE.search(compact))
-        return bool(_QUANTITY_EVIDENCE.search(compact))
-    return True
 
 
 _QUESTION_PHRASES = tuple(
@@ -325,15 +299,11 @@ class EvidenceSufficiencyGate:
                 (),
                 (_clean_display(query),),
             )
-        # Bind follow-up clauses to the same explicitly named subject as well.
-        if match := _NAMED_SUBJECT.match(query.strip()):
-            named = tuple(hit for hit in unique_hits if hit.title.strip() == match[1].strip())
-            if named:
-                unique_hits = named
-            elif _DATE_REQUEST.search(query[match.end() :]):
-                # An event date from a different policy is not evidence for this one.
-                unique_hits = tuple(hit for hit in unique_hits if match[1] in hit.title)
-        assessments = tuple(self._assess_aspect(aspect, unique_hits) for aspect in aspects)
+        assessments = tuple(
+            self._assess_aspect(req.question, req.hits)
+            for group in _groups(query, unique_hits)
+            for req in group
+        )
         unsupported = tuple(item.aspect for item in assessments if not item.supported)
         supported_ids = tuple(
             dict.fromkeys(
@@ -384,6 +354,12 @@ class EvidenceSufficiencyGate:
                 "citations_do_not_cover_query",
                 (),
                 citation_decision.unsupported_aspects,
+            )
+        groups = _groups(query, cited_hits)
+        subjects = {req.subject for group in groups for req in group if req.subject}
+        if not all(answer_complete(group, answer, subjects=subjects) for group in groups):
+            return EvidenceSufficiencyDecision(
+                False, 0.0, "answer_missing_required_facts", (), (_clean_display(query),)
             )
         evidence_text = "\n".join(_searchable_text(hit) for hit in cited_hits).lower()
         evidence_or_query = f"{evidence_text}\n{query.lower()}"
@@ -508,19 +484,40 @@ class EvidenceSufficiencyGate:
         aspect: str,
         hits: Sequence[RetrievalHit],
     ) -> _AspectAssessment:
-        question = _NAMED_SUBJECT.sub("", aspect)
-        hits = tuple(hit for hit in hits if _fact_in_body(question, hit.content))
+        question = predicate(aspect)
+        if _relation_failure(aspect, "") and not any(
+            _relation_failure(aspect, _searchable_text(hit).lower()) is None for hit in hits
+        ):
+            return _AspectAssessment(aspect, False, 0.0, "evidence_missing_required_relation", ())
+        blocked = {
+            h.document_id
+            for h in hits
+            if asks_effective_date(question)
+            and (timing_blocked(h) or policy_timing(h).kind == TimingKind.CONDITIONAL)
+        }
+        hits = tuple(
+            hit for hit in hits if hit.document_id not in blocked and fact_in_body(question, hit)
+        )
+        if asks_effective_date(question) and len({policy_timing(h).values for h in hits}) > 1:
+            return _AspectAssessment(aspect, False, 0.0, "conflicting_evidence", ())
         if not hits:
             return _AspectAssessment(
                 aspect, False, 0.0, "evidence_missing_required_answer_shape", ()
             )
+        # A bare field question has no named subject. Normalize the field only
+        # when a single document supplies an explicit recipient construction.
+        bare_scope = generic_scope(aspect) and len({h.document_id for h in hits}) == 1
         cleaned = _clean_for_matching(aspect)
         terms = _weighted_terms(cleaned)
         if not terms:
             return _AspectAssessment(aspect, False, 0.0, "query_aspect_has_no_anchor", ())
         combined = "\n".join(_searchable_text(hit) for hit in hits).lower()
         answer_text = "\n".join(f"{hit.title}\n{hit.content}" for hit in hits).lower()
-        confidence = _coverage(terms, combined)
+        lexical_text = combined
+        if bare_scope:
+            terms = _weighted_terms("适用对象")
+            lexical_text = normalize_recipient(combined)
+        confidence = _coverage(terms, lexical_text)
         if _requires_fail_closed_query(aspect):
             return _AspectAssessment(
                 aspect,
@@ -576,7 +573,7 @@ class EvidenceSufficiencyGate:
                 "evidence_missing_required_answer_shape",
                 (),
             )
-        strong_matches = _strong_match_count(terms, combined)
+        strong_matches = _strong_match_count(terms, lexical_text)
         if confidence < self.minimum_confidence or strong_matches == 0:
             return _AspectAssessment(
                 aspect,
@@ -588,6 +585,8 @@ class EvidenceSufficiencyGate:
         supporting_ids: list[str] = []
         for hit in constraint_hits or hits:
             text = _searchable_text(hit).lower()
+            if bare_scope:
+                text = normalize_recipient(text)
             contribution = _coverage(terms, text)
             # A second policy mentioning only "最高" must not supply its own amount.
             if "多少" in question and (
@@ -614,6 +613,32 @@ class EvidenceSufficiencyGate:
         )
 
 
+def _groups(query: str, hits: Sequence[RetrievalHit]) -> list[list[Requirement]]:
+    groups = []
+    previous = None
+    for aspect in _query_aspects(query):
+        group = requirements(aspect, hits)
+        if previous and len(group) == 1 and not group[0].subject:
+            group = [Requirement(aspect, req.hits, req.subject) for req in previous]
+        if group[0].subject:
+            previous = group
+        groups.append(group)
+    return groups
+
+
+def constrained_query(query: str, hits: Sequence[RetrievalHit]) -> bool:
+    return any(
+        len(group) > 1
+        or any(
+            asks_effective_date(predicate(req.question))
+            or scope_requested(req.question)
+            or quantity_patterns(req.question)
+            for req in group
+        )
+        for group in _groups(query, hits)
+    )
+
+
 def _query_aspects(query: str) -> tuple[str, ...]:
     parts: list[str] = []
     start = 0
@@ -637,7 +662,7 @@ def _query_aspects(query: str) -> tuple[str, ...]:
         # evidence. Keep its terms and require an explicit scope cue in the body.
         if aspects and _DATE_REQUEST.search(aspects[-1]) and _DATE_CITATION.fullmatch(part):
             continue
-        if aspects and _SCOPE_REQUEST.search(aspects[-1]) and _SCOPE_CITATION.fullmatch(part):
+        if aspects and scope_requested(aspects[-1]) and _SCOPE_CITATION.fullmatch(part):
             aspects[-1] += "，" + part
         else:
             aspects.append(part)
@@ -702,6 +727,7 @@ def _strong_match_count(terms: dict[str, float], text: str) -> int:
 
 def _answer_shape_supported(aspect: str, evidence: str) -> bool:
     lowered = aspect.lower()
+    evidence = re.sub(r"(?<=\d)\s+(?=[万亿元%％])", "", evidence)
     numeric_alternative = (
         "数量" in lowered and "比例" in lowered and "编号" in lowered and "或" in lowered
     )
@@ -709,7 +735,8 @@ def _answer_shape_supported(aspect: str, evidence: str) -> bool:
         numeric_alternative and _QUANTITY_EVIDENCE.search(evidence) is None
     )
     date_missing = (
-        any(term in lowered for term in ("什么时候", "何时", "时间", "日期"))
+        not asks_effective_date(predicate(aspect))
+        and any(term in lowered for term in ("什么时候", "何时", "时间", "日期"))
         and _DATE_EVIDENCE.search(evidence) is None
     )
     percentage_missing = (

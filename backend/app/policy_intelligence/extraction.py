@@ -360,6 +360,12 @@ def _date(match: re.Match[str]) -> date | None:
     return None
 
 
+def parse_calendar_date(value: str) -> date | None:
+    """Parse one explicit calendar date with the same rules as policy extraction."""
+    match = re.fullmatch(date_pattern(iso=True), value.strip())
+    return _date(match) if match else None
+
+
 def add_years_minus_one_day(start: date, years: int) -> date:
     """``start`` plus ``years`` years minus one day (one counting convention)."""
 

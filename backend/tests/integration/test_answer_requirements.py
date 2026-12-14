@@ -1,0 +1,243 @@
+"""Independent, unfiltered /chat cases. Re-index each corpus before making a request."""
+
+from __future__ import annotations
+
+import uuid
+
+import pytest
+
+from app.models import Document, Source
+
+A = "晨光企业补贴办法"
+B = "星河企业补贴办法"
+C = "远山企业补贴办法"
+D = "长风企业补贴办法"
+EFFECT = "《晨光企业补贴办法》何时开始施行？"
+AMOUNTS = [(A, "每家企业最高补贴金额为30万元。"), (B, "每家企业最高补贴金额为80万元。")]
+
+
+# Each tuple of required fragments belongs to the corresponding source, in order.
+# None means a full refusal is required. Empty tuples mark distractors.
+X = "新能源汽车充电设施建设奖励办法"
+Y = "农业现代化冷链仓储扶持规定"
+CASES = {
+    "bare_scope": (
+        [(A, "符合下列条件的企业可以申请：本地注册，且具备法人资格。")],
+        "支持对象是什么？",
+        [("本地注册", "具备法人资格")],
+    ),
+    "other_policy": (
+        [(A, f"《{B}》每家最高补贴金额为80万元。"), AMOUNTS[1]],
+        f"《{A}》和《{B}》的最高补贴金额分别是多少？",
+        None,
+    ),
+    "truncated_scope": (
+        [(A, "本办法适用于当地企业。" + "企业申报资料应存档。" * 25 + "金融机构除外。")],
+        f"{A}的适用范围是什么？",
+        None,
+    ),
+    "labeled_day": ([(A, "施行日期为2026年3月1日。")], EFFECT, [("2026年3月1日",)]),
+    "paired_events": (
+        [(A, "本办法自2026年3月1日起施行，项目自2025年2月1日起实施。")],
+        EFFECT,
+        [("2026年3月1日",)],
+    ),
+    "two_conditions": ([(A, "本办法自2026年1月1日起施行，须经批准后方可生效。")], EFFECT, None),
+    "separate": (
+        [(X, "单个项目最高补贴30万元。"), (Y, "每家最高补贴80万元。")],
+        f"{X}和{Y}的最高补贴金额分别是多少？",
+        [("30万元",), ("80万元",)],
+    ),
+    "different_rates": (
+        [(X, "补贴比例为35%。"), (Y, "支持比例为25%。")],
+        f"《{X}》与《{Y}》的补贴比例分别是多少？",
+        [("35%",), ("25%",)],
+    ),
+    "entities": (
+        [(A, "小微企业补贴比例为30%。"), (B, "科研机构补贴比例为45%。")],
+        "小微企业和科研机构的补贴比例分别是多少？",
+        [("30%",), ("45%",)],
+    ),
+    "missing_entity": (
+        [(A, "小微企业补贴比例为30%。"), (B, "科研机构暂未确定。大型企业补贴比例为45%。")],
+        "小微企业和科研机构的补贴比例分别是多少？",
+        None,
+    ),
+    "single_join": (
+        [("科技与创新奖励政策", "最高补贴金额为30万元。")],
+        "科技与创新奖励政策的最高补贴金额是多少？",
+        [("30万元",)],
+    ),
+    "alt_condition": (
+        [(A, "在本市注册且具有独立法人资格的机构可申报补贴，分支机构除外。")],
+        f"{A}支持对象是什么？",
+        [("在本市注册", "独立法人资格", "分支机构除外")],
+    ),
+    "mixed_missing_implicit": (AMOUNTS[:1], f"《{A}》与{B}的最高补贴金额是多少？", None),
+    "different_units": (
+        [(A, "最高补贴比例为50%。培训费用为30万元。"), AMOUNTS[1]],
+        f"《{A}》和《{B}》最高补贴金额分别是多少？",
+        None,
+    ),
+    "amount_plain": (AMOUNTS, f"{A}和{B}的最高补贴金额分别是多少？", [("30万元",), ("80万元",)]),
+    "amount_named": (
+        AMOUNTS,
+        f"《{A}》《{B}》最高补贴金额分别是多少？",
+        [("30万元",), ("80万元",)],
+    ),
+    "mixed": (AMOUNTS, f"《{A}》与{B}的最高补贴金额分别是多少？", [("30万元",), ("80万元",)]),
+    "single": (AMOUNTS, f"《{B}》的最高补贴金额是多少？", [(), ("80万元",)]),
+    "four": (
+        [*AMOUNTS, (C, "企业补贴上限为50万元。"), (D, "企业补贴金额不超过60万元。")],
+        f"对比《{A}》、《{B}》、《{C}》、《{D}》的最高补贴金额。",
+        [("30万元",), ("80万元",), ("50万元",), ("60万元",)],
+    ),
+    "missing_document": (AMOUNTS[:1], f"《{A}》与{B}的最高补贴金额分别是多少？", None),
+    "missing_value": (
+        [*AMOUNTS[:1], (B, "最高补贴金额另行公布。")],
+        f"《{A}》与《{B}》的最高补贴金额分别是多少？",
+        None,
+    ),
+    "same_title": (
+        [(A, "企业最高补贴金额30万元。"), (A, "企业最高补贴金额80万元。")],
+        f"《{A}》最高补贴金额是多少？",
+        None,
+    ),
+    "ratio": (
+        [(A, "企业补贴比例为30%。"), (B, "企业补贴比例为45%。")],
+        f"{A}、{B}的补贴比例分别是多少？",
+        [("30%",), ("45%",)],
+    ),
+    "ratio_missing": (
+        [(A, "企业补贴比例为30%。"), (B, "企业补贴金额为45万元。")],
+        f"《{A}》和《{B}》补贴比例分别是多少？",
+        None,
+    ),
+    "dates": (
+        [(A, "本办法自2026年2月1日起施行。"), (B, "本办法自2026年3月1日起施行。")],
+        f"《{A}》和《{B}》分别何时施行？",
+        [("2月1日",), ("3月1日",)],
+    ),
+    "dates_missing": (
+        [(A, "本办法自2026年2月1日起施行。"), (B, "申报截止日期为2026年3月1日。")],
+        f"《{A}》和《{B}》分别何时施行？",
+        None,
+    ),
+    "cap": (
+        [("软件企业补助政策", "软件企业补助每家不超过200万元。")],
+        "软件企业补助最高多少万元？",
+        [("200万元",)],
+    ),
+    "conditions": (
+        [(A, "符合下列条件的企业可以申请补贴：在本市注册，且具有独立法人资格。失信企业不得申请。")],
+        f"{A}的支持对象是什么？",
+        [("在本市注册", "独立法人资格", "失信企业不得申请")],
+    ),
+    "recipient": (
+        [("软件企业扶持办法", "支持在本省登记注册的软件企业。")],
+        "软件企业的支持对象是什么？",
+        [("在本省登记注册",)],
+    ),
+    "excluded_only": ([(A, "失信企业不得申请本项补贴。")], f"{A}的支持对象是什么？", None),
+    "exception": (
+        [(A, "本办法适用于本地企业，但金融机构除外。")],
+        f"《{A}》的适用范围是什么？",
+        [("本地企业", "金融机构除外")],
+    ),
+}
+
+for name, line, expected in [
+    ("absolute", "本办法自2026年1月1日起施行。", "2026年1月1日"),
+    ("execute", "自2026年1月1日起执行。", "2026年1月1日"),
+    ("implement", "自2026年1月1日起实行。", "2026年1月1日"),
+    ("chinese", "本办法自二〇二六年一月一日起施行。", "二〇二六年一月一日"),
+    ("issue", "本办法自印发之日起施行。", "自印发之日起施行"),
+    ("publication", "本办法自公布或发布之日起施行。", "自公布或发布之日起施行"),
+    ("delay", "本办法自印发之日起30日后施行。", "自印发之日起30日后施行"),
+    (
+        "interval",
+        "施行期限为2026年1月1日起至2027年12月31日止。",
+        "2026年1月1日起至2027年12月31日止",
+    ),
+    ("paused", "本办法原定自2026年1月1日起施行，现暂缓施行。", None),
+    ("negative", "本办法并非自2026年1月1日起施行。", None),
+    ("postponed", "本办法自2026年1月1日起施行，后决定延期施行。", None),
+    ("former", "旧办法自2026年1月1日起施行。", None),
+    ("repealed", "本办法自2026年1月1日起施行，目前已废止。", None),
+    ("activity", "宣传活动自2026年1月1日起实施。", None),
+    ("project", "技改项目自2026年1月1日起实施。", None),
+    ("filing", "申报事项自2026年1月1日起执行。", None),
+    ("conditional", "经批准后，本办法自2026年1月1日起施行。", None),
+    ("unknown", "本办法施行日期待定，2026年1月1日启动申报。", None),
+    ("invalid", "本办法自2026年2月30日起施行。", None),
+    ("conflicting", "本办法自2026年1月1日起施行。本办法自2026年2月1日起施行。", None),
+    ("two_events", "项目自2025年1月1日起实施。本办法自2026年3月1日起施行。", "2026年3月1日"),
+]:
+    CASES[name] = ([(A, line)], EFFECT, [(expected,)] if expected else None)
+
+
+async def replay(app, client, headers, name):
+    corpus, query, _expected = CASES[name]
+    async with app.state.database.session_factory() as session:
+        source = Source(
+            source_key="round2",
+            name="教育局",
+            domain="example.gov",
+            homepage_url="https://example.gov",
+        )
+        docs = [
+            Document(
+                document_id=str(uuid.uuid4()),
+                title=title,
+                source=source,
+                content=content,
+                source_url=f"https://example.gov/{i}",
+                final_status="approved",
+                version=i + 1,
+            )
+            for i, (title, content) in enumerate(corpus)
+        ]
+        session.add_all(docs)
+        await session.commit()
+    passages = {}
+    for doc in docs:
+        path = f"/api/documents/{doc.id}"
+        (await client.post(path + "/reindex", headers=headers)).raise_for_status()
+        for chunk in (await client.get(path + "/chunks", headers=headers)).json():
+            passages[chunk["chunk_id"]] = (doc.document_id, chunk["content"])
+    response = await client.post("/api/chat", headers=headers, json={"query": query})
+    response.raise_for_status()
+    result = response.json()
+    trace = (await client.get("/api/chat/traces/" + result["trace_id"], headers=headers)).json()
+    assert trace["user_query"] == query
+    assert trace["vector_results_json"]
+    # Natural eligibility clauses need not contain any lexical query tokens.
+    if name != "bare_scope":
+        assert trace["bm25_results_json"]
+    return result, trace, docs, passages
+
+
+@pytest.mark.parametrize("name", CASES)
+async def test_complete_answer_contract(app, client, auth_headers, name):
+    result, _trace, docs, passages = await replay(app, client, auth_headers, name)
+    expected = CASES[name][2]
+    if expected is None:
+        assert result["refusal"] and result["refusal_reasons"] and not result["citations"]
+        return
+    assert not result["refusal"], result["refusal_reasons"]
+    assert set(c["document_id"] for c in result["citations"]) == {
+        d.document_id for d, fields in zip(docs, expected, strict=True) if fields
+    }
+    for doc, fields in zip(docs, expected, strict=True):
+        for fact in fields:
+            assert fact in result["answer"]
+            assert any(
+                c["document_id"] == doc.document_id and fact in c["quote"]
+                for c in result["citations"]
+            )
+    for citation in result["citations"]:
+        doc_id, text = passages[citation["chunk_id"]]
+        assert doc_id == citation["document_id"]
+        assert citation["quote"] in " ".join(text.split())
+    if name in {"paired_events", "two_events"}:
+        assert "2025年" not in result["answer"]

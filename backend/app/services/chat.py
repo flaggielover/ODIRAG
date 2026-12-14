@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from decimal import Decimal
 from time import perf_counter
@@ -21,6 +21,7 @@ from app.rag import (
     EvidenceSufficiencyGate,
     GroundingService,
 )
+from app.rag.evidence import constrained_query
 from app.rag.outcome import FailureCategory, Outcome, Stage, StageLog, StageStatus
 from app.rag.output_safety import OutputSafetyReport, inspect_model_output
 from app.rag.untrusted_content import (
@@ -446,8 +447,26 @@ class ChatService:
         stages: StageLog,
         state: _RequestState,
     ) -> _GeneratedOutcome:
+        constrained = constrained_query(query, trace.final_results)
         if self.orchestrator is None:
-            selected = decision.citations[:3]
+            selected = decision.citations if constrained else decision.citations[:3]
+            if constrained:
+                visible = {c.chunk_id: c.quote for c in selected}
+                check = self.evidence_gate.assess(
+                    query,
+                    [
+                        replace(h, content=visible[h.chunk_id])
+                        for h in trace.final_results
+                        if h.chunk_id in visible
+                    ],
+                )
+                if not check.sufficient:
+                    stages.refuse(Stage.ANSWER_VALIDATION, "citations_do_not_cover_query")
+                    return self._generated_refusal(
+                        "citations_do_not_cover_query",
+                        stage_timings={},
+                        selected_context_chunk_ids=tuple(visible),
+                    )
             stages.record(
                 Stage.GENERATION,
                 StageStatus.OK,
@@ -459,7 +478,10 @@ class ChatService:
                 Stage.OUTPUT_SAFETY,
                 Stage.ANSWER_VALIDATION,
             ):
-                stages.record(skipped, StageStatus.SKIPPED, reason="extractive_mode")
+                if constrained and skipped in (Stage.CITATION_VALIDATION, Stage.ANSWER_VALIDATION):
+                    stages.record(skipped, StageStatus.OK, mode="extractive")
+                else:
+                    stages.record(skipped, StageStatus.SKIPPED, reason="extractive_mode")
             lines = [
                 f"{index}. {citation.quote}（来源：《{citation.title}》）"
                 for index, citation in enumerate(selected, start=1)
@@ -681,7 +703,11 @@ class ChatService:
             )
         stages.record(Stage.OUTPUT_SAFETY, StageStatus.OK)
         cited_id_set = set(cited_ids)
-        cited_hits = [hit for hit in trace.final_results if hit.chunk_id in cited_id_set]
+        cited_hits = [
+            replace(hit, content=citation_by_chunk[hit.chunk_id].quote) if constrained else hit
+            for hit in trace.final_results
+            if hit.chunk_id in cited_id_set
+        ]
         stages.start(Stage.ANSWER_VALIDATION)
         verification_input = VerificationInput(
             query=query,
