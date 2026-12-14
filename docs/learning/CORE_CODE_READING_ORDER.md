@@ -9,7 +9,7 @@
 1. `README.md`
 2. `ARCHITECTURE.md`
 3. `IMPLEMENTATION_STATUS.md`
-4. `ODIRAG_CODEX_MASTER_EXECUTION_GUIDE.md`
+4. `docs/development/briefs/ODIRAG_CODEX_MASTER_EXECUTION_GUIDE.md`（历史构建任务书，非当前状态）
 
 然后确认后端测试 fixture：
 

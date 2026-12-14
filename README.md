@@ -250,6 +250,7 @@ chat P95 < 5 s, database P95 < 300 ms) are goals, not a production SLA.
 | What changed in the console after the baseline? | [Design 2.0 notes](docs/design-2.0/README.md) |
 | What is planned, and what changed so far? | [`ROADMAP.md`](ROADMAP.md) · [`CHANGELOG.md`](CHANGELOG.md) · [`IMPLEMENTATION_STATUS.md`](IMPLEMENTATION_STATUS.md) · [`CONTRIBUTING.md`](CONTRIBUTING.md) |
 | How were the figures made? | [README figures](docs/readme/README.md) · [whitepaper diagram library](docs/whitepaper/README.md) |
+| Where are historical reports and development records? | [Documentation map](docs/README.md) (historical reports, acceptance records, AI development records, relocated files) |
 
 Some historical reports and learning material are written in Chinese.
 
