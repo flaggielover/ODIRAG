@@ -554,13 +554,13 @@ Last updated: 2026-08-14
 
 - Development Compose runtime is verified locally: 8 services healthy, 8080 HTTP 200, dependency health healthy, Redis PONG/AOF healthy, PostgreSQL/Qdrant counts preserved, D: approximately 106.7 GiB free.
 - Production engineering status is **PARTIAL / NOT PRODUCTION ACCEPTED**. Missing or unverified: automated encrypted PostgreSQL backups/PITR, Qdrant snapshots and restore, Redis recovery/HA, retention, resource limits, log rotation/central collection, external alert routing, production TLS/secret manager/network ACLs, and failure drills.
-- Details: [`PERFORMANCE_REPORT.md`](PERFORMANCE_REPORT.md), [`DISASTER_RECOVERY_REPORT.md`](DISASTER_RECOVERY_REPORT.md), [`SECURITY_READINESS_REPORT.md`](SECURITY_READINESS_REPORT.md).
+- Details: [`PERFORMANCE_REPORT.md`](docs/reports/PERFORMANCE_REPORT.md), [`DISASTER_RECOVERY_REPORT.md`](docs/reports/DISASTER_RECOVERY_REPORT.md), [`SECURITY_READINESS_REPORT.md`](docs/reports/SECURITY_READINESS_REPORT.md).
 
 ## Phase M checkpoint (2026-08-13)
 
 - Final verdict: **NOT PRODUCTION ACCEPTED**; `KNOWLEDGE_BASE_LIVE_CLOSED_LOOP=5/5 PASS-LIVE` remains intact.
 - Backend full regression is `370 passed`; Ruff, Ruff format, mypy and Black pass (158 typed source files; 227 Ruff-formatted files; Black checked 219 backend files plus the two changed scripts). SQLite and real PostgreSQL migration checks through `0010_query_trace_stage_timings` pass. Frontend lint/type-check, Vitest `18/18`, production build, Playwright `10 passed/1 expected skip`, and both npm audit modes pass/zero vulnerabilities. The local Git checkpoint is blocked by `.git` ACLs rather than an active lock.
-- Final acceptance blockers and exact evidence are in [`FINAL_ACCEPTANCE_REPORT.md`](FINAL_ACCEPTANCE_REPORT.md). No credentials or active data were exposed or modified.
+- Final acceptance blockers and exact evidence are in [`FINAL_ACCEPTANCE_REPORT.md`](docs/acceptance/FINAL_ACCEPTANCE_REPORT.md). No credentials or active data were exposed or modified.
 
 ## Phase G checkpoint (2026-08-13)
 
@@ -571,11 +571,11 @@ Last updated: 2026-08-14
 - Historical metadata: 16 `region='??'` observations were written to immutable unresolved correction-audit rows; historical document values and the `scsia.org` association classification remain unchanged.
 - Verification: Phase G targeted tests 12 passed; full backend suite 364 passed; Ruff and mypy passed; eight Compose services are healthy; 8080 and dependency health returned 200/healthy.
 - Black was **UNVERIFIED-LOCAL** at this historical Phase G checkpoint; the later Phase M isolated-cache/source-scoped check is `PASS-LOCAL`. D drive free space was 106.7 GiB, above the 50 GiB stop threshold.
-- Detailed evidence: [`DATA_QUALITY_REPORT.md`](DATA_QUALITY_REPORT.md).
+- Detailed evidence: [`DATA_QUALITY_REPORT.md`](docs/reports/DATA_QUALITY_REPORT.md).
 
 - **Phase H configuration audit:** host Settings, Compose configuration and the running backend all select `none` with no remote rerank credential. Until a real remote call succeeds, status is `BLOCKED-EXTERNAL-RERANK-KEY`; neither disabled nor deterministic results are PASS-LIVE. Provider/failure-policy regressions include explicit 429/500/503 cases and pass 82 tests in the current checkpoint.
 - **Phase I configuration audit:** the real Compose backend selects Brave but its credential is absent. Status is `BLOCKED-EXTERNAL-BRAVE-KEY`; fixture contract tests are not PASS-LIVE. Provider normalization/errors, content-gap flow, official validation, redirect/HTTPS defenses, manual approval/activation gate, retry/scheduler behavior, and API contracts passed 25 tests.
-- **Phase J evaluation draft:** 100 real-corpus candidates across 18 required categories, 93 distinct persisted document/chunk IDs, and 11 official domains. The artifact is explicitly `DRAFT_EVAL_SET`, with `human_verified=0`; formal metrics remain null and status is `BLOCKED-HUMAN-EVAL-REVIEW`. Targeted evaluation regression passed 11 tests. See [`RAG_EVALUATION_REPORT.md`](RAG_EVALUATION_REPORT.md).
+- **Phase J evaluation draft:** 100 real-corpus candidates across 18 required categories, 93 distinct persisted document/chunk IDs, and 11 official domains. The artifact is explicitly `DRAFT_EVAL_SET`, with `human_verified=0`; formal metrics remain null and status is `BLOCKED-HUMAN-EVAL-REVIEW`. Targeted evaluation regression passed 11 tests. See [`RAG_EVALUATION_REPORT.md`](docs/reports/RAG_EVALUATION_REPORT.md).
 
 - Docker WSL data relocation remains intact on D drive with retained rollback evidence and no data deletion. As of the 2026-08-10 checkpoint Docker Desktop/Engine responds and all eight Compose services are healthy; backend/worker/scheduler use the same current image `sha256:b41a63d5b943f200304f9ee6a1d208d7fee62ff3920b4f77a19c97f5f0ccf163`. This is development evidence, not production TLS/secret/registry acceptance.
 - Real Coze batch, OpenAI embedding, and Direct LLM credentials are supplied only in the ignored local `.env`; they were never printed or committed. Embedding and the Direct strict AnswerResult provider call are live-verified. Brave, rerank, and production secret/TLS acceptance remain absent.
@@ -603,4 +603,4 @@ Last updated: 2026-08-14
 ## Reports and Acceptance
 
 - [`PRODUCTION_READINESS_REPORT.md`](PRODUCTION_READINESS_REPORT.md): requirement-to-code matrix, fixture boundary, risks, and release gates.
-- [`PRODUCTION_ACCEPTANCE_CHECKLIST.md`](PRODUCTION_ACCEPTANCE_CHECKLIST.md): exact target-environment commands and expected results.
+- [`PRODUCTION_ACCEPTANCE_CHECKLIST.md`](docs/acceptance/PRODUCTION_ACCEPTANCE_CHECKLIST.md): exact target-environment commands and expected results.

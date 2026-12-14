@@ -67,7 +67,7 @@ response bodies are included in this report.
 | Capacity | 8 vCPU, 7.6 GiB RAM, no swap, 39 GiB root filesystem. |
 
 The preflight and execution plan are recorded in
-[`PHASE_1_EXECUTION_PLAN.md`](PHASE_1_EXECUTION_PLAN.md).
+[`PHASE_1_EXECUTION_PLAN.md`](../development/briefs/PHASE_1_EXECUTION_PLAN.md).
 
 ## Host Changes
 
