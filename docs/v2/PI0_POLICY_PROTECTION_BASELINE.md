@@ -74,7 +74,7 @@ v1 文件 `snapshot_v1.json`（摘要 `e790a9c9…b359a3`）原样保留作对�
 | 离线 CLI `changes_vs_v1`（前 → 后） | 15 → 16 | — | — |
 | 离线 CLI `load_documents`（前 → 后） | 7 → 11 | — | — |
 
-PI-1 的目标（见 `POLICY_REFACTORING_PLAN.md`）：`extract` 及所有新函数 CC ≤ 25。
+PI-1 的目标（见 `POLICY_REFACTORING_PLAN.md`）：`extract` CC ≤ 25，拆分出的新函数 CC ≤ 15（与 CX-0 复杂度守护一致，以更严者为准）。
 
 ## 4. CLI 修复（PI-C1–C5）
 
