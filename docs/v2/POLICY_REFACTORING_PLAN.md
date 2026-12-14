@@ -105,7 +105,7 @@ class PolicyFactExtractor:
 | L3 | 离线实验 `policy_intelligence_offline.py` 在固定输入上重跑 | `records`、`coverage`、`integrity`、`conflicts_in_corpus` 与已发布结果一致（受限语料只在授权的本地环境运行） |
 | L4 | 变异检查：随机交换两个阶段的顺序 | 至少一个 L0/L2 检查失败（证明快照对阶段顺序敏感，可以发现优先级被意外改变） |
 
-差分快照工具与 L4 变异检查应在重构**之前**的独立 PR 中合入（任务 PI-0），使重构 PR 只需证明"快照未变"。
+差分快照工具与 L4 变异检查应在重构**之前**的独立 PR 中合入（任务 PI-0），这样重构 PR 只需证明“快照未变”。
 
 ## 5. 已核实的业务语义问题（单独验收，不并入纯重构）
 
@@ -132,30 +132,34 @@ PI-S3 / S4 是召回问题，修复可能引入误报（例如把"上线后废�
 | PI-C4 | 探针（probe）失败只打印 `FAIL`，进程退出码仍为 0 | `main` | 新增 `--fail-on-probe-failure`（CI 使用），默认保持现状以免改变研究流程 |
 | PI-C5 | 单个文档抽取异常会中止整次运行 | `main` 中的列表推导 | 逐文档捕获异常，记入结果的 `extraction_errors` 并以非零码退出；不静默跳过 |
 
-这些属于工具健壮性修复，不改变任何已发布数字，可与 PI-0 合并为一个 PR。
+这些属于工具健壮性修复，不改变任何已发布数字，与 PI-0 合并为一个 PR。
 
-## 7. 任务包与顺序
+## 7. 任务包与顺序（第二版编号）
+
+第二版按任务书统一编号：PI-0 为保护基础，PI-1 为纯重构（合并了第一版的 PI-1 与 PI-2），PI-2 为语义修复（合并了第一版的 PI-3 与 PI-4），PI-3 为集成（第一版的 PI-5）。
 
 ```mermaid
 flowchart LR
-  PI0["PI-0 差分快照 + 变异检查 + CLI 健壮性"] --> PI1["PI-1 拆出 context / binding / patterns（纯重构）"]
-  PI1 --> PI2["PI-2 规则组件 + 优先级表 + 装配器（纯重构）"]
-  PI2 --> PI3["PI-3 语义修复 S1 / S2 / S6"]
-  PI2 --> PI4["PI-4 语义修复 S3 / S4 / S5（召回，需反例）"]
-  PI3 --> PI5["PI-5 生产接入（Phase 6 WP-POL）"]
-  PI4 --> PI5
+  PI0["PI-0 保护基础：差分快照、行为契约、确定性与边界测试、CLI 修复"] --> GATE{"PR #15 已合并\n且 master CI 通过？"}
+  GATE -->|是| PI1["PI-1 纯重构（PI-1a 拆出 context / binding / patterns；PI-1b 规则组件、优先级表、装配器）"]
+  PI1 --> PI2["PI-2 语义修复（PI-2a：S1 / S2 / S6；PI-2b：S3 / S4 / S5，需反例）"]
+  PI2 --> PI3["PI-3 集成（Phase 6 WP-POL）"]
 ```
 
-| 任务 | 类型 | 修改范围 | 验收 |
-|---|---|---|---|
-| PI-0 | 工具 | `scripts/dev/policy_snapshot.py`（新）、`scripts/eval/policy_intelligence_offline.py` | 快照重复生成一致；L4 变异检查能失败；CLI 错误用例测试 |
-| PI-1 | 纯重构 | `policy_intelligence/extraction*` | §4 L0–L2 全部一致 |
-| PI-2 | 纯重构 | 同上 | L0–L2 一致；`extract` 及所有新函数 CC ≤ 25；阶段读写声明检查通过 |
-| PI-3 | 语义修复 | `rules/validity.py`、`temporal.py` | 新增用例；快照差异逐条列出并解释；`docs/v2/DECISION_LOG.md` 记录 |
-| PI-4 | 语义修复 | `patterns.py`、`rules/relations.py` | 正反例各 ≥ 10；离线实验差异报告 |
-| PI-5 | 集成 | 见 `PHASE_6_PRODUCTION_ARCHITECTURE.md` §5.4 | Phase 6 验收矩阵 |
+| 任务 | 类型 | 启动条件 | 修改范围 | 验收 |
+|---|---|---|---|---|
+| PI-0 | 保护测试与工具 | 无（不修改 `extraction.py`，不受 PR #15 影响） | `scripts/dev/policy_snapshot.py`（新）、`backend/tests/unit/test_policy_behaviour_contract.py`（新）、`scripts/eval/policy_intelligence_offline.py` | 快照重复生成逐字节一致；L4 变异检查确实能失败；先写者胜出与规则优先级契约、确定性、输入顺序、边界条件、异常处理均有测试；PI-C1–C5 各有测试 |
+| PI-1 | 纯重构 | PR #15 已合并、master CI 通过、PI-0 合并 | `policy_intelligence/extraction*` | §4 L0–L2 全部一致（差分快照无差异）；`extract` 及所有新函数 CC ≤ 25；数据模型、公开接口和 §9 的共享接口不变 |
+| PI-2 | 语义修复 | PI-1 行为等价验证通过 | `rules/validity.py`、`temporal.py`、`patterns.py`、`rules/relations.py` | 每项正向、负向和组合用例；S3/S4 正反例各 ≥ 10；快照差异逐条列出并解释；`DECISION_LOG.md` 记录；用独立提交或独立 PR，不混入 PI-1 |
+| PI-3 | 集成 | PI-2；Phase 6 WP-TR | 见 `PHASE_6_PRODUCTION_ARCHITECTURE.md` §5.3 | Phase 6 验收矩阵 AC-I04/05 |
 
-预计规模：PI-0 约 1 人日；PI-1 + PI-2 约 3–4 人日；PI-3、PI-4 各约 2 人日（含反例构造）。
+预计规模：PI-0 约 1 人日；PI-1 约 3–4 人日；PI-2 约 4 人日（含反例构造）。
+
+**PR #15 尚未合并时**只开展 PI-0，不在旧基线上大规模重构。原因是 PR #15 给 `extraction.py` 增加了 `parse_calendar_date`，`rag/timing.py` 也开始依赖抽取器的公开行为（§9）。
+
+## 9. 与问答链路共享的接口（PR #15 之后）
+
+`rag/timing.py`（Codex）在请求路径上对单个子句调用 `PolicyFactExtractor().extract(document_id, clause, title=...)`，并读取 `record.get("effective_on")`（要求恰好一条证据跨度）和 `record.get("conditional_effective_on")`；同时导入 `date_pattern`、`parse_calendar_date`。PI-1 必须保持这些名称、签名和行为不变。PI-0 的契约测试会覆盖这些调用方式，以 PR #15 合并后的接口为准。PI-2 若改变施行日的抽取结果（例如 S1 的冲突事实），须在 PR 中列出对 `timing.py` 的影响，并由 Codex 审阅。
 
 ## 8. 复现脚本
 

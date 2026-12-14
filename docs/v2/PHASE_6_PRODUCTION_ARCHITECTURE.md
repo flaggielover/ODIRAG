@@ -1,7 +1,10 @@
-# Phase 6 生产集成：现状审查与目标架构（A04 / A05 / I01–I05）
+# Phase 6 集成架构：现状审查与目标架构（A04 / A05 / I01–I05）
 
 - 基线：master `8e633ae`。本文合并了任务书中的"集成审查"与"生产架构"两份文档：§1–§3 为只读审查结果，§4–§8 为目标架构。实施计划与验收矩阵见 [`PHASE_6_IMPLEMENTATION_PLAN.md`](PHASE_6_IMPLEMENTATION_PLAN.md)。
-- 本轮不修改默认生产链路。所有接入点都位于 Codex 当前持有的问答主链路文件中，实施需要在 Codex 的证据门/Grounding/回答校验修复合并之后按 §9 的所有权约定进行。
+- 本轮不修改默认问答链路。所有接入点都位于 Codex 持有的问答主链路文件中，须在 Codex 的证据门、Grounding 和回答校验修复合并之后，按 §9 的所有权约定实施。
+- **第二版（2026-12-14）修订：** (1) Phase 6 不以正式生产部署为前置条件，也不包含正式生产部署。WP-0 改为隔离环境或 Staging 中可复现的 2.0 基线，未经验证的高级能力默认关闭；生产 SLO、灰度发布和长期稳定性验证移到 Phase 7（§7）。(2) 新增 §4.9–§4.14，纳入 PR #15 Round 2 新增的 `rag/requirements.py`、`rag/timing.py`、`services/starter_budget.py`、`starter_metrics.py`，以及对 `policy_intelligence/extraction.py` 的修改，并规定它们与 Phase 6 组件的边界，避免重复实现。
+
+**阶段顺序（第二版）：** 核心问答修复 → 工程债务治理 → 隔离基线 → 高级能力集成 → 真实模型验证 → 独立评测 → Staging 验收 → 正式发布与生产部署（Phase 7）。
 
 ## 1. 生产现状
 
@@ -11,7 +14,7 @@
 | 与 master 的距离 | master 比 `v0.1.0-r6` 多 164 个提交，包含 ODIRAG 2.0 的全部 PR（#5–#14） | `git rev-list --count v0.1.0-r6..origin/master` |
 | 结论 | **线上运行的是 2.0 之前的版本。**2.0 的稳定化改动（输出安全、trace、评测租约、BM25 性能等）尚未部署；研究模块即使接入 master 也不会立刻影响线上。 | |
 
-因此 Phase 6 的第一步不是接入研究模块，而是把 2.0 基线本身部署为新的生产版本（WP-0，见实施计划），再在此基线上渐进启用。
+因此 Phase 6 的第一步不是接入研究模块，而是在**隔离环境或 Staging** 中建立可复现的 2.0 基线（WP-0：固定版本、配置快照和语料版本，所有未验证的高级能力为 `off`），然后在这个基线上渐进启用各项能力。把 2.0 部署为新的生产版本属于 Phase 7，并以 Phase 6 的 Staging 验收（AC-STG）为前置条件。Phase 6 期间不进行任何生产环境操作。
 
 ## 2. 默认请求路径（master 实测）
 
@@ -93,7 +96,7 @@ flowchart TB
 | 检索结果 | `RetrievalHit`、`RetrievalTrace`（`app/retrieval/models.py`） | 自适应策略输出同一类型；在 `RetrievalTrace` 中增加 `strategy`、`calls`、`termination` 字段（可选，默认空） |
 | 证据决策 | `EvidenceSufficiencyDecision`（`rag/evidence.py`）与 `EvidenceDecision`（`rag/grounding.py`） | 政策增强只能**增加**证据元数据（文号、施行/废止状态、as-of 判定），不能绕过证据门 |
 | 校验 | `VerificationInput` / `VerificationResult` / `ClaimVerdict`（`rag/verification/base.py`） | 所有校验器（词法、规则、hybrid、NLI、judge）只通过此协议接入 |
-| 政策事实 | `PolicyRecord`、`PolicyFact`、`StatusAssessment` | 在线使用前必须完成 `POLICY_REFACTORING_PLAN.md` 的 PI-3（有效期冲突、合并顺序问题） |
+| 政策事实 | `PolicyRecord`、`PolicyFact`、`StatusAssessment` | 在线使用前必须完成 `POLICY_REFACTORING_PLAN.md` 的 PI-2（语义修复 S1–S6，含有效期冲突和合并顺序问题） |
 | Trace | `QueryTrace` 的 `stage_status_json` | 每个新能力写自己的键：`{"policy": {...}, "adaptive": {...}, "verification_shadow": [...]}`，结构版本化 |
 
 ### 4.2 配置与 Feature flags
@@ -163,6 +166,81 @@ stateDiagram-v2
 | 自适应检索 | 策略、调用次数、终止原因 | 仅管理端 trace 视图 | 不面向普通用户 |
 | 推荐问题、拒答交互 | — | Codex 本轮负责（PR #15） | Phase 6 不修改 |
 
+### 4.9 PR #15 Round 2 组件的定位（不重新实现）
+
+| 组件 | 职责 | Phase 6 如何使用 | 不做的事 |
+|---|---|---|---|
+| `rag/requirements.py` | **查询约束解析**：从问题中识别主体（书名号、标题、并列实体）、比较意图、事实类型（金额、比例、截止、适用范围），并把每个主体绑定到自己的证据池（`Requirement`）。`answer_complete` 检查回答是否给每个主体分配了正确的值和必要限定 | 作为 AnswerPipeline 中声明级校验的“必需事实”来源（§4.12）；政策增强器为它提供结构化事实，而不是另写一套解析 | 不另建第二个问题解析器 |
+| `rag/timing.py` | **问答侧施行事件判定**：`TimingKind`（absolute/relative/interval/conditional/unknown）、停用和条件信号、引文跨度定位。对单个子句复用 `PolicyFactExtractor` 抽取施行日 | 与政策智能的时间事实统一为一份事件契约（§4.11）；PI-1 重构必须保留它依赖的接口 | 不在请求路径上跑整篇抽取 |
+| `services/starter_budget.py` | Redis Lua 原子滑动窗口预算、单候选租约、完成回执（只有持有者能写） | 作为“共享预检预算”的唯一实现；Phase 6 的影子校验、Judge 预检需要全局预算时复用它，不再新建 | — |
+| `starter_metrics.py` | 预检独立指标：通过 ContextVar 在 transport 层记录实际 HTTP 调用、供应商用量和缺失用量 | 是统一计量层（§4.13）的第一个实例，Phase 6 的能力计量按同一模式实现 | 未报告的用量不得记为 0 |
+| `policy_intelligence/extraction.py` 的 `parse_calendar_date` | 用政策抽取器的规则解析单个日历日期 | 成为共享日期解析的公开入口（CX-2 的一部分） | PI-1 不得改变其签名或行为 |
+
+### 4.10 职责边界：查询约束解析 vs 政策事实抽取
+
+| | 查询约束解析（`rag/requirements.py`，Codex） | 政策事实抽取（`policy_intelligence/*`，Claude） |
+|---|---|---|
+| 输入 | 用户问题 + 检索命中 | 文档全文（离线，按语料版本） |
+| 输出 | 必需事实列表：`(主体, 方面, 期望值形态)` 与每个主体的证据池 | `PolicyRecord`：带原文跨度的事实（施行、失效、废止、适用对象、条件、例外） |
+| 何时运行 | 每次请求 | 索引后离线构建，请求时只读 |
+| 判断依据 | 问题的措辞 | 文档的措辞 |
+| 交汇点 | 证据门用 `PolicyRecord` 中**已抽取的事实**满足 `Requirement`；没有记录时退回现有的段落级判定 | 不解释问题，不决定拒答 |
+
+两边的正则不得互相复制。共用的底层工具（中文数字、日历日期、标题归一化）只保留一份，放在共享文本工具模块（CX-2）中，两边都通过它调用。
+
+### 4.11 主体与文档身份、时间事件契约
+
+**主体与文档身份。** 现状：`_pool` 以“标题完全相同，或标题包含名称”匹配，并要求 `(document_id, document_version)` 唯一，否则拒答。目标是一个 `SubjectRef`：
+
+| 字段 | 来源 | 用途 |
+|---|---|---|
+| `canonical_title` | 标题归一化（去书名号、去“关于印发…的通知”外壳） | 显式点名的匹配 |
+| `document_family` | 语料清单 | 同一政策的版本、解读、修订归为一族 |
+| `document_id` / `document_version` | 索引 | 证据归属，判断是否为同名异版本 |
+| `issuer` / `region` | 元数据或抽取 | 同名不同地域的消歧 |
+| `entity`（可选） | 问题中的并列对象（如“小微企业”“科研机构”） | 同一文档内的多主体绑定 |
+
+无法唯一确定 `SubjectRef` 时拒答，并给出“需要指定文件或地区”的原因（F02）。
+
+**时间事件契约。** `timing.py` 与 `policy_intelligence` 统一为一个 `TemporalEvent`：
+
+| 字段 | 取值 |
+|---|---|
+| `event` | commencement / expiry / repeal / suspension / postponement / deadline / project_start / other |
+| `subject` | `SubjectRef`；“本办法”解析为所在文档 |
+| `kind` | absolute / relative / interval / conditional / unknown（沿用 `TimingKind`） |
+| `value` / `anchor` | 绝对日期，或相对锚点（印发、公布、批复）加偏移；**不得用发布日期把相对日期换算为绝对日期** |
+| `modality` | asserted / negated / conditional / proposed |
+| `span` | 原文跨度 |
+| `status` | known / unknown / conflict |
+
+判定规则：停用、否定、条件信号只作用于**同一事件子句及其主语**，不能按整切片或整个文件屏蔽（复审 NEW-01）。如果另一文件点名本政策并给出 postponement、suspension 或 repeal 事件，应判为 `conflict`，不能静默丢弃（NEW-02）。
+
+### 4.12 多主体必需事实、声明级验证与回答完整性
+
+1. `requirements()` 输出必需事实矩阵：主体 × 方面。每个单元格须绑定**最终可见引文**中的一个跨度，否则拒答（现有协议没有“部分成功”状态）。
+2. `answer_complete()` 移入 `rag/verification/`，作为 `AnswerVerifier` 的一个实现（暂名 `requirements-v1`），由 CompositeVerifier 调用。这样“完整性”和 I01 的“声明级支持”由同一个管线、同一份 trace 负责，不在 `evidence.py` 中另写一条校验路径。
+3. 必要限定（条件、例外、排除）从 `PolicyRecord` 或段落中提取为“限定声明”。回答缺少任一限定声明即判为不完整。限定声明的识别不能依赖封闭词表（NEW-03）：引文被截断，且截掉的部分含否定或限定成分时，一律视为不完整。
+
+### 4.13 统一成本计量
+
+| 层 | 现状 | 目标 |
+|---|---|---|
+| 调用计数 | `starter_metrics.record_attempt`（预检）；`app.metrics`（正式问答） | 同一个 `Metering` 接口，通过 ContextVar 绑定当前用途（chat / preflight / shadow / judge / evaluation），在 transport 层计数 |
+| 用量与费用 | `record_usage` 复用适配器的归一化；未报告时计入 `unreported` | 同上，并增加币种与价目表版本；持久化账本归 C2 |
+| 标签 | operation 归一为 llm / embedding / rerank / other | 再加 `purpose`（固定枚举），禁止使用自由文本标签 |
+
+### 4.14 缓存、知识库版本与模型修订号
+
+| 缓存或产物 | 现有键或指纹 | 缺口 | 目标 |
+|---|---|---|---|
+| 查询向量缓存 | provider、模型名、端点指纹、`embedding_version`、文本哈希；读取时校验维度 | 无模型修订号（E06） | 增加 `model_revision` |
+| 向量索引 | 点上记录 `embedding_version` | 同上 | 记录 `model_revision` 与 `corpus_generation` |
+| 推荐预检结果 | settings 摘要 + 提示词 + 证据门模型名 + BM25 `retrieval_fingerprint`；Redis 中只存偏移和摘要 | 无模型修订号、无语料代次 | 指纹加入 `model_revision` 与 `corpus_generation` |
+| 政策知识库 | （尚未上线） | — | 按 `corpus_generation` 构建；与索引代次不一致时，增强自动降为 off（§4.7） |
+
+`model_revision` 取提供方公开的修订号；拿不到时取本地模型文件哈希；两者都拿不到时记为 `unknown`，并在 trace 中标出。`corpus_generation` 在每次全量或增量重建索引时递增，写入 trace 与评测运行快照。
+
 ## 5. 各能力的接入方案
 
 ### 5.1 声明级语义校验（I01）与真实 NLI / LLM Judge（I02）
@@ -179,7 +257,7 @@ stateDiagram-v2
 
 ### 5.3 政策智能（I04）与有效期/冲突/废止（I05）
 
-- 前置：`POLICY_REFACTORING_PLAN.md` 的 PI-0 至 PI-3 完成（至少修复有效期冲突与合并顺序问题，否则在线 as-of 判断会给出确定但错误的状态）。
+- 前置：`POLICY_REFACTORING_PLAN.md` 的 PI-0 至 PI-2 完成（至少修复有效期冲突与合并顺序问题，否则在线 as-of 判断会给出确定但错误的状态）。集成本身是 PI-3。
 - 接入位置：检索之后、证据门之前的 `PolicyEnricher`，为命中文档附加政策事实；对含时间条件的问题（"截至某日是否有效"）由证据门使用 `StatusAssessment` 作为额外证据，`UNKNOWN` 状态时证据门应要求回答说明不确定性。
 - 知识库构建：索引任务完成后离线构建，按语料版本缓存；不在请求路径上抽取。
 
@@ -199,21 +277,22 @@ Codex 本轮修改证据门、Grounding、检索与回答校验接口（PR #15 �
 | `RetrievalEngine.search` / `RetrievalTrace` | 修改中 | 自适应策略只通过 `EngineSearchBackend` 调用；`RetrievalTrace` 新字段需 Codex 同意 |
 | 评测核心接口（`services/evaluation.py`） | 后续 R 类工作包 | Phase 6 评测只使用现有公开接口与独立工具，不改动 |
 
-## 7. 渐进式启用与回滚
+## 7. 渐进式启用与回滚（第二版：Phase 6 只到 Staging）
 
-| 阶段 | 内容 | 退出条件 |
-|---|---|---|
-| S0 | 部署 2.0 基线（全部新能力 off） | 2.0 基线在生产稳定运行 ≥ 7 天，SLO 不劣化 |
-| S1 | 单一能力 `shadow`，采样 10% 请求 | 资源与延迟在预算内；分歧样本 ≥ 200 条并完成人工复核 |
-| S2 | `shadow` 100% | 同上，持续 7 天 |
-| S3 | `enforce` 对管理员/内部用户 | 独立集验收通过（AC 矩阵）；无安全类违规 |
-| S4 | `enforce` 全量 | 7 天观察期无回滚触发 |
+| 阶段 | 环境 | 内容 | 退出条件 |
+|---|---|---|---|
+| S0 | 隔离 / Staging | 可复现的 2.0 基线（WP-0）：固定提交、配置快照、语料代次，全部高级能力 `off` | 两套全新环境按清单重建，结果一致；CI 全绿；基线指标记录在案 |
+| S1 | Staging | 单一能力 `shadow`，对回放流量或测试流量采样 | 资源与延迟在预算内；分歧样本人工复核 |
+| S2 | Staging | 真实模型验证（WP-JDG，需批准费用） | 报告给出模型修订号、费用、延迟、误放与误拒率；不可用时写“未验证” |
+| S3 | Staging | 独立评测（WP-EVAL）与 `enforce` 候选 | AC 矩阵满足；各能力有验收记录 ID |
+| S4 | Staging | Staging 验收（AC-STG） | 联合验收门 G1–G4 通过；回滚演练成功 |
+| — | **Phase 7** | 正式发布、生产部署、灰度、生产 SLO、真实负载与长期稳定性 | 不在 Phase 6 范围内 |
 
-回滚：改环境变量把档位降一级并滚动重启（无需重新部署镜像）；所有档位切换写入审计日志。每次启用都对应一个验收记录 ID（§4.2）。
+回滚：通过环境变量把档位降一级并滚动重启，无需重新部署镜像；所有档位切换都写入审计日志。每次启用都对应一个验收记录 ID（§4.2）。Staging 中启用的能力**不会**因此自动在生产中启用。生产中的启用决策在 Phase 7 单独做出。
 
 ## 8. 真实模型测试要求
 
-- 必须使用与生产相同的提供方、模型名与版本、温度、超时；记录模型版本字符串。
+- 必须使用计划用于生产的提供方、模型名与版本、温度和超时，并记录模型修订号（§4.14）。测试在隔离环境或 Staging 中进行，不使用生产环境。
 - 费用上限事先确定（例如单次验证 ≤ 一定金额），由项目负责人批准；本仓库与 Agent 不得自行产生费用。
 - 结果文件与运行配置一起保存在 `docs/v2/results/`（只含指标与哈希，不含受限语料）。
 - 如果真实模型不可用，结论写"未验证"，不得用桩模型结果代替。
@@ -223,6 +302,9 @@ Codex 本轮修改证据门、Grounding、检索与回答校验接口（PR #15 �
 | 文件/目录 | 主要所有者 | 另一方的权限 |
 |---|---|---|
 | `services/chat.py`、`rag/evidence.py`、`rag/grounding.py`、`retrieval/engine.py`、`router/` | Codex | Claude 只读；接入点改动由 Codex 实施或书面移交 |
+| `rag/requirements.py`、`rag/timing.py`（PR #15 新增） | Codex | Claude 只读；§4.12 的校验器迁移由 Codex 主导 |
+| `services/starters.py`、`services/starter_budget.py`、`starter_metrics.py`、`QuestionStarters.vue` | Codex | Claude 只读；§4.13 的统一计量须经 Codex 审阅 |
+| `policy_intelligence/extraction.py` 的 `parse_calendar_date`、`date_pattern` 及 `PolicyFactExtractor.extract(...)` 返回的 `effective_on` / `conditional_effective_on` | **共享接口**（实现属 Claude） | `rag/timing.py` 依赖它们；PI-1 必须保持签名与行为不变，变更须 Codex 审阅 |
 | `rag/verification/*`（除 `lexical.py`） | Claude | Codex 审阅 |
 | `retrieval/adaptive/*` | Claude | Codex 审阅 |
 | `policy_intelligence/*` | Claude | — |
