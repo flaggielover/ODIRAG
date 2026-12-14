@@ -12,24 +12,44 @@ This tool does not write, label or adjudicate anything. Items are ``BenchmarkIte
 ``adjudication-packet`` -> ``apply-adjudications``). This tool adds what that workflow does
 not cover for an independent set:
 
-``template``  write an authoring template and a default stratification plan.
+``template``  write an authoring template, an author-registry template, the formal
+              stratification plan and the pilot plan.
 ``check``     IHS rules on top of the schema: provenance is ``human_authored``; the author is
-              never an annotator or the adjudicator; source documents are not in the
-              development exposure list; questions are not near-duplicates of exposed
-              questions or of each other; template families are not shared with exposed
-              items; documents are published on or after the cut-off date; strata are filled.
-``seal``      for a set that passes ``check --final``: move every item to ``test``, write the
-              sealed file (private), a public commitment (counts and salted hashes, no text)
-              and the private salts.
-``verify``    check a revealed sealed file against a commitment and its salts.
+              never an annotator or the adjudicator; source documents and document families
+              are not in the development exposure lists; questions are not near-duplicates
+              of exposed questions or of each other; template families are not shared with
+              exposed items; documents are published on or after the cut-off date; strata
+              are filled; annotation records are complete and postdate the registered
+              question.
+``seal``      for a set that passes the rules of its tier: move every item to ``test``, write
+              the sealed file (private), a public commitment (counts, salted hashes and the
+              SHA-256 of the protocol, plan, exposure lists and author registry; no text) and
+              the private salts.
+``verify``    check a revealed sealed file against a commitment and its salts, and, when the
+              bound files are given, that they are the files the commitment names.
 
-The commitment lets the set be fixed in the repository before anyone sees a score, without
-revealing questions or answers to the people or agents fixing the system. Nothing here calls a
-model or the network. Run from the repository root::
+Three modes keep development flexible without letting it pass for acceptance:
 
-    PYTHONPATH=backend python scripts/eval/independent_set.py check --items ihs.jsonl \
+``dev``    (``check`` default) warnings only for missing inputs and strata; never sealable.
+``pilot``  a 30-50 item human pilot (``--mode pilot`` / ``seal --tier pilot``): human authors,
+           two annotators and the exposure lists are required, strata follow the small pilot
+           plan. The commitment says ``"formal_acceptance": false``; a pilot result is never
+           an acceptance result.
+``final``  (``--final`` / ``seal --tier formal``): every rule, every input file, a non-empty
+           set and the formal plan. Nothing can be skipped (``--no-plan`` is refused).
+
+What a commitment proves, and what it does not: the hashes show that the sealed items and the
+bound protocol, plan and exposure lists were not changed after sealing. They do not show that
+the authors and annotators are real, distinct people, or that they worked independently; that
+rests on the organisational process in ``INDEPENDENT_EVALUATION_PLAN.md`` and on the people who
+sign the evaluation record. Nothing here calls a model or the network. Run from the repository
+root::
+
+    PYTHONPATH=backend python scripts/eval/independent_set.py check --final --items ihs.jsonl \
         --authors authors.jsonl --exposed-documents exposed_docs.txt \
-        --exposed-questions data/evaluation/v2/candidate_v1_1/items.jsonl --cutoff 2026-09-01
+        --exposed-families exposed_families.txt \
+        --exposed-questions data/evaluation/v2/candidate_v1_1/items.jsonl --cutoff 2026-09-01 \
+        --protocol docs/v2/INDEPENDENT_EVALUATION_PLAN.md
 """
 
 from __future__ import annotations
@@ -41,9 +61,9 @@ import math
 import secrets
 import sys
 from collections import Counter
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
 from itertools import combinations
 from pathlib import Path
 from typing import Any
@@ -58,9 +78,16 @@ from app.benchmark.schema import (
 )
 from app.benchmark.text import jaccard, normalize, question_skeleton, shingles
 
-SCHEMA = "odirag-ihs-commitment-v1"
+SCHEMA = "odirag-ihs-commitment-v2"
 DEFAULT_NEAR_DUPLICATE = 0.6
 FREEFORM = "freeform"
+MODES = ("dev", "pilot", "final")
+TIERS = {"pilot": "pilot", "formal": "final"}
+LIMITATIONS = (
+    "Hashes prove the sealed items and bound files were not altered after sealing. They do not "
+    "prove that authors, annotators and adjudicators are real, distinct people or that they "
+    "worked independently."
+)
 
 # Default first-batch plan (150 items). Strata are (question_type, expected_behavior) pairs;
 # the plan document explains the numbers. A sealed set (``--final``) must meet the plan's
@@ -88,6 +115,51 @@ DEFAULT_PLAN: dict[str, Any] = {
     "min_distinct_documents": 60,
     "min_multi_document_items": 25,
 }
+
+# Human pilot (30-50 items): calibrates the guidelines and the workload estimate before the
+# formal batch. Minimums only; its results are reported as a pilot, never as acceptance.
+PILOT_PLAN: dict[str, Any] = {
+    "total": 30,
+    "max_total": 50,
+    "question_type": {
+        "fact_lookup": 4,
+        "multi_evidence": 3,
+        "comparison": 2,
+        "temporal": 4,
+        "condition": 2,
+        "exception": 2,
+        "unanswerable": 6,
+    },
+    "expected_behavior": {"answer": 18, "refuse": 6},
+    "min_distinct_documents": 12,
+    "min_multi_document_items": 4,
+}
+
+
+@dataclass(frozen=True)
+class Author:
+    """One row of the private author registry."""
+
+    author_id: str
+    authored_at: datetime | None = None
+    question_sha256: str | None = None
+
+
+def question_sha256(question: str) -> str:
+    return hashlib.sha256(question.encode("utf-8")).hexdigest()
+
+
+def file_sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def plan_sha256(plan: Mapping[str, Any]) -> str:
+    """Digest of the parsed plan, so formatting changes do not matter but numbers do."""
+
+    canonical = json.dumps(
+        plan, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 @dataclass
@@ -126,10 +198,12 @@ def read_items(path: Path, report: Report) -> list[BenchmarkItem]:
     return items
 
 
-def read_authors(path: Path | None, report: Report) -> dict[str, str]:
+def read_authors(path: Path | None, report: Report) -> dict[str, Author]:
+    """``{item_id: Author}``; a repeated item id is an identity conflict, not an overwrite."""
+
     if path is None:
         return {}
-    authors: dict[str, str] = {}
+    authors: dict[str, Author] = {}
     for number, line in enumerate(
         path.read_text(encoding="utf-8").splitlines(), start=1
     ):
@@ -138,15 +212,27 @@ def read_authors(path: Path | None, report: Report) -> dict[str, str]:
         try:
             row = json.loads(line)
             item_id, author = str(row["item_id"]), str(row["author_id"])
-        except (ValueError, KeyError, TypeError):
+            stamp = row.get("authored_at")
+            authored_at = datetime.fromisoformat(stamp) if stamp else None
+            digest = row.get("question_sha256")
+        except (ValueError, KeyError, TypeError, AttributeError):
             report.error(
-                "authors", f"{path.name}:{number}: needs item_id and author_id"
+                "authors",
+                f"{path.name}:{number}: needs item_id and author_id "
+                "(authored_at must be ISO 8601)",
             )
             continue
         if not annotator_key(author):
             report.error("authors", f"{path.name}:{number}: blank author_id")
             continue
-        authors[item_id] = author
+        if item_id in authors:
+            report.error(
+                "authors",
+                f"{path.name}:{number}: {item_id} is registered more than once",
+                item_id=item_id,
+            )
+            continue
+        authors[item_id] = Author(author, authored_at, str(digest) if digest else None)
     return authors
 
 
@@ -184,23 +270,59 @@ def _documents(item: BenchmarkItem) -> set[str]:
     return set(item.source_document_ids) | spans
 
 
+def _as_author(value: str | Author) -> Author:
+    return value if isinstance(value, Author) else Author(value)
+
+
 def check_items(
     items: Sequence[BenchmarkItem],
     report: Report,
     *,
-    authors: dict[str, str],
+    authors: Mapping[str, str | Author],
     exposed_documents: set[str],
     exposed_questions: Sequence[tuple[str, str, str]],
     cutoff: date | None,
     near_duplicate: float,
     plan: dict[str, Any] | None,
-    final: bool,
+    final: bool = False,
+    mode: str | None = None,
+    exposed_families: set[str] | None = None,
 ) -> None:
+    mode = mode or ("final" if final else "dev")
+    if mode not in MODES:
+        raise ValueError(f"unknown mode {mode!r}")
+    final = mode == "final"
+    strict = mode != "dev"  # pilot and final: an unsealable condition is an error
+    registry = {item_id: _as_author(value) for item_id, value in authors.items()}
+    families = exposed_families or set()
+    if strict and not items:
+        report.error(
+            "empty_set", "no items: an empty set cannot be checked for sealing"
+        )
+
     ids = Counter(item.item_id for item in items)
     for item_id, count in ids.items():
         if count > 1:
             report.error(
                 "unique_id", f"{item_id} appears {count} times", item_id=item_id
+            )
+    questions: dict[str, str] = {}
+    for item in items:
+        key = normalize(item.question)
+        if key in questions and questions[key] != item.item_id:
+            (report.error if strict else report.warn)(
+                "duplicate_question",
+                f"{item.item_id}: same question as {questions[key]}",
+                items=[questions[key], item.item_id],
+            )
+        questions.setdefault(key, item.item_id)
+    if strict:
+        known = set(ids)
+        for item_id in sorted(set(registry) - known):
+            report.error(
+                "authors",
+                f"{item_id}: registered author for an item that is not in the set",
+                item_id=item_id,
             )
 
     for item in items:
@@ -212,10 +334,15 @@ def check_items(
                 "human_authored items only",
                 item_id=prefix,
             )
-        author = authors.get(item.item_id)
-        if authors and author is None:
+        record = registry.get(item.item_id)
+        if (strict or registry) and record is None:
             report.error("authors", f"{prefix}: no author recorded", item_id=prefix)
-        if author is not None:
+        if record is not None and final:
+            _authoring_record(item, record, report)
+        if strict:
+            _annotation_record(item, record, report)
+        if record is not None:
+            author = record.author_id
             author_key = annotator_key(author)
             if any(
                 annotator_key(a.annotator_id) == author_key for a in item.annotations
@@ -240,13 +367,25 @@ def check_items(
                 item_id=prefix,
                 documents=overlap,
             )
+        if item.document_family is not None and item.document_family in families:
+            report.error(
+                "family_isolation",
+                f"{prefix}: document family {item.document_family} was seen in development",
+                item_id=prefix,
+            )
+        if final and item.document_family is None and _documents(item):
+            report.error(
+                "family_isolation",
+                f"{prefix}: document_family missing; family isolation cannot be shown",
+                item_id=prefix,
+            )
         if not _documents(item) and not item.should_refuse:
             report.error(
                 "evidence", f"{prefix}: answerable item names no source document"
             )
         if cutoff is not None:
             if item.published_on is None:
-                report.warn(
+                (report.error if final and _documents(item) else report.warn)(
                     "temporal_split", f"{prefix}: published_on missing", item_id=prefix
                 )
             elif date.fromisoformat(item.published_on) < cutoff:
@@ -256,22 +395,90 @@ def check_items(
                     f"{cutoff.isoformat()}",
                     item_id=prefix,
                 )
-        if final and item.status is not ItemStatus.ACCEPTED:
+        if strict and item.status is not ItemStatus.ACCEPTED:
             report.error(
                 "status",
                 f"{prefix}: status {item.status.value}, not accepted",
                 item_id=prefix,
             )
-        if final and item.expected_behavior is None:
+        if strict and item.expected_behavior is None:
             report.error(
                 "labels", f"{prefix}: expected_behavior missing", item_id=prefix
             )
-        if final and item.question_type is None:
+        if strict and item.question_type is None:
             report.error("labels", f"{prefix}: question_type missing", item_id=prefix)
 
     _near_duplicates(items, exposed_questions, report, near_duplicate)
     _families(items, exposed_questions, report)
-    _strata(items, report, plan, final)
+    _strata(items, report, plan, strict)
+
+
+def _authoring_record(item: BenchmarkItem, record: Author, report: Report) -> None:
+    """Formal sets register when and which text the author handed to the annotators."""
+
+    prefix = item.item_id
+    if record.authored_at is None or record.question_sha256 is None:
+        report.error(
+            "authors",
+            f"{prefix}: the author registry needs authored_at and question_sha256",
+            item_id=prefix,
+        )
+        return
+    if record.question_sha256 != question_sha256(item.question):
+        report.error(
+            "stale_annotation",
+            f"{prefix}: the question differs from the registered text; annotations made on "
+            "the registered text no longer apply",
+            item_id=prefix,
+        )
+
+
+def _annotation_record(
+    item: BenchmarkItem, record: Author | None, report: Report
+) -> None:
+    prefix = item.item_id
+    stamps: list[datetime] = []
+    for annotation in item.annotations:
+        if annotation.annotated_at is None:
+            report.error(
+                "annotation_record",
+                f"{prefix}: annotation by {annotation.annotator_id} has no annotated_at",
+                item_id=prefix,
+            )
+            continue
+        stamps.append(annotation.annotated_at)
+        if (
+            record is not None
+            and record.authored_at is not None
+            and _naive(annotation.annotated_at) < _naive(record.authored_at)
+        ):
+            report.error(
+                "stale_annotation",
+                f"{prefix}: annotated before the question was registered",
+                item_id=prefix,
+            )
+    adjudication = item.adjudication
+    if adjudication is not None:
+        if adjudication.adjudicated_at is None:
+            report.error(
+                "annotation_record",
+                f"{prefix}: adjudication has no adjudicated_at",
+                item_id=prefix,
+            )
+        elif stamps and _naive(adjudication.adjudicated_at) < max(map(_naive, stamps)):
+            report.error(
+                "annotation_record",
+                f"{prefix}: adjudicated before the annotations it settles",
+                item_id=prefix,
+            )
+
+
+def _naive(value: datetime) -> datetime:
+    return (
+        value.replace(tzinfo=None)
+        if value.tzinfo is None
+        else value.astimezone().replace(tzinfo=None)
+    )
 
 
 def _near_duplicates(
@@ -349,6 +556,8 @@ def _strata(
     plan: dict[str, Any] | None,
     final: bool,
 ) -> None:
+    """``final`` here means "a sealable mode" (pilot or formal): shortfalls are errors."""
+
     types = Counter(
         item.question_type.value if item.question_type else "unset" for item in items
     )
@@ -379,6 +588,8 @@ def _strata(
     shortfalls: list[str] = []
     if final and len(items) < plan["total"]:
         shortfalls.append(f"items {len(items)} < {plan['total']}")
+    if final and "max_total" in plan and len(items) > plan["max_total"]:
+        shortfalls.append(f"items {len(items)} > {plan['max_total']} (pilot size)")
     for dimension, counts in (
         ("question_type", types),
         ("expected_behavior", behaviors),
@@ -405,7 +616,13 @@ def item_digest(item: BenchmarkItem, salt: str) -> str:
     return hashlib.sha256(f"{salt}\n{canonical}".encode()).hexdigest()
 
 
-def commitment(items: Sequence[BenchmarkItem], salts: dict[str, str]) -> dict[str, Any]:
+def commitment(
+    items: Sequence[BenchmarkItem],
+    salts: dict[str, str],
+    *,
+    tier: str = "formal",
+    bindings: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     rows = sorted(
         (item.item_id, item_digest(item, salts[item.item_id])) for item in items
     )
@@ -418,6 +635,10 @@ def commitment(items: Sequence[BenchmarkItem], salts: dict[str, str]) -> dict[st
     )
     return {
         "schema": SCHEMA,
+        "tier": tier,
+        "formal_acceptance": tier == "formal",
+        "limitations": LIMITATIONS,
+        "bindings": bindings or {},
         "items": len(rows),
         "set_sha256": set_digest,
         "question_type": dict(sorted(types.items())),
@@ -437,11 +658,40 @@ def seal(items: Sequence[BenchmarkItem]) -> tuple[list[BenchmarkItem], dict[str,
 
 
 def verify(
-    items: Sequence[BenchmarkItem], published: dict[str, Any], salts: dict[str, str]
+    items: Sequence[BenchmarkItem],
+    published: dict[str, Any],
+    salts: dict[str, str],
+    *,
+    files: Mapping[str, Sequence[Path]] | None = None,
 ) -> list[str]:
     problems: list[str] = []
     if published.get("schema") != SCHEMA:
         problems.append("unknown commitment schema")
+    if not items:
+        problems.append("no items to verify")
+    ids = Counter(item.item_id for item in items)
+    problems += [f"{i}: appears {n} times" for i, n in sorted(ids.items()) if n > 1]
+    if published.get("items") != len(items):
+        problems.append(
+            f"item count {len(items)} differs from committed {published.get('items')}"
+        )
+    types = Counter(item.question_type.value for item in items if item.question_type)
+    behaviors = Counter(
+        item.expected_behavior.value for item in items if item.expected_behavior
+    )
+    if dict(sorted(types.items())) != published.get("question_type"):
+        problems.append("question_type counts differ from the commitment")
+    if dict(sorted(behaviors.items())) != published.get("expected_behavior"):
+        problems.append("expected_behavior counts differ from the commitment")
+    if any(item.split is not Split.TEST for item in items):
+        problems.append("sealed items must all be in the test split")
+    for name, paths in (files or {}).items():
+        bound = published.get("bindings", {}).get(name)
+        actual = sorted(file_sha256(path) for path in paths)
+        if bound is None:
+            problems.append(f"{name}: not bound by the commitment")
+        elif sorted(bound if isinstance(bound, list) else [bound]) != actual:
+            problems.append(f"{name}: file differs from the one bound at sealing")
     expected: dict[str, str] = published.get("item_sha256", {})
     seen = {item.item_id for item in items}
     for item_id in sorted(set(expected) - seen):
@@ -495,38 +745,115 @@ def _write_template(out: Path) -> None:
         json.dumps(TEMPLATE_ITEM, ensure_ascii=False) + "\n", encoding="utf-8"
     )
     (out / "ihs_authors_template.jsonl").write_text(
-        json.dumps({"item_id": "ihs-0000", "author_id": "author-pseudonym"}) + "\n",
+        json.dumps(
+            {
+                "item_id": "ihs-0000",
+                "author_id": "author-pseudonym",
+                "authored_at": "2026-10-05T10:00:00+08:00",
+                "question_sha256": question_sha256(str(TEMPLATE_ITEM["question"])),
+            }
+        )
+        + "\n",
         encoding="utf-8",
     )
     (out / "ihs_quota_plan.json").write_text(
         json.dumps(DEFAULT_PLAN, ensure_ascii=False, indent=1) + "\n", encoding="utf-8"
     )
+    (out / "ihs_pilot_plan.json").write_text(
+        json.dumps(PILOT_PLAN, ensure_ascii=False, indent=1) + "\n", encoding="utf-8"
+    )
+
+
+def _nonempty(path: Path | None) -> bool:
+    return path is not None and any(
+        line.strip() and not line.startswith("#")
+        for line in path.read_text(encoding="utf-8").splitlines()
+    )
 
 
 def _run_check(
-    args: argparse.Namespace, *, final: bool
+    args: argparse.Namespace, *, mode: str
 ) -> tuple[Report, list[BenchmarkItem]]:
     report = Report()
     items = read_items(args.items, report)
-    plan = (
-        json.loads(args.plan.read_text(encoding="utf-8")) if args.plan else DEFAULT_PLAN
-    )
+    default = PILOT_PLAN if mode == "pilot" else DEFAULT_PLAN
+    plan = json.loads(args.plan.read_text(encoding="utf-8")) if args.plan else default
+    exposed_questions = read_exposed_questions(args.exposed_questions or [])
     check_items(
         items,
         report,
         authors=read_authors(args.authors, report),
         exposed_documents=read_lines(args.exposed_documents),
-        exposed_questions=read_exposed_questions(args.exposed_questions or []),
+        exposed_families=read_lines(args.exposed_families),
+        exposed_questions=exposed_questions,
         cutoff=date.fromisoformat(args.cutoff) if args.cutoff else None,
         near_duplicate=args.near_duplicate,
         plan=None if args.no_plan else plan,
-        final=final,
+        mode=mode,
     )
-    if final and args.authors is None:
-        report.error("authors", "sealing needs --authors to prove author independence")
-    if final and args.exposed_documents is None:
-        report.error("document_isolation", "sealing needs --exposed-documents")
+    if mode == "dev":
+        return report, items
+    # Sealable modes: every isolation input must be present and non-empty. An empty file
+    # would otherwise make each comparison vacuously pass.
+    required = [
+        ("authors", args.authors, "--authors (author registry)"),
+        ("document_isolation", args.exposed_documents, "--exposed-documents"),
+    ]
+    if mode == "final":
+        required.append(
+            ("family_isolation", args.exposed_families, "--exposed-families")
+        )
+    for check, path, flag in required:
+        if not _nonempty(path):
+            report.error(check, f"sealing needs a non-empty {flag}")
+    if not exposed_questions:
+        report.error(
+            "question_isolation",
+            "sealing needs --exposed-questions with at least one development question",
+        )
+    if args.no_plan:
+        report.error("strata", f"--no-plan is not allowed in {mode} mode")
+    if mode == "final":
+        if not args.cutoff:
+            report.error("temporal_split", "sealing needs --cutoff")
+        if args.protocol is None or not args.protocol.is_file():
+            report.error(
+                "protocol", "sealing needs --protocol (the evaluation protocol file)"
+            )
+        if args.near_duplicate > DEFAULT_NEAR_DUPLICATE:
+            report.error(
+                "near_duplicate_exposed",
+                f"--near-duplicate may not be relaxed above {DEFAULT_NEAR_DUPLICATE} when sealing",
+            )
     return report, items
+
+
+def _bindings(args: argparse.Namespace, mode: str) -> dict[str, Any]:
+    def digests(paths: Sequence[Path] | None) -> list[str]:
+        return sorted(file_sha256(path) for path in paths or [])
+
+    bindings: dict[str, Any] = {
+        "mode": mode,
+        "tool_sha256": file_sha256(Path(__file__)),
+        "cutoff": args.cutoff,
+        "near_duplicate": args.near_duplicate,
+        "plan_sha256": plan_sha256(
+            json.loads(args.plan.read_text(encoding="utf-8"))
+            if args.plan
+            else (PILOT_PLAN if mode == "pilot" else DEFAULT_PLAN)
+        ),
+        "authors": digests([args.authors] if args.authors else []),
+        "exposed_documents": digests(
+            [args.exposed_documents] if args.exposed_documents else []
+        ),
+        "exposed_families": digests(
+            [args.exposed_families] if args.exposed_families else []
+        ),
+        "exposed_questions": digests(args.exposed_questions),
+    }
+    if args.protocol is not None:
+        bindings["protocol"] = digests([args.protocol])
+    return bindings
 
 
 def _add_check_arguments(parser: argparse.ArgumentParser) -> None:
@@ -543,7 +870,15 @@ def _add_check_arguments(parser: argparse.ArgumentParser) -> None:
         action="append",
         help="JSONL with a 'question' field (repeatable): every development question",
     )
+    parser.add_argument(
+        "--exposed-families",
+        type=Path,
+        help="document families seen in development, one per line",
+    )
     parser.add_argument("--cutoff", help="YYYY-MM-DD: earliest allowed published_on")
+    parser.add_argument(
+        "--protocol", type=Path, help="evaluation protocol file bound by its SHA-256"
+    )
     parser.add_argument("--near-duplicate", type=float, default=DEFAULT_NEAR_DUPLICATE)
     parser.add_argument("--plan", type=Path, help="stratification plan JSON")
     parser.add_argument(
@@ -558,9 +893,20 @@ def main(argv: Iterable[str] | None = None) -> int:
     template.add_argument("--out", type=Path, required=True)
     check = sub.add_parser("check")
     _add_check_arguments(check)
-    check.add_argument("--final", action="store_true", help="apply the sealing rules")
+    check.add_argument("--mode", choices=MODES, default="dev")
+    check.add_argument(
+        "--final",
+        action="store_true",
+        help="same as --mode final: the formal sealing rules",
+    )
     sealing = sub.add_parser("seal")
     _add_check_arguments(sealing)
+    sealing.add_argument(
+        "--tier",
+        choices=sorted(TIERS),
+        default="formal",
+        help="formal: acceptance set; pilot: small human pilot, never acceptance",
+    )
     sealing.add_argument(
         "--out", type=Path, required=True, help="sealed items (private)"
     )
@@ -572,6 +918,15 @@ def main(argv: Iterable[str] | None = None) -> int:
     verifying.add_argument("--items", type=Path, required=True)
     verifying.add_argument("--commitment", type=Path, required=True)
     verifying.add_argument("--salts", type=Path, required=True)
+    for name in (
+        "protocol",
+        "plan",
+        "authors",
+        "exposed-documents",
+        "exposed-families",
+    ):
+        verifying.add_argument(f"--{name}", type=Path, help="re-check this bound file")
+    verifying.add_argument("--exposed-questions", type=Path, action="append")
     args = parser.parse_args(list(argv) if argv is not None else None)
 
     if args.command == "template":
@@ -579,11 +934,12 @@ def main(argv: Iterable[str] | None = None) -> int:
         print(f"wrote templates to {args.out}")
         return 0
     if args.command == "check":
-        report, _ = _run_check(args, final=args.final)
+        report, _ = _run_check(args, mode="final" if args.final else args.mode)
         print(json.dumps(report.as_dict(), ensure_ascii=False, indent=1))
         return 0 if not report.errors else 1
     if args.command == "seal":
-        report, items = _run_check(args, final=True)
+        mode = TIERS[args.tier]
+        report, items = _run_check(args, mode=mode)
         if report.errors:
             print(json.dumps(report.as_dict(), ensure_ascii=False, indent=1))
             return 1
@@ -594,21 +950,38 @@ def main(argv: Iterable[str] | None = None) -> int:
         sealed, salts = seal(items)
         args.out.write_text(items_to_jsonl(sealed), encoding="utf-8")
         args.salts.write_text(json.dumps(salts, indent=1) + "\n", encoding="utf-8")
-        args.commitment.write_text(
-            json.dumps(commitment(sealed, salts), ensure_ascii=False, indent=1) + "\n",
-            encoding="utf-8",
+        published = commitment(
+            sealed, salts, tier=args.tier, bindings=_bindings(args, mode)
         )
-        print(f"sealed {len(sealed)} items; publish only {args.commitment}")
+        args.commitment.write_text(
+            json.dumps(published, ensure_ascii=False, indent=1) + "\n", encoding="utf-8"
+        )
+        label = "formal" if args.tier == "formal" else "PILOT (not formal acceptance)"
+        print(f"sealed {len(sealed)} items as {label}; publish only {args.commitment}")
         return 0
     report = Report()
     items = read_items(args.items, report)
+    published = json.loads(args.commitment.read_text(encoding="utf-8"))
+    files: dict[str, list[Path]] = {}
+    for name in ("protocol", "authors", "exposed_documents", "exposed_families"):
+        if getattr(args, name) is not None:
+            files[name] = [getattr(args, name)]
+    if args.exposed_questions:
+        files["exposed_questions"] = list(args.exposed_questions)
     problems = [entry["message"] for entry in report.errors] + verify(
         items,
-        json.loads(args.commitment.read_text(encoding="utf-8")),
+        published,
         json.loads(args.salts.read_text(encoding="utf-8")),
+        files=files,
     )
+    if args.plan is not None and published.get("bindings", {}).get("plan_sha256") != (
+        plan_sha256(json.loads(args.plan.read_text(encoding="utf-8")))
+    ):
+        problems.append("plan: file differs from the one bound at sealing")
     for problem in problems:
         print(problem)
+    if not problems and not published.get("formal_acceptance"):
+        print("verified PILOT set: not a formal acceptance result")
     print("verified" if not problems else f"{len(problems)} problems")
     return 0 if not problems else 1
 
