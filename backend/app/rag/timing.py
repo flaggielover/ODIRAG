@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -87,6 +87,12 @@ _CESSATION = re.compile(r"废止|失效|作废|撤销|暂缓|延期|延后|推�
 _INCIDENTAL = re.compile(r"受理|补贴资格|申请资格|申报|项目|活动|处罚|期限届满|期满")
 _CHANGE = re.compile(r"改为|调整|变更|修改|修订|顺延|改至|更正")
 _RELATED_TITLE = re.compile(r"关于|通知|解释|修订|延期|废止|决定|解读")
+
+
+def introductory_subject(hit: RetrievalHit) -> str | None:
+    """Only expand a self-reference when its document type matches the cited title."""
+    match = _SELF.match(hit.content.lstrip())
+    return match[0] if match and hit.title.strip().endswith(match[0][1:]) else None
 
 
 def _foreign(part: str, title: str) -> bool:
@@ -189,22 +195,63 @@ def _compatible_target(notice: RetrievalHit, target: RetrievalHit) -> bool:
     return True
 
 
-def _notice_conflicts(notice: RetrievalHit, target: RetrievalHit, timing: Timing) -> bool:
+_CONTINUATION = re.compile(
+    r"^(?:[一二三四五六七八九十\d]+、|[（(][一二三四五六七八九十\d]+[）)])?"
+    r"(?:该|上述|前述)(?:办法|规定|政策|文件|细则|条例|方案|通知)"
+)
+
+
+def _has_intro(notice: RetrievalHit, target: RetrievalHit, context: Sequence[RetrievalHit]) -> bool:
+    """A matching list introduction can veto, never establish, a date across chunks."""
+    if not _CONTINUATION.match(notice.content.lstrip()):
+        return False
+    for other in context:
+        if (
+            other.document_id != notice.document_id
+            or other.title != notice.title
+            or other.chunk_id == notice.chunk_id
+            or other.metadata.get("document_version") != notice.metadata.get("document_version")
+            or not _compatible_target(other, target)
+        ):
+            continue
+        intro = re.split(r"[。；;！？\n]", other.content.strip())[-1]
+        if intro.endswith(("：", ":")) and _references(intro, target):
+            return True
+    return False
+
+
+def _notice_parts(content: str, target: RetrievalHit, named: bool, previous: bool) -> Iterator[str]:
+    """Resolve explicit back-references against the preceding local policy subject."""
+    for raw in re.split(r"[。；;！？\n]", content):
+        sentence = re.sub(r"\s+", "", raw)
+        if not sentence:
+            continue
+        bound = previous if _CONTINUATION.match(sentence) else named
+        for part in re.split(r"[，,]", sentence):
+            if _NAMED.search(part) or document_number_mentions(part) or target.title in part:
+                bound = _references(part, target)
+            elif part.startswith("本通知") or (_SELF.match(part) and not named):
+                bound = False
+            if bound:
+                yield part
+        previous = bound
+
+
+def _notice_conflicts(
+    notice: RetrievalHit, target: RetrievalHit, timing: Timing, context: Sequence[RetrievalHit]
+) -> bool:
     """Related evidence may veto an answer but cannot supply a replacement date."""
     if not _compatible_target(notice, target):
         return False
     title = notice.title
     named = bool(_RELATED_TITLE.search(title) and _references(title, target))
-    for sentence in re.split(r"[。；;！？\n]", notice.content):
-        bound = named
-        for part in re.split(r"[，,]", re.sub(r"\s+", "", sentence)):
-            if _NAMED.search(part) or document_number_mentions(part) or target.title in part:
-                bound = _references(part, target)
-            elif part.startswith("本通知") or (_SELF.match(part) and not named):
-                bound = False
-            if bound and _changes_event(part.replace(target.title, ""), timing):
-                return True
-    return named and _changes_event(title.replace(target.title, ""), timing)
+    if named and _changes_event(title.replace(target.title, ""), timing):
+        return True
+    previous = named or _has_intro(notice, target, context)
+    return any(
+        _changes_event(part.replace(target.title, ""), timing)
+        for part in _notice_parts(notice.content, target, named, previous)
+    )
 
 
 def timing_conflict(pool: Sequence[RetrievalHit], context: Sequence[RetrievalHit]) -> bool:
@@ -216,7 +263,7 @@ def timing_conflict(pool: Sequence[RetrievalHit], context: Sequence[RetrievalHit
     if len({t.values for _, t in direct}) > 1:
         return True
     return any(
-        _notice_conflicts(other, h, t)
+        _notice_conflicts(other, h, t, context)
         for h, t in direct
         for other in context
         if other.document_id != h.document_id

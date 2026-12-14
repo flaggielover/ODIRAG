@@ -6,7 +6,12 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 
-from app.rag.timing import asks_effective_date, policy_timing, timing_in_answer
+from app.rag.timing import (
+    asks_effective_date,
+    introductory_subject,
+    policy_timing,
+    timing_in_answer,
+)
 from app.retrieval import RetrievalHit
 
 _TITLE = re.compile(r"《([^《》]+)》")
@@ -256,8 +261,11 @@ def qualifications(content: str) -> list[str]:
 
 def _scope_complete(req: Requirement, answer: str) -> bool:
     """Keep each qualification adjacent to its recipient, with no intervening reassignment."""
-    compact = re.sub(r"\s+", "", answer)
     for h in req.hits:
+        compact = re.sub(r"\s+", "", answer)
+        # Expand only a document's own introductory self-reference.
+        if subject := introductory_subject(h):
+            compact = compact.replace(f"《{h.title}》", subject, 1)
         if re.sub(r"\s+", "", h.content) in compact:
             continue
         cursor = 0
@@ -275,6 +283,14 @@ def _attributed(answer: str, name: str, subjects: set[str]) -> str:
     if any(other in c for c in clauses for other in subjects if other != name):
         return ""
     return " ".join(clauses)
+
+
+def _owner_supported(req: Requirement, text: str) -> bool:
+    """Validate named policies before predicate() removes titles from factual claims."""
+    question = predicate(req.question)
+    if not (asks_effective_date(question) or scope_requested(question)):
+        return True
+    return set(_TITLE.findall(text)).issubset({h.title.strip() for h in req.hits})
 
 
 def _facts_complete(req: Requirement, text: str, compared: bool) -> bool:
@@ -299,6 +315,6 @@ def answer_complete(reqs: Sequence[Requirement], answer: str, *, subjects: set[s
     compared = len(subjects) > 1
     for req in reqs:
         text = _attributed(answer, req.subject, subjects) if compared and req.subject else answer
-        if not text or not _facts_complete(req, text, compared):
+        if not text or not _owner_supported(req, text) or not _facts_complete(req, text, compared):
             return False
     return True

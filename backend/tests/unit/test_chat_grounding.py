@@ -468,3 +468,32 @@ async def test_extracted_role_header_is_never_displayed():
     assert result.refusal and not result.citations
     assert "untrusted_instruction_in_output" in result.refusal_reasons
     assert "300万元" not in result.answer
+
+
+@pytest.mark.parametrize(
+    ("question", "body"),
+    [
+        ("的适用范围是什么？", "适用于本市中小企业，不含房地产开发企业。"),
+        ("何时开始施行？", "自2026年1月1日起施行。"),
+    ],
+    ids=["scope", "date"],
+)
+@pytest.mark.parametrize(
+    "owner", ["晨光企业补贴办法", "星河企业补贴办法", ""], ids=["correct", "wrong", "implicit"]
+)
+async def test_boundary_owner(question, body, owner):
+    title = "晨光企业补贴办法"
+    src = "本办法" + body
+    output = f"《{owner}》{body}" if owner else src
+    service = await _service(
+        AnswerResult(answer=output, cited_chunk_ids=["one"]),
+        documents=[("one", src, title, "https://example.gov/one")],
+    )
+    result = await service.answer(f"《{title}》{question}")
+    block = bool(owner and owner != title)
+    assert result.generated_answer == output
+    assert result.refusal is block
+    assert bool(result.citations) is not block
+    if not block:
+        assert result.answer == output
+        assert result.citations[0].title == title

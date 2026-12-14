@@ -178,3 +178,60 @@ def test_separate_filing_period_is_not_an_eligibility_restriction():
     first = hit("本办法适用于本市中小企业。")
     deadline = replace(first, chunk_id="other", content="申报期限：申报截止日期为2026年9月30日。")
     assert GATE.assess(SCOPE, [deadline, first]).supported_chunk_ids == (A,)
+
+
+@pytest.mark.parametrize("separator", ["，", "。", "；", "：\n一、"])
+@pytest.mark.parametrize("subject", [A, B])
+def test_followup_clause_keeps_only_its_own_subject(separator, subject):
+    change = f"现对《{subject}》作如下调整{separator}该办法施行日期延期至2026年9月1日。"
+    direct = hit("本办法" + START + "。")
+    notice = hit(change, "关于调整政策施行日期的通知")
+    result = GATE.assess(Q, [notice, direct])
+    assert result.sufficient is (subject != A)
+    assert result.supported_chunk_ids == (() if subject == A else (A,))
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_split_notice_is_a_veto_only_with_the_same_document_and_version(reverse):
+    direct = hit("本办法" + START + "。")
+    intro = hit(f"现对《{A}》作如下调整：", "调整通知", document_version=2)
+    change = replace(intro, chunk_id="part", content="一、该办法施行日期延期至2026年9月1日。")
+    pool = [intro, direct, change]
+    assert GATE.assess(Q, pool[::-1] if reverse else pool).reason == "conflicting_evidence"
+    for unrelated in [
+        replace(intro, document_id="other"),
+        replace(intro, metadata={**intro.metadata, "document_version": 1}),
+        replace(intro, content=f"现对《{B}》作如下调整："),
+        replace(intro, content=f"按《{A}》执行。现对《{B}》作如下调整："),
+        replace(intro, content=f"按《{A}》执行。"),
+    ]:
+        assert GATE.assess(Q, [unrelated, direct, change]).supported_chunk_ids == (A,)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"现对《{A}》作如下调整。该办法申报截止日期延期至2026年9月1日。",
+        f"继续执行《{A}》。现对《{B}》作如下调整。该办法暂停施行。",
+        f"现对《{A}》作如下调整。本通知自2026年9月1日起施行。",
+    ],
+)
+def test_followup_must_not_veto_an_unrelated_event(text):
+    direct = hit("本办法" + START + "。")
+    assert GATE.assess(Q, [hit(text, "通知"), direct]).supported_chunk_ids == (A,)
+
+
+@pytest.mark.parametrize(
+    ("query", "body"),
+    [(Q, START + "。"), (SCOPE, "适用于本市中小企业，不含房地产开发企业。")],
+)
+def test_full_title_must_refer_to_the_cited_policy(query, body):
+    source = hit("本办法" + body)
+    for owner in [A, B]:
+        decision = GATE.validate_answer(
+            query=query, answer=f"《{owner}》{body}", cited_hits=[source]
+        )
+        assert decision.sufficient is (owner == A)
+    assert not GATE.validate_answer(
+        query=query, answer=f"《{B}》" + source.content, cited_hits=[source]
+    ).sufficient

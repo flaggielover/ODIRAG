@@ -284,3 +284,34 @@ async def test_complete_answer_contract(app, client, auth_headers, name):
         assert citation["quote"] in " ".join(text.split())
     if name in {"paired_events", "two_events"}:
         assert "2025年" not in result["answer"]
+
+
+@pytest.mark.parametrize(
+    ("text", "block"),
+    [
+        (f"《{A}》施行日期延期至2026年9月1日。", True),
+        (f"现对《{A}》作如下调整，该办法施行日期延期至2026年9月1日。", True),
+        (f"现对《{A}》作如下调整。该办法施行日期延期至2026年9月1日。", True),
+        (f"现对《{A}》作如下调整；该办法施行日期延期至2026年9月1日。", True),
+        (f"现对《{A}》作如下调整：\n一、该办法施行日期延期至2026年9月1日。", True),
+        (f"现对《{B}》作如下调整。该办法施行日期延期至2026年9月1日。", False),
+        (f"继续执行《{A}》。现对《{B}》作如下调整。该办法施行日期延期至2026年9月1日。", False),
+        (f"现对《{A}》作如下调整。该办法申报截止日期延期至2026年9月1日。", False),
+    ],
+    ids=["inline", "comma", "period", "semicolon", "numbered", "foreign", "switch", "filing"],
+)
+async def test_boundary_notice(app, client, auth_headers, text, block):
+    day = "2026年1月1日"
+    notice = "关于调整政策施行日期的通知"
+    corpus = [(A, f"本办法自{day}起施行。"), (notice, text)]
+    result, trace, _, _ = await replay(
+        app, client, auth_headers, "boundary", cases={"boundary": (corpus, EFFECT, None)}
+    )
+    assert {hit["title"] for hit in trace["final_context_json"]} == {A, notice}
+    if block:
+        assert result["refusal"] and not result["citations"]
+        assert "conflicting_evidence" in result["refusal_reasons"]
+    else:
+        assert not result["refusal"] and day in result["answer"]
+        assert [c["title"] for c in result["citations"]] == [A]
+        assert day in result["citations"][0]["quote"]
