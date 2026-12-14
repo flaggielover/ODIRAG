@@ -58,8 +58,10 @@ import argparse
 import hashlib
 import json
 import math
+import os
 import secrets
 import sys
+import tempfile
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -78,8 +80,19 @@ from app.benchmark.schema import (
 )
 from app.benchmark.text import jaccard, normalize, question_skeleton, shingles
 
-SCHEMA = "odirag-ihs-commitment-v2"
+SCHEMA = "odirag-ihs-commitment-v3"
 DEFAULT_NEAR_DUPLICATE = 0.6
+# Formal batch size allowed by INDEPENDENT_EVALUATION_PLAN.md §4 (150, adjustable within
+# 100-200). A formal plan may move quota between strata but no stratum may fall below
+# FORMAL_QUOTA_FLOOR of its proportional share of the default plan; every stratum of the
+# default plan must be present and each dimension must add up to the total.
+FORMAL_MIN_TOTAL = 100
+FORMAL_MAX_TOTAL = 200
+FORMAL_QUOTA_FLOOR = 0.75
+PILOT_MIN_TOTAL = 30
+PILOT_MAX_TOTAL = 50
+PRIVATE_MODE = 0o600
+PUBLIC_MODE = 0o644
 FREEFORM = "freeform"
 MODES = ("dev", "pilot", "final")
 TIERS = {"pilot": "pilot", "formal": "final"}
@@ -162,6 +175,105 @@ def plan_sha256(plan: Mapping[str, Any]) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+def _int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def validate_plan(plan: Any, mode: str) -> list[str]:
+    """Why ``plan`` may not be used in ``mode`` (empty: it may).
+
+    ``dev`` takes any well-formed plan, so test and exploratory plans stay possible there.
+    ``pilot`` may only raise the pilot minimums. ``final`` must keep the formal design: a
+    total within 100-200, every stratum of the default plan, each dimension summing to the
+    total, no stratum below its floor and the document minimums scaled with the total.
+    """
+
+    if not isinstance(plan, dict):
+        return ["plan must be a JSON object"]
+    problems: list[str] = []
+    for key in ("total", "min_distinct_documents", "min_multi_document_items"):
+        if not _int(plan.get(key)):
+            problems.append(f"plan.{key} must be a non-negative integer")
+    for dimension in ("question_type", "expected_behavior"):
+        quotas = plan.get(dimension)
+        if not isinstance(quotas, dict) or not all(_int(v) for v in quotas.values()):
+            problems.append(f"plan.{dimension} must map names to non-negative integers")
+    if "max_total" in plan and not _int(plan["max_total"]):
+        problems.append("plan.max_total must be a non-negative integer")
+    if problems or mode == "dev":
+        return problems
+    total = plan["total"]
+    if mode == "pilot":
+        maximum = plan.get("max_total")
+        if not PILOT_MIN_TOTAL <= total <= PILOT_MAX_TOTAL:
+            problems.append(
+                f"pilot total {total} outside {PILOT_MIN_TOTAL}-{PILOT_MAX_TOTAL}"
+            )
+        if maximum is None or not total <= maximum <= PILOT_MAX_TOTAL:
+            problems.append(
+                f"pilot max_total must be between total and {PILOT_MAX_TOTAL}"
+            )
+        reference = PILOT_PLAN
+        for dimension in ("question_type", "expected_behavior"):
+            for name, wanted in reference[dimension].items():
+                if plan[dimension].get(name, 0) < wanted:
+                    problems.append(
+                        f"pilot {dimension}={name} below the pilot minimum {wanted}"
+                    )
+        for key in ("min_distinct_documents", "min_multi_document_items"):
+            if plan[key] < reference[key]:
+                problems.append(f"pilot {key} below the pilot minimum {reference[key]}")
+        return problems
+    if not FORMAL_MIN_TOTAL <= total <= FORMAL_MAX_TOTAL:
+        problems.append(
+            f"formal total {total} outside {FORMAL_MIN_TOTAL}-{FORMAL_MAX_TOTAL}"
+        )
+    if plan.get("max_total", total) != total:
+        problems.append("a formal plan has no max_total other than its total")
+    scale = total / DEFAULT_PLAN["total"]
+    for dimension in ("question_type", "expected_behavior"):
+        quotas, reference = plan[dimension], DEFAULT_PLAN[dimension]
+        missing = sorted(set(reference) - set(quotas))
+        unknown = sorted(set(quotas) - set(reference))
+        if missing:
+            problems.append(f"formal {dimension} lacks strata {missing}")
+        if unknown:
+            problems.append(f"formal {dimension} has unknown strata {unknown}")
+        if sum(quotas.values()) != total:
+            problems.append(
+                f"formal {dimension} sums to {sum(quotas.values())}, not {total}"
+            )
+        for name, default in reference.items():
+            floor = max(1, math.floor(default * scale * FORMAL_QUOTA_FLOOR))
+            if name in quotas and quotas[name] < floor:
+                problems.append(
+                    f"formal {dimension}={name} quota {quotas[name]} < floor {floor}"
+                )
+    for key in ("min_distinct_documents", "min_multi_document_items"):
+        floor = math.ceil(DEFAULT_PLAN[key] * scale)
+        if plan[key] < floor:
+            problems.append(f"formal {key} {plan[key]} < {floor}")
+    return problems
+
+
+def entry_key(item_id: str, salt: str) -> str:
+    """Opaque public key of one item: item ids never appear in the commitment."""
+
+    return hashlib.sha256(f"{salt}\nitem_id\n{item_id}".encode()).hexdigest()[:32]
+
+
+def commitment_sha256(published: Mapping[str, Any]) -> str:
+    """Digest of every field of a commitment except itself (tier, mode, bindings, plan ...)."""
+
+    body = {
+        key: value for key, value in published.items() if key != "commitment_sha256"
+    }
+    canonical = json.dumps(
+        body, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
 @dataclass
 class Report:
     errors: list[dict[str, Any]] = field(default_factory=list)
@@ -236,22 +348,38 @@ def read_authors(path: Path | None, report: Report) -> dict[str, Author]:
     return authors
 
 
-def read_exposed_questions(paths: Sequence[Path]) -> list[tuple[str, str, str]]:
-    """(source, question, template family) of every development item; unreadable lines skip."""
+def read_exposed_questions(
+    paths: Sequence[Path], report: Report | None = None, *, strict: bool = False
+) -> list[tuple[str, str, str]]:
+    """(source, question, template family) of every development item.
+
+    A line that is not a JSON object with a non-empty ``question`` would silently shrink the
+    comparison. With ``strict`` (sealable modes) it is an error naming file and line - never
+    the line's text; otherwise a warning.
+    """
 
     exposed: list[tuple[str, str, str]] = []
     for path in paths:
-        for line in path.read_text(encoding="utf-8").splitlines():
+        for number, line in enumerate(
+            path.read_text(encoding="utf-8").splitlines(), start=1
+        ):
             if not line.strip():
                 continue
             try:
                 row = json.loads(line)
             except ValueError:
-                continue
+                row = None
             question = row.get("question") if isinstance(row, dict) else None
-            if isinstance(question, str) and question.strip():
-                family = row.get("template_family") or FREEFORM
-                exposed.append((path.name, question, str(family)))
+            if not (isinstance(question, str) and question.strip()):
+                if report is not None:
+                    (report.error if strict else report.warn)(
+                        "question_isolation",
+                        f"{path.name}:{number}: not a JSON object with a non-empty question",
+                        line=number,
+                    )
+                continue
+            family = row.get("template_family") or FREEFORM  # type: ignore[union-attr]
+            exposed.append((path.name, question, str(family)))
     return exposed
 
 
@@ -616,37 +744,64 @@ def item_digest(item: BenchmarkItem, salt: str) -> str:
     return hashlib.sha256(f"{salt}\n{canonical}".encode()).hexdigest()
 
 
-def commitment(
-    items: Sequence[BenchmarkItem],
-    salts: dict[str, str],
-    *,
-    tier: str = "formal",
-    bindings: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    rows = sorted(
-        (item.item_id, item_digest(item, salts[item.item_id])) for item in items
-    )
-    set_digest = hashlib.sha256(
-        "\n".join(f"{i} {d}" for i, d in rows).encode()
-    ).hexdigest()
+def _counts(items: Sequence[BenchmarkItem]) -> tuple[dict[str, int], dict[str, int]]:
     types = Counter(item.question_type.value for item in items if item.question_type)
     behaviors = Counter(
         item.expected_behavior.value for item in items if item.expected_behavior
     )
-    return {
+    return dict(sorted(types.items())), dict(sorted(behaviors.items()))
+
+
+def _rows(
+    items: Sequence[BenchmarkItem], salts: Mapping[str, str]
+) -> list[tuple[str, str]]:
+    return sorted(
+        (
+            entry_key(item.item_id, salts[item.item_id]),
+            item_digest(item, salts[item.item_id]),
+        )
+        for item in items
+    )
+
+
+def _set_digest(rows: Sequence[tuple[str, str]]) -> str:
+    return hashlib.sha256("\n".join(f"{k} {d}" for k, d in rows).encode()).hexdigest()
+
+
+def commitment(
+    items: Sequence[BenchmarkItem],
+    salts: dict[str, str],
+    *,
+    tier: str,
+    bindings: dict[str, Any],
+    plan: dict[str, Any],
+) -> dict[str, Any]:
+    """The public record of a sealed set: counts, salted digests, plan and bindings, no text.
+
+    Item ids are replaced by salted keys (an id may be free text naming a person or topic).
+    ``commitment_sha256`` covers every other field, so a changed tier, mode, cut-off, binding
+    or plan is detected; replacing the whole file is detected only against a copy of that
+    digest kept independently of the file (the evaluation record).
+    """
+
+    rows = _rows(items, salts)
+    types, behaviors = _counts(items)
+    published: dict[str, Any] = {
         "schema": SCHEMA,
         "tier": tier,
+        "mode": TIERS[tier],
         "formal_acceptance": tier == "formal",
         "limitations": LIMITATIONS,
-        "bindings": bindings or {},
+        "bindings": bindings,
+        "plan": plan,
         "items": len(rows),
-        "set_sha256": set_digest,
-        "question_type": dict(sorted(types.items())),
-        "expected_behavior": dict(sorted(behaviors.items())),
-        # Item ids are opaque (ihs-0001 ...); the digests are salted, so a guessed question or
-        # answer cannot be confirmed against this public file.
+        "set_sha256": _set_digest(rows),
+        "question_type": types,
+        "expected_behavior": behaviors,
         "item_sha256": dict(rows),
     }
+    published["commitment_sha256"] = commitment_sha256(published)
+    return published
 
 
 def seal(items: Sequence[BenchmarkItem]) -> tuple[list[BenchmarkItem], dict[str, str]]:
@@ -657,16 +812,113 @@ def seal(items: Sequence[BenchmarkItem]) -> tuple[list[BenchmarkItem], dict[str,
     return sealed, salts
 
 
-def verify(
-    items: Sequence[BenchmarkItem],
-    published: dict[str, Any],
-    salts: dict[str, str],
-    *,
-    files: Mapping[str, Sequence[Path]] | None = None,
+REQUIRED_BINDINGS = {
+    "pilot": (
+        "tool_sha256",
+        "plan_sha256",
+        "authors",
+        "exposed_documents",
+        "exposed_questions",
+    ),
+    "final": (
+        "tool_sha256",
+        "plan_sha256",
+        "authors",
+        "exposed_documents",
+        "exposed_families",
+        "exposed_questions",
+        "protocol",
+        "cutoff",
+    ),
+}
+
+
+def _metadata_problems(published: Mapping[str, Any]) -> list[str]:
+    """Tier, mode, acceptance flag, plan and required bindings must agree with each other."""
+
+    tier = published.get("tier")
+    if tier not in TIERS:
+        return [f"unknown tier {tier!r}"]
+    mode = TIERS[tier]
+    bindings = published.get("bindings")
+    if not isinstance(bindings, dict):
+        return ["bindings missing"]
+    problems: list[str] = []
+    if published.get("mode") != mode or bindings.get("mode") != mode:
+        problems.append(
+            f"tier {tier} requires mode {mode} in the commitment and its bindings"
+        )
+    if published.get("formal_acceptance") is not (tier == "formal"):
+        problems.append(f"formal_acceptance must be {tier == 'formal'} for tier {tier}")
+    for name in REQUIRED_BINDINGS[mode]:
+        if not bindings.get(name):
+            problems.append(f"required binding {name} missing or empty")
+    if mode == "final":
+        problems += _final_binding_problems(bindings)
+    plan = published.get("plan")
+    if plan_sha256(plan if isinstance(plan, dict) else {}) != bindings.get(
+        "plan_sha256"
+    ):
+        problems.append("plan differs from plan_sha256")
+    plan_problems = validate_plan(plan, mode)
+    problems += [f"plan: {problem}" for problem in plan_problems]
+    if not plan_problems and isinstance(plan, dict):
+        problems += _quota_problems(published, plan, mode)
+    return problems
+
+
+def _final_binding_problems(bindings: Mapping[str, Any]) -> list[str]:
+    problems: list[str] = []
+    try:
+        date.fromisoformat(str(bindings.get("cutoff")))
+    except ValueError:
+        problems.append("binding cutoff is not a date")
+    threshold = bindings.get("near_duplicate")
+    if not isinstance(threshold, (int, float)) or threshold > DEFAULT_NEAR_DUPLICATE:
+        problems.append("binding near_duplicate missing or relaxed")
+    return problems
+
+
+def _quota_problems(
+    published: Mapping[str, Any], plan: dict[str, Any], mode: str
 ) -> list[str]:
     problems: list[str] = []
-    if published.get("schema") != SCHEMA:
-        problems.append("unknown commitment schema")
+    count = published.get("items")
+    maximum = (
+        plan.get("max_total", plan["total"]) if mode == "pilot" else FORMAL_MAX_TOTAL
+    )
+    if not isinstance(count, int) or not plan["total"] <= count <= maximum:
+        problems.append(f"{count} items outside the plan ({plan['total']}-{maximum})")
+    for dimension in ("question_type", "expected_behavior"):
+        counts = published.get(dimension) or {}
+        for name, wanted in plan[dimension].items():
+            if counts.get(name, 0) < wanted:
+                problems.append(
+                    f"{dimension}={name}: {counts.get(name, 0)} < plan {wanted}"
+                )
+    return problems
+
+
+def _bound_file_problems(
+    bindings: Mapping[str, Any], files: Mapping[str, Sequence[Path]]
+) -> list[str]:
+    problems: list[str] = []
+    for name, paths in files.items():
+        bound = bindings.get(name)
+        actual = sorted(file_sha256(path) for path in paths)
+        if bound is None:
+            problems.append(f"{name}: not bound by the commitment")
+        elif sorted(bound if isinstance(bound, list) else [bound]) != actual:
+            problems.append(f"{name}: file differs from the one bound at sealing")
+    return problems
+
+
+def _item_problems(
+    items: Sequence[BenchmarkItem],
+    published: Mapping[str, Any],
+    salts: Mapping[str, str],
+) -> list[str]:
+    problems: list[str] = []
     if not items:
         problems.append("no items to verify")
     ids = Counter(item.item_id for item in items)
@@ -675,37 +927,57 @@ def verify(
         problems.append(
             f"item count {len(items)} differs from committed {published.get('items')}"
         )
-    types = Counter(item.question_type.value for item in items if item.question_type)
-    behaviors = Counter(
-        item.expected_behavior.value for item in items if item.expected_behavior
-    )
-    if dict(sorted(types.items())) != published.get("question_type"):
+    types, behaviors = _counts(items)
+    if types != published.get("question_type"):
         problems.append("question_type counts differ from the commitment")
-    if dict(sorted(behaviors.items())) != published.get("expected_behavior"):
+    if behaviors != published.get("expected_behavior"):
         problems.append("expected_behavior counts differ from the commitment")
     if any(item.split is not Split.TEST for item in items):
         problems.append("sealed items must all be in the test split")
-    for name, paths in (files or {}).items():
-        bound = published.get("bindings", {}).get(name)
-        actual = sorted(file_sha256(path) for path in paths)
-        if bound is None:
-            problems.append(f"{name}: not bound by the commitment")
-        elif sorted(bound if isinstance(bound, list) else [bound]) != actual:
-            problems.append(f"{name}: file differs from the one bound at sealing")
-    expected: dict[str, str] = published.get("item_sha256", {})
-    seen = {item.item_id for item in items}
-    for item_id in sorted(set(expected) - seen):
-        problems.append(f"{item_id}: committed but missing")
+    expected: dict[str, str] = published.get("item_sha256") or {}
+    keys: set[str] = set()
     for item in items:
-        if item.item_id not in expected:
-            problems.append(f"{item.item_id}: not in the commitment")
-        elif item.item_id not in salts:
+        salt = salts.get(item.item_id)
+        if salt is None:
             problems.append(f"{item.item_id}: no salt")
-        elif item_digest(item, salts[item.item_id]) != expected[item.item_id]:
+            continue
+        key = entry_key(item.item_id, salt)
+        keys.add(key)
+        if key not in expected:
+            problems.append(f"{item.item_id}: not in the commitment")
+        elif item_digest(item, salt) != expected[key]:
             problems.append(f"{item.item_id}: content differs from the commitment")
-    if not problems and commitment(items, salts)["set_sha256"] != published.get(
-        "set_sha256"
-    ):
+    missing = len(set(expected) - keys)
+    if missing:
+        problems.append(f"{missing} committed items are missing")
+    return problems
+
+
+def verify(
+    items: Sequence[BenchmarkItem],
+    published: dict[str, Any],
+    salts: dict[str, str],
+    *,
+    files: Mapping[str, Sequence[Path]] | None = None,
+    expected_commitment: str | None = None,
+) -> list[str]:
+    if published.get("schema") != SCHEMA:
+        return [f"unknown commitment schema {published.get('schema')!r}"]
+    problems: list[str] = []
+    if commitment_sha256(published) != published.get("commitment_sha256"):
+        problems.append(
+            "commitment fields were changed after sealing (commitment_sha256)"
+        )
+    recorded = published.get("commitment_sha256")
+    if expected_commitment is not None and recorded != expected_commitment:
+        problems.append("commitment is not the independently recorded one")
+    problems += _metadata_problems(published)
+    bindings = published.get("bindings")
+    problems += _bound_file_problems(
+        bindings if isinstance(bindings, dict) else {}, files or {}
+    )
+    problems += _item_problems(items, published, salts)
+    if not problems and _set_digest(_rows(items, salts)) != published.get("set_sha256"):
         problems.append("set digest differs")
     return problems
 
@@ -765,20 +1037,52 @@ def _write_template(out: Path) -> None:
 
 
 def _nonempty(path: Path | None) -> bool:
-    return path is not None and any(
-        line.strip() and not line.startswith("#")
-        for line in path.read_text(encoding="utf-8").splitlines()
+    return (
+        path is not None
+        and path.is_file()
+        and any(
+            line.strip() and not line.startswith("#")
+            for line in path.read_text(encoding="utf-8").splitlines()
+        )
     )
+
+
+def _has_text(path: Path | None) -> bool:
+    """A protocol (Markdown: headings start with ``#``) needs some non-blank content."""
+
+    return (
+        path is not None
+        and path.is_file()
+        and bool(path.read_text(encoding="utf-8").strip())
+    )
+
+
+def load_plan(path: Path | None, mode: str, report: Report) -> dict[str, Any] | None:
+    """The plan for ``mode``: the file, or the default of the mode; problems are errors."""
+
+    if path is None:
+        return PILOT_PLAN if mode == "pilot" else DEFAULT_PLAN
+    try:
+        plan = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        report.error("plan", f"{path.name}: not a readable JSON plan")
+        return None
+    problems = validate_plan(plan, mode)
+    for problem in problems:
+        report.error("plan", problem)
+    return None if problems else plan
 
 
 def _run_check(
     args: argparse.Namespace, *, mode: str
 ) -> tuple[Report, list[BenchmarkItem]]:
     report = Report()
+    strict = mode != "dev"
     items = read_items(args.items, report)
-    default = PILOT_PLAN if mode == "pilot" else DEFAULT_PLAN
-    plan = json.loads(args.plan.read_text(encoding="utf-8")) if args.plan else default
-    exposed_questions = read_exposed_questions(args.exposed_questions or [])
+    plan = load_plan(args.plan, mode, report)
+    exposed_questions = read_exposed_questions(
+        args.exposed_questions or [], report, strict=strict
+    )
     check_items(
         items,
         report,
@@ -791,10 +1095,20 @@ def _run_check(
         plan=None if args.no_plan else plan,
         mode=mode,
     )
-    if mode == "dev":
-        return report, items
-    # Sealable modes: every isolation input must be present and non-empty. An empty file
-    # would otherwise make each comparison vacuously pass.
+    if strict:
+        _sealing_input_problems(args, mode, report, exposed_questions)
+    return report, items
+
+
+def _sealing_input_problems(
+    args: argparse.Namespace,
+    mode: str,
+    report: Report,
+    exposed_questions: Sequence[tuple[str, str, str]],
+) -> None:
+    """Every isolation input must be present and non-empty: an empty file would make each
+    comparison pass vacuously, and a blank protocol would bind nothing."""
+
     required = [
         ("authors", args.authors, "--authors (author registry)"),
         ("document_isolation", args.exposed_documents, "--exposed-documents"),
@@ -803,6 +1117,11 @@ def _run_check(
         required.append(
             ("family_isolation", args.exposed_families, "--exposed-families")
         )
+        if not _has_text(args.protocol):
+            report.error(
+                "protocol",
+                "sealing needs a non-blank --protocol (the evaluation protocol)",
+            )
     for check, path, flag in required:
         if not _nonempty(path):
             report.error(check, f"sealing needs a non-empty {flag}")
@@ -816,19 +1135,16 @@ def _run_check(
     if mode == "final":
         if not args.cutoff:
             report.error("temporal_split", "sealing needs --cutoff")
-        if args.protocol is None or not args.protocol.is_file():
-            report.error(
-                "protocol", "sealing needs --protocol (the evaluation protocol file)"
-            )
         if args.near_duplicate > DEFAULT_NEAR_DUPLICATE:
             report.error(
                 "near_duplicate_exposed",
                 f"--near-duplicate may not be relaxed above {DEFAULT_NEAR_DUPLICATE} when sealing",
             )
-    return report, items
 
 
-def _bindings(args: argparse.Namespace, mode: str) -> dict[str, Any]:
+def _bindings(
+    args: argparse.Namespace, mode: str, plan: dict[str, Any]
+) -> dict[str, Any]:
     def digests(paths: Sequence[Path] | None) -> list[str]:
         return sorted(file_sha256(path) for path in paths or [])
 
@@ -837,11 +1153,7 @@ def _bindings(args: argparse.Namespace, mode: str) -> dict[str, Any]:
         "tool_sha256": file_sha256(Path(__file__)),
         "cutoff": args.cutoff,
         "near_duplicate": args.near_duplicate,
-        "plan_sha256": plan_sha256(
-            json.loads(args.plan.read_text(encoding="utf-8"))
-            if args.plan
-            else (PILOT_PLAN if mode == "pilot" else DEFAULT_PLAN)
-        ),
+        "plan_sha256": plan_sha256(plan),
         "authors": digests([args.authors] if args.authors else []),
         "exposed_documents": digests(
             [args.exposed_documents] if args.exposed_documents else []
@@ -886,6 +1198,131 @@ def _add_check_arguments(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _input_paths(args: argparse.Namespace) -> list[Path]:
+    paths = [args.items, args.authors, args.exposed_documents, args.exposed_families]
+    paths += [args.protocol, args.plan, *(args.exposed_questions or [])]
+    return [path for path in paths if path is not None]
+
+
+def output_problems(outputs: Sequence[Path], inputs: Sequence[Path]) -> list[str]:
+    """Outputs must be distinct, new, not an input, and in a writable directory."""
+
+    problems: list[str] = []
+    resolved = [path.resolve() for path in outputs]
+    if len(set(resolved)) != len(resolved):
+        problems.append("--out, --commitment and --salts must be three different files")
+    sources = {path.resolve() for path in inputs}
+    for path, real in zip(outputs, resolved, strict=True):
+        if real in sources:
+            problems.append(f"{path}: is also an input file")
+        if path.exists() or path.is_symlink():
+            problems.append(f"{path}: exists; refusing to overwrite")
+        parent = real.parent
+        if not parent.is_dir() or not os.access(parent, os.W_OK | os.X_OK):
+            problems.append(f"{path}: directory missing or not writable")
+    return problems
+
+
+def write_outputs(files: Sequence[tuple[Path, str, int]]) -> None:
+    """Write all files or none: temporary files first, then each is linked to its final
+    name (``os.link`` refuses an existing name). On any failure everything this call created
+    is removed. Private files are created with mode 0600."""
+
+    temporary: list[Path] = []
+    created: list[Path] = []
+    try:
+        for path, text, mode in files:
+            handle, name = tempfile.mkstemp(dir=path.resolve().parent, prefix=".ihs-")
+            temporary.append(Path(name))
+            with os.fdopen(handle, "w", encoding="utf-8") as stream:
+                os.fchmod(stream.fileno(), mode)
+                stream.write(text)
+                stream.flush()
+                os.fsync(stream.fileno())
+        for (path, _, _), staged in zip(files, temporary, strict=True):
+            os.link(staged, path)
+            created.append(path)
+    except BaseException:
+        for path in created:
+            path.unlink(missing_ok=True)
+        raise
+    finally:
+        for staged in temporary:
+            staged.unlink(missing_ok=True)
+
+
+def _seal_command(args: argparse.Namespace) -> int:
+    mode = TIERS[args.tier]
+    report, items = _run_check(args, mode=mode)
+    outputs = [args.out, args.commitment, args.salts]
+    for problem in output_problems(outputs, _input_paths(args)):
+        report.error("outputs", problem)
+    if report.errors:
+        print(json.dumps(report.as_dict(), ensure_ascii=False, indent=1))
+        return 1
+    plan = load_plan(args.plan, mode, report)
+    assert plan is not None  # validated by _run_check
+    sealed, salts = seal(items)
+    published = commitment(
+        sealed, salts, tier=args.tier, bindings=_bindings(args, mode, plan), plan=plan
+    )
+    try:
+        write_outputs(
+            [
+                (args.out, items_to_jsonl(sealed), PRIVATE_MODE),
+                (args.salts, json.dumps(salts, indent=1) + "\n", PRIVATE_MODE),
+                (
+                    args.commitment,
+                    json.dumps(published, ensure_ascii=False, indent=1) + "\n",
+                    PUBLIC_MODE,
+                ),
+            ]
+        )
+    except OSError as exc:
+        print(f"sealing failed, nothing written: {type(exc).__name__}", file=sys.stderr)
+        return 1
+    label = "formal" if args.tier == "formal" else "PILOT (not formal acceptance)"
+    print(f"sealed {len(sealed)} items as {label}; publish only {args.commitment}")
+    print(
+        "record this digest in the evaluation record, apart from the file: "
+        f"commitment_sha256={published['commitment_sha256']}"
+    )
+    return 0
+
+
+def _verify_command(args: argparse.Namespace) -> int:
+    report = Report()
+    items = read_items(args.items, report)
+    published = json.loads(args.commitment.read_text(encoding="utf-8"))
+    files: dict[str, list[Path]] = {}
+    for name in ("protocol", "authors", "exposed_documents", "exposed_families"):
+        if getattr(args, name) is not None:
+            files[name] = [getattr(args, name)]
+    if args.exposed_questions:
+        files["exposed_questions"] = list(args.exposed_questions)
+    problems = [entry["message"] for entry in report.errors] + verify(
+        items,
+        published,
+        json.loads(args.salts.read_text(encoding="utf-8")),
+        files=files,
+        expected_commitment=args.expect_commitment_sha256,
+    )
+    if args.plan is not None and published.get("bindings", {}).get("plan_sha256") != (
+        plan_sha256(json.loads(args.plan.read_text(encoding="utf-8")))
+    ):
+        problems.append("plan: file differs from the one bound at sealing")
+    for problem in problems:
+        print(problem)
+    if not problems and not published.get("formal_acceptance"):
+        print("verified PILOT set: not a formal acceptance result")
+    if not problems and args.expect_commitment_sha256 is None:
+        print(
+            "note: without --expect-commitment-sha256 a wholly replaced commitment is not caught"
+        )
+    print("verified" if not problems else f"{len(problems)} problems")
+    return 0 if not problems else 1
+
+
 def main(argv: Iterable[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -927,6 +1364,10 @@ def main(argv: Iterable[str] | None = None) -> int:
     ):
         verifying.add_argument(f"--{name}", type=Path, help="re-check this bound file")
     verifying.add_argument("--exposed-questions", type=Path, action="append")
+    verifying.add_argument(
+        "--expect-commitment-sha256",
+        help="the digest recorded independently at sealing; catches a replaced commitment",
+    )
     args = parser.parse_args(list(argv) if argv is not None else None)
 
     if args.command == "template":
@@ -938,52 +1379,8 @@ def main(argv: Iterable[str] | None = None) -> int:
         print(json.dumps(report.as_dict(), ensure_ascii=False, indent=1))
         return 0 if not report.errors else 1
     if args.command == "seal":
-        mode = TIERS[args.tier]
-        report, items = _run_check(args, mode=mode)
-        if report.errors:
-            print(json.dumps(report.as_dict(), ensure_ascii=False, indent=1))
-            return 1
-        for path in (args.out, args.commitment, args.salts):
-            if path.exists():
-                print(f"refusing to overwrite {path}", file=sys.stderr)
-                return 1
-        sealed, salts = seal(items)
-        args.out.write_text(items_to_jsonl(sealed), encoding="utf-8")
-        args.salts.write_text(json.dumps(salts, indent=1) + "\n", encoding="utf-8")
-        published = commitment(
-            sealed, salts, tier=args.tier, bindings=_bindings(args, mode)
-        )
-        args.commitment.write_text(
-            json.dumps(published, ensure_ascii=False, indent=1) + "\n", encoding="utf-8"
-        )
-        label = "formal" if args.tier == "formal" else "PILOT (not formal acceptance)"
-        print(f"sealed {len(sealed)} items as {label}; publish only {args.commitment}")
-        return 0
-    report = Report()
-    items = read_items(args.items, report)
-    published = json.loads(args.commitment.read_text(encoding="utf-8"))
-    files: dict[str, list[Path]] = {}
-    for name in ("protocol", "authors", "exposed_documents", "exposed_families"):
-        if getattr(args, name) is not None:
-            files[name] = [getattr(args, name)]
-    if args.exposed_questions:
-        files["exposed_questions"] = list(args.exposed_questions)
-    problems = [entry["message"] for entry in report.errors] + verify(
-        items,
-        published,
-        json.loads(args.salts.read_text(encoding="utf-8")),
-        files=files,
-    )
-    if args.plan is not None and published.get("bindings", {}).get("plan_sha256") != (
-        plan_sha256(json.loads(args.plan.read_text(encoding="utf-8")))
-    ):
-        problems.append("plan: file differs from the one bound at sealing")
-    for problem in problems:
-        print(problem)
-    if not problems and not published.get("formal_acceptance"):
-        print("verified PILOT set: not a formal acceptance result")
-    print("verified" if not problems else f"{len(problems)} problems")
-    return 0 if not problems else 1
+        return _seal_command(args)
+    return _verify_command(args)
 
 
 if __name__ == "__main__":

@@ -197,18 +197,18 @@ flowchart TD
 |---|---|
 | `template --out DIR` | 生成出题模板、出题人登记模板（含 `authored_at`、`question_sha256`）、正式分层计划和试标计划 |
 | `check --items F [--mode dev\|pilot\|final \| --final] ...` | 检查来源、出题人独立性、文档、文档族、模板和近重复隔离、时间切分、分层、标注记录完整性与时效；输出 JSON 报告，有错误时退出码为 1 |
-| `seal ... --tier formal\|pilot --out S --commitment C --salts K` | 题集通过对应级别的规则后才封存：移入 `test`（触发 schema 晋升规则），生成私有封存文件、私有盐值和公开承诺；不会覆盖已有文件 |
-| `verify --items S --commitment C --salts K [--protocol ... --plan ... ...]` | 揭示后校验：题目内容、题数、各层计数、split 是否与承诺一致；给出绑定文件时，校验它们与封存时的哈希一致 |
+| `seal ... --tier formal\|pilot --out S --commitment C --salts K` | 题集通过对应级别的规则后才封存：移入 `test`（触发 schema 晋升规则），生成私有封存文件、私有盐值和公开承诺。三个输出路径必须互不相同、事先不存在、不与任何输入重合；私有文件权限为 0600；先写临时文件，再整体落盘，失败时不留残余。输出 `commitment_sha256`，须单独记入评测记录 |
+| `verify --items S --commitment C --salts K [--expect-commitment-sha256 H] [--protocol ... --plan ... ...]` | 揭示后校验：题目内容、题数、各层计数、split；承诺的全部元数据（`commitment_sha256`），以及 tier、mode、`formal_acceptance` 与必需绑定之间的一致性；计划是否合规，计数是否达到计划要求。给出绑定文件时，校验其哈希。给出独立记录的摘要时，还能发现整份承诺被替换 |
 
 三种模式：
 
 | 模式 | 用途 | 规则 |
 |---|---|---|
-| `dev`（默认） | 出题过程中自查 | 缺少输入和分层不足只给警告；不能封存 |
-| `pilot` | L2 人工试标 | 要求人工来源、出题人登记、双人标注、标注时间戳、暴露文档与开发问题清单非空；使用试标计划；commitment 中 `formal_acceptance=false` |
-| `final` | L3 正式集 | 以上全部，另外要求：非空题集；非空的文档族暴露清单；截止日；协议文件；不得 `--no-plan`；近重复阈值不得放宽到 0.6 以上；每题有 `document_family` 与 `published_on`；出题人登记含 `authored_at` 与 `question_sha256`，题面在登记后修改即判定标注失效；标注晚于登记，仲裁晚于标注 |
+| `dev`（默认） | 出题过程中自查 | 缺少输入和分层不足只给警告；可以使用任意结构合法的计划（包括测试用小计划）；不能封存 |
+| `pilot` | L2 人工试标 | 要求人工来源、出题人登记、双人标注、标注时间戳、暴露文档与开发问题清单非空；使用试标计划（30–50 题；自定义计划只能提高、不能降低试标最低配额）；开发问题清单逐行校验；commitment 中 `formal_acceptance=false` |
+| `final` | L3 正式集 | 以上全部，另外要求：非空题集；非空的文档族暴露清单；截止日；协议文件；不得 `--no-plan`；近重复阈值不得放宽到 0.6 以上；每题有 `document_family` 与 `published_on`；出题人登记含 `authored_at` 与 `question_sha256`，题面在登记后修改即判定标注失效；标注晚于登记，仲裁晚于标注；协议文件不得为空白；计划须为正式计划：总数 100–200，覆盖默认计划的全部层，每个维度之和等于总数，任何一层不得低于按总数折算的默认配额的 75%，文档数下限按总数同比折算 |
 
-正式封存的 commitment（`odirag-ihs-commitment-v2`）用 SHA-256 绑定：协议文件、分层计划（解析后规范化）、出题人登记、暴露文档、文档族和开发问题清单、截止日、近重复阈值以及工具文件本身。
+封存的 commitment（`odirag-ihs-commitment-v3`）记录 tier、mode、`formal_acceptance`、分层计划本身（只有数字）、各层计数和加盐摘要，并用 SHA-256 绑定：协议文件、分层计划、出题人登记、暴露文档、文档族和开发问题清单、截止日、近重复阈值以及工具文件本身。公开承诺不含题目 ID：每题以“盐值 + ID”的哈希作为键，自由文本 ID 不会泄露。`commitment_sha256` 覆盖其余全部字段，所以单独改动 tier、截止日、绑定或计划都会被发现；但如果有人连同摘要一起重算并替换整份文件，就只能靠封存时**单独保存**的 `commitment_sha256`（记入评测记录，并在 `verify --expect-commitment-sha256` 中给出）来发现。
 
 **哈希承诺的边界：**它只能证明封存后题集和绑定文件没有被改动，**不能证明**出题人、标注员和仲裁人是真实且互不相同的人，也不能证明他们独立工作。这部分由 §2 的流程、人员登记和验收签署人负责。commitment 的 `limitations` 字段写明了这一点。
 
