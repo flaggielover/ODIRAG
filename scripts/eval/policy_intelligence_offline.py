@@ -137,7 +137,15 @@ def text_sha(text: str) -> str:
 
 
 def load_jsonl(path: Path) -> list[dict[str, Any]]:
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
+    rows = []
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        if not line:
+            continue
+        try:
+            rows.append(json.loads(line))
+        except json.JSONDecodeError as exc:
+            raise SystemExit(f"{path}:{number}: invalid JSON: {exc.msg}") from None
+    return rows
 
 
 def check_input(path: Path, role: str, allow_unpinned: bool) -> dict[str, Any]:
@@ -162,6 +170,10 @@ def load_documents(corpus: Path, metadata: Path | None) -> list[dict[str, Any]]:
             raise SystemExit("a text-only corpus needs --corpus-metadata")
         return rows
     meta = {row["document_id"]: row for row in load_jsonl(metadata)}
+    missing = [row["document_id"] for row in rows if row["document_id"] not in meta]
+    if missing:
+        shown = ", ".join(missing[:10]) + (" ..." if len(missing) > 10 else "")
+        raise SystemExit(f"{metadata}: {len(missing)} documents have no metadata: {shown}")
     documents = []
     for row in rows:
         info = meta[row["document_id"]]
@@ -296,7 +308,10 @@ def fact_is(doc: str, name: str, value: Any, status: FactStatus = FactStatus.STA
             ctx.texts[item.document_id][item.start : item.end] == item.quote
             for item in fact.evidence
         )
-        return ok and cited and bool(fact.evidence), f"{name}={fact.value!r} ({fact.status.value})"
+        return (
+            ok and cited and bool(fact.evidence),
+            f"{name}={fact.value!r} ({fact.status.value})",
+        )
 
     return check
 
@@ -307,7 +322,10 @@ def window_end_is(doc: str, expected: date):  # type: ignore[no-untyped-def]
         if fact is None:
             return False, "validity_window not derived"
         ok = fact.value["nominal_end"] == expected and fact.status is FactStatus.DERIVED
-        return ok and len(fact.evidence) == 2, f"nominal_end={fact.value['nominal_end']} (derived)"
+        return (
+            ok and len(fact.evidence) == 2,
+            f"nominal_end={fact.value['nominal_end']} (derived)",
+        )
 
     return check
 
@@ -342,7 +360,10 @@ def relation(doc: str, kind: RelationKind, number: str | None, title_part: str):
         for item in ctx.by_doc[doc].relations:
             if item.kind is kind and title_part in item.target_title:
                 ok = number is None or same_document_number(item.target_number, number)
-                return ok, f"{item.kind.value} 《{item.target_title}》 {item.target_number}"
+                return (
+                    ok,
+                    f"{item.kind.value} 《{item.target_title}》 {item.target_number}",
+                )
         return False, f"no {kind.value} relation"
 
     return check
@@ -358,7 +379,10 @@ def status_is(title: str, as_of: date | str, expected: set[TemporalStatus]):  # 
             when = parsed.exact
         assert isinstance(when, date)
         result = ctx.kb.status_as_of(title, when)
-        return result.status in expected, f"{result.status.value} as of {when} ({result.basis})"
+        return (
+            result.status in expected,
+            f"{result.status.value} as of {when} ({result.basis})",
+        )
 
     return check
 
@@ -437,7 +461,8 @@ PROBES = [
         "extraction",
         "effective 2025-07-10 and validity 5 years",
         all_of(
-            fact_is(EPROC, "effective_on", date(2025, 7, 10)), fact_is(EPROC, "validity_years", 5)
+            fact_is(EPROC, "effective_on", date(2025, 7, 10)),
+            fact_is(EPROC, "validity_years", 5),
         ),
         baseline_first_date(EPROC, date(2025, 7, 10)),
     ),
@@ -552,7 +577,12 @@ PROBES = [
         "effective 2025-06-15; legal basis 住房城乡建设部令第58号",
         all_of(
             fact_is(FIRE, "effective_on", date(2025, 6, 15)),
-            relation(FIRE, RelationKind.LEGAL_BASIS, "住房城乡建设部令第58号", "消防设计审查验收"),
+            relation(
+                FIRE,
+                RelationKind.LEGAL_BASIS,
+                "住房城乡建设部令第58号",
+                "消防设计审查验收",
+            ),
         ),
         baseline_first_date(FIRE, date(2025, 6, 15)),
     ),
@@ -679,7 +709,13 @@ PROBES = [
         "cand-v1-meeting-validity-unanswerable",
         "abstention",
         "validity not stated -> no validity / expiry fact",
-        absent(MEETING, "validity_years", "validity_period", "validity_window", "expires_on"),
+        absent(
+            MEETING,
+            "validity_years",
+            "validity_period",
+            "validity_window",
+            "expires_on",
+        ),
     ),
 ]
 
@@ -775,7 +811,12 @@ def linking(
                 for record in records
             )
         per_item.append(
-            {"item_id": item["item_id"], "top": top_subject, "score": round(score, 3), "hit": hit}
+            {
+                "item_id": item["item_id"],
+                "top": top_subject,
+                "score": round(score, 3),
+                "hit": hit,
+            }
         )
     hits = sum(row["hit"] for row in per_item)
     return {
@@ -825,7 +866,12 @@ def changes_vs_v1(records: list[PolicyRecord], v1_path: Path) -> dict[str, Any]:
     tally: Counter[str] = Counter()
     rows = []
     for record in records:
-        before = {name: fact["value"] for name, fact in old[record.document_id]["facts"].items()}
+        previous = old.get(record.document_id)
+        if previous is None:
+            # A document v1 never saw: every field and relation counts as added.
+            tally["documents:added"] += 1
+            previous = {"facts": {}, "relations": []}
+        before = {name: fact["value"] for name, fact in previous["facts"].items()}
         after = {name: fact.as_dict()["value"] for name, fact in record.facts.items()}
         for name in sorted(set(before) | set(after)):
             if name not in after:
@@ -849,7 +895,7 @@ def changes_vs_v1(records: list[PolicyRecord], v1_path: Path) -> dict[str, Any]:
                 )
         old_relations = [
             (item["kind"], item["target_title"], item["target_number"])
-            for item in old[record.document_id]["relations"]
+            for item in previous["relations"]
         ]
         new_relations = [
             (item.kind.value, item.target_title, item.target_number) for item in record.relations
@@ -874,11 +920,50 @@ def lineage() -> dict[str, Any]:
     }
 
 
+class InputError(Exception):
+    """A required input is missing; reported as a stable code, never as a traceback."""
+
+    def __init__(self, code: str, detail: list[str]) -> None:
+        super().__init__(code)
+        self.code = code
+        self.detail = detail
+
+
+def missing_probe_items(items: dict[str, dict[str, Any]]) -> list[str]:
+    return sorted({probe.item_id for probe in PROBES} - set(items))
+
+
+def preflight(paths: dict[str, Path | None]) -> list[str]:
+    """Every required input exists, is readable and holds at least one row."""
+
+    problems = []
+    for role, path in paths.items():
+        if path is None:
+            continue
+        if not path.is_file():
+            problems.append(f"{role}: not a readable file")
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            problems.append(f"{role}: unreadable ({type(exc).__name__})")
+            continue
+        if not text.strip():
+            problems.append(f"{role}: empty")
+    return problems
+
+
 def run_probes(ctx: Context) -> dict[str, Any]:
+    missing = missing_probe_items(ctx.items)
+    if missing:
+        raise InputError("missing_probe_items", missing)
     rows: list[dict[str, Any]] = []
     for probe in PROBES:
-        assert probe.item_id in ctx.items, probe.item_id
-        ok, detail = probe.check(ctx)
+        try:
+            ok, detail = probe.check(ctx)
+        except KeyError:
+            # A probe reads an item or a document that the inputs do not hold.
+            raise InputError("probe_input_missing", [probe.item_id]) from None
         agrees = ok and not probe.diverges_from_candidate
         base = None if probe.baseline is None else bool(probe.baseline(ctx))
         rows.append(
@@ -944,7 +1029,60 @@ def run_probes(ctx: Context) -> dict[str, Any]:
     }
 
 
-def main() -> None:
+def print_summary(result: dict[str, Any], probes: dict[str, Any], conflicts: int) -> None:
+    summary = {key: result[key] for key in ("coverage", "integrity", "region_agreement")}
+    summary["probes"] = {k: v for k, v in probes.items() if k != "rows"}
+    summary["linking"] = {k: v for k, v in result["subject_linking"].items() if k != "per_item"}
+    summary["regression_set"] = {
+        k: v for k, v in result["regression_set"].items() if k != "failures"
+    }
+    summary["identity_groups"] = len(result["identity_groups"])
+    summary["conflicts"] = conflicts
+    if result["changes_vs_v1"] is not None:
+        summary["changes_vs_v1"] = result["changes_vs_v1"]["counts"]
+    print(json.dumps(summary, ensure_ascii=False, indent=1))
+    for row in probes["rows"]:
+        print(
+            "PASS" if row["pass"] else "FAIL",
+            "changed" if row["expectation_changed_in_v2"] else "-",
+            row["item_id"],
+            row["detail"],
+        )
+
+
+def extract_all(
+    extractor: PolicyFactExtractor, docs_list: list[dict[str, Any]]
+) -> tuple[list[PolicyRecord], list[dict[str, str]]]:
+    """Extract every document; a failure is recorded per document, never skipped silently.
+
+    Only the exception type and the document id are reported: an exception message can
+    quote document text, so it never reaches stdout or a result file.
+    """
+
+    records: list[PolicyRecord] = []
+    errors: list[dict[str, str]] = []
+    for doc in docs_list:
+        try:
+            records.append(
+                extractor.extract(
+                    doc["document_id"],
+                    doc["text"],
+                    title=doc.get("title") or "",
+                    kind=doc.get("document_kind"),
+                )
+            )
+        except Exception as exc:  # reported per document; the run fails below
+            errors.append(
+                {
+                    "document_id": str(doc.get("document_id")),
+                    "code": "extraction_failed",
+                    "error": type(exc).__name__,
+                }
+            )
+    return records, errors
+
+
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--corpus", type=Path, required=True)
     parser.add_argument("--corpus-metadata", type=Path)
@@ -958,12 +1096,30 @@ def main() -> None:
         type=Path,
         help="only withhold text-prefix subjects in this existing result file, then stop",
     )
-    args = parser.parse_args()
+    parser.add_argument(
+        "--fail-on-probe-failure",
+        action="store_true",
+        help="exit 1 when any probe fails (for CI); by default a failed probe is only reported",
+    )
+    args = parser.parse_args(argv)
+    problems = preflight(
+        {
+            "corpus": args.corpus,
+            "corpus_metadata": args.corpus_metadata,
+            "items": None if args.withhold_existing else args.items,
+            "regression_set": None if args.withhold_existing else args.regression_set,
+            "v1_results": args.v1_results,
+            "withhold_existing": args.withhold_existing,
+        }
+    )
+    if problems:
+        print(json.dumps({"error": "input_unavailable", "problems": problems}, indent=1))
+        return 1
     if args.withhold_existing:
         check_input(args.corpus, "corpus", args.allow_unpinned)
         documents = load_documents(args.corpus, args.corpus_metadata)
         print(json.dumps(withhold_existing(args.withhold_existing, documents)))
-        return
+        return 0
 
     inputs = {
         "corpus": check_input(args.corpus, "corpus", args.allow_unpinned),
@@ -981,22 +1137,28 @@ def main() -> None:
     texts = {doc_id: doc["text"] for doc_id, doc in docs.items()}
     items_list = load_jsonl(args.items)
     items = {item["item_id"]: item for item in items_list}
+    missing = missing_probe_items(items)
+    if missing:
+        print(json.dumps({"error": "missing_probe_items", "item_ids": missing}, indent=1))
+        return 1
 
     extractor = PolicyFactExtractor()
     started = time.perf_counter()
-    records = [
-        extractor.extract(
-            doc["document_id"],
-            doc["text"],
-            title=doc.get("title") or "",
-            kind=doc.get("document_kind"),
-        )
-        for doc in docs_list
-    ]
+    records, extraction_errors = extract_all(extractor, docs_list)
     extraction_ms = (time.perf_counter() - started) * 1000
+    if extraction_errors:
+        # A partial result must not replace a published one: report every failing
+        # document and stop before any metric is computed or --out is written.
+        report = {"extraction_errors": extraction_errors, "documents": len(docs_list)}
+        print(json.dumps(report, ensure_ascii=False, indent=1))
+        return 1
     kb = PolicyKnowledgeBase(records)
     ctx = Context(kb, {record.document_id: record for record in records}, texts, items)
-    probes = run_probes(ctx)
+    try:
+        probes = run_probes(ctx)
+    except InputError as exc:
+        print(json.dumps({"error": exc.code, "item_ids": exc.detail}, indent=1))
+        return 1
 
     policy_items = [
         item
@@ -1039,25 +1201,10 @@ def main() -> None:
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(json.dumps(result, ensure_ascii=False, indent=1) + "\n", "utf-8")
-    summary = {key: result[key] for key in ("coverage", "integrity", "region_agreement")}
-    summary["probes"] = {k: v for k, v in probes.items() if k != "rows"}
-    summary["linking"] = {k: v for k, v in result["subject_linking"].items() if k != "per_item"}
-    summary["regression_set"] = {
-        k: v for k, v in result["regression_set"].items() if k != "failures"
-    }
-    summary["identity_groups"] = len(result["identity_groups"])
-    summary["conflicts"] = len(conflicts)
-    if result["changes_vs_v1"] is not None:
-        summary["changes_vs_v1"] = result["changes_vs_v1"]["counts"]
-    print(json.dumps(summary, ensure_ascii=False, indent=1))
-    for row in probes["rows"]:
-        print(
-            "PASS" if row["pass"] else "FAIL",
-            "changed" if row["expectation_changed_in_v2"] else "-",
-            row["item_id"],
-            row["detail"],
-        )
+    print_summary(result, probes, len(conflicts))
+    failed = any(not row["pass"] for row in probes["rows"])
+    return 1 if args.fail_on_probe_failure and failed else 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
