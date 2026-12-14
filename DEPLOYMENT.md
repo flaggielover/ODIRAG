@@ -105,7 +105,7 @@ Production backup and isolated recovery validation are `PASS-LIVE` for PostgreSQ
 logical/physical/PITR recovery, Qdrant, Redis, attachments, manifest verification, an off-host copy,
 and measured RPO/RTO. Use [`runbooks/backup-and-restore.md`](runbooks/backup-and-restore.md),
 [`runbooks/disaster-recovery.md`](runbooks/disaster-recovery.md), and the scripts under
-`deploy/production/scripts/`; [`PRODUCTION_PHASE_2_REPORT.md`](PRODUCTION_PHASE_2_REPORT.md) is the
+`deploy/production/scripts/`; [`PRODUCTION_PHASE_2_REPORT.md`](docs/reports/PRODUCTION_PHASE_2_REPORT.md) is the
 authoritative execution record.
 
 Redis remains runtime state rather than the source of truth. The first verified off-host copy is a
