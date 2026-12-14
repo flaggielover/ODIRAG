@@ -22,6 +22,7 @@ import type {
   MetricsResponse,
   PendingReviewDocument,
   QueryTrace,
+  StarterPage,
   ReviewPipelineResult,
   Source,
   SourceCandidate,
@@ -50,6 +51,7 @@ function queryString(values: Record<string, string | number | boolean | null | u
 }
 
 export const api = {
+  starters: (signal: AbortSignal) => apiRequest<StarterPage>('/chat/starters', { signal }),
   health: () => apiRequest<HealthResponse>('/system/health', {}, { auth: false }),
   metrics: () => apiRequest<MetricsResponse>('/system/metrics'),
   cozeStatus: () => apiRequest<CozeStatus>('/system/coze/status'),

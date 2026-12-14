@@ -960,3 +960,26 @@ def test_gate_rejects_invalid_confidence_configuration(threshold: float) -> None
 def test_gate_rejects_unsafe_answer_overlap_threshold() -> None:
     with pytest.raises(ValueError, match="minimum_answer_overlap"):
         EvidenceSufficiencyGate(minimum_answer_overlap=0.19)
+
+
+def test_citation_instructions_cannot_hide_new_requirements() -> None:
+    gate = EvidenceSufficiencyGate()
+    hit = _hit("fund", "高校奖学金申请比例为20%。")
+    query = "高校奖学金申请比例是多少？"
+    assert gate.assess(query + "请引用原文。", [hit]).sufficient
+    for extra in ["请引用罚款条款的原文。", "请提供联系电话。", "申报截止日期是什么时候？"]:
+        assert not gate.assess(query + extra, [hit]).sufficient
+    assert not gate.assess("请注明出处。", [hit]).sufficient
+
+
+def test_event_dates_cannot_come_from_title_metadata_or_another_policy() -> None:
+    gate = EvidenceSufficiencyGate()
+    title = "高校奖学金管理办法"
+    hit = _hit("fund", "申报截止日期为2026年10月1日。", title=title)
+    wrong = _hit("other", "自2026年1月1日起施行。", title="高校助学金管理办法")
+    query = f"《{title}》何时开始施行？"
+    assert not gate.assess(query, [hit, wrong]).sufficient
+    assert not gate.assess(query, [wrong]).sufficient
+    assert gate.assess(
+        query + "请指出日期的依据。", [_hit("real", "本办法自2026年1月1日起施行。", title=title)]
+    ).sufficient

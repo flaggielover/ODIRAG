@@ -39,6 +39,57 @@ _CONTACT_EVIDENCE = re.compile(
 )
 _LIST_EVIDENCE = re.compile(r"(?:^|\n)\s*(?:\d+[.、]|[（(][一二三四五六七八九十\d]+[)）])|、")
 
+# Formatting-only requests must match the whole clause. A requested fact, legal
+# basis, article number or other qualification must still pass the gate.
+_CITATION_ONLY = re.compile(
+    r"(?:请|并请|并)?(?:引用|附上|标注|注明|提供|给出)(?:相应|对应)?"
+    r"(?:原文(?:引用|依据)?|出处|来源|引用|原文出处)"
+)
+_DATE_CITATION = re.compile(
+    r"(?:并|请)?(?:引用|指出|提供|注明)(?:该|上述)?日期的(?:依据|出处|原文)"
+)
+_SCOPE_CITATION = re.compile(r"(?:并|请)?引用(?:关于)?(?:适用条件|适用范围|适用对象)的原文")
+_NAMED_SUBJECT = re.compile(r"^《([^《》]+)》(?!.*《)")
+_DATE_REQUEST = re.compile(r"什么时候|何时|日期|时间")
+_EFFECTIVE = re.compile(r"施行|生效|开始实施")
+_DEADLINE = re.compile(r"截止|截至|申报期限|申请期限")
+_SCOPE_REQUEST = re.compile(r"适用于哪些对象|适用范围|支持对象|适用对象|申报对象")
+_SCOPE_CUE = re.compile(r"适用|支持对象|申报对象|申请对象|面向|实施范围|用于规范")
+_BODY_DATE = r"(?:(?:19|20)\d{2}[-年/.])?\d{1,2}[-月/.]\d{1,2}日?|(?:19|20)\d{2}年"
+_EFFECTIVE_DATE = re.compile(
+    rf"(?:{_BODY_DATE})(?:起|开始)?(?:正式)?(?:施行|实施|生效)"
+    rf"|(?:施行|生效|实施)(?:日期|时间)?(?:为|是|自|于|[:：])?(?:{_BODY_DATE})"
+)
+
+
+def _fact_in_body(question: str, content: str) -> bool:
+    """Bind requested events to the text, never a publication timestamp or a title."""
+    if not (
+        _DATE_REQUEST.search(question) or _SCOPE_REQUEST.search(question) or "多少" in question
+    ):
+        return True
+    compact = re.sub(r"\s+", "", content)
+    if _DATE_REQUEST.search(question):
+        if _EFFECTIVE.search(question) and not _EFFECTIVE_DATE.search(compact):
+            return False
+        if _DEADLINE.search(question) and not any(
+            _DEADLINE.search(sentence) and _DATE_EVIDENCE.search(sentence)
+            for sentence in re.split(r"[。；;]", compact)
+        ):
+            return False
+    if _SCOPE_REQUEST.search(question) and not _SCOPE_CUE.search(content):
+        return False
+    if "多少" in question and ("万元" in question or "最高" in question):
+        if "最高" in question and "最高" not in compact:
+            return False
+        if "比例" in question or "百分比" in question:
+            return bool(_PERCENT_EVIDENCE.search(compact))
+        if any(term in question for term in ("万元", "补贴", "补助", "金额")):
+            return bool(_MONEY_EVIDENCE.search(compact))
+        return bool(_QUANTITY_EVIDENCE.search(compact))
+    return True
+
+
 _QUESTION_PHRASES = tuple(
     sorted(
         {
@@ -274,6 +325,14 @@ class EvidenceSufficiencyGate:
                 (),
                 (_clean_display(query),),
             )
+        # Bind follow-up clauses to the same explicitly named subject as well.
+        if match := _NAMED_SUBJECT.match(query.strip()):
+            named = tuple(hit for hit in unique_hits if hit.title.strip() == match[1].strip())
+            if named:
+                unique_hits = named
+            elif _DATE_REQUEST.search(query[match.end() :]):
+                # An event date from a different policy is not evidence for this one.
+                unique_hits = tuple(hit for hit in unique_hits if match[1] in hit.title)
         assessments = tuple(self._assess_aspect(aspect, unique_hits) for aspect in aspects)
         unsupported = tuple(item.aspect for item in assessments if not item.supported)
         supported_ids = tuple(
@@ -449,6 +508,12 @@ class EvidenceSufficiencyGate:
         aspect: str,
         hits: Sequence[RetrievalHit],
     ) -> _AspectAssessment:
+        question = _NAMED_SUBJECT.sub("", aspect)
+        hits = tuple(hit for hit in hits if _fact_in_body(question, hit.content))
+        if not hits:
+            return _AspectAssessment(
+                aspect, False, 0.0, "evidence_missing_required_answer_shape", ()
+            )
         cleaned = _clean_for_matching(aspect)
         terms = _weighted_terms(cleaned)
         if not terms:
@@ -521,12 +586,15 @@ class EvidenceSufficiencyGate:
                 (),
             )
         supporting_ids: list[str] = []
-        total_weight = sum(terms.values()) or 1.0
         for hit in constraint_hits or hits:
             text = _searchable_text(hit).lower()
-            contribution = (
-                sum(weight for term, weight in terms.items() if term in text) / total_weight
-            )
+            contribution = _coverage(terms, text)
+            # A second policy mentioning only "最高" must not supply its own amount.
+            if "多少" in question and (
+                not _answer_shape_supported(question, hit.content)
+                or contribution < self.minimum_confidence
+            ):
+                continue
             if contribution >= self.minimum_hit_contribution and _strong_match_count(terms, text):
                 supporting_ids.append(hit.chunk_id)
         if not supporting_ids:
@@ -561,7 +629,19 @@ def _query_aspects(query: str) -> tuple[str, ...]:
             start = index + 1
     if cleaned := _clean_display(query[start:]):
         parts.append(cleaned)
-    return tuple(parts)
+    aspects: list[str] = []
+    for part in parts:
+        if _CITATION_ONLY.fullmatch(part):
+            continue
+        # A restatement of a scope question asks for a quote from the same
+        # evidence. Keep its terms and require an explicit scope cue in the body.
+        if aspects and _DATE_REQUEST.search(aspects[-1]) and _DATE_CITATION.fullmatch(part):
+            continue
+        if aspects and _SCOPE_REQUEST.search(aspects[-1]) and _SCOPE_CITATION.fullmatch(part):
+            aspects[-1] += "，" + part
+        else:
+            aspects.append(part)
+    return tuple(aspects)
 
 
 def _answer_claims(answer: str) -> tuple[str, ...]:

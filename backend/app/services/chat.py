@@ -170,6 +170,8 @@ class ChatService:
                 stages=stages,
                 state=state,
             )
+            stages.start(Stage.PERSISTENCE)
+            await self._persist(result, query, started)
         except Exception as exc:
             duration = max(0.0, perf_counter() - started)
             self._record_stage("end_to_end", "error", duration, exc)
@@ -205,6 +207,18 @@ class ChatService:
         )
         return result
 
+    async def preview(self, query: str) -> ChatAnswer:
+        """Run the user path without writing synthetic conversations or request metrics."""
+        return await self._answer(
+            query,
+            explicit_filters=None,
+            retrieval_mode=RetrievalMode.HYBRID_RERANK,
+            retrieval_top_k=None,
+            request_id=None,
+            stages=StageLog(),
+            state=_RequestState(),
+        )
+
     async def _answer(
         self,
         query: str,
@@ -216,7 +230,6 @@ class ChatService:
         stages: StageLog,
         state: _RequestState,
     ) -> ChatAnswer:
-        started = perf_counter()
         stage_timings_ms = state.stage_timings_ms
         routing_started = perf_counter()
         stages.start(Stage.ROUTING)
@@ -399,8 +412,6 @@ class ChatService:
             stage_status=stages.as_dict(),
             request_id=request_id,
         )
-        stages.start(Stage.PERSISTENCE)
-        await self._persist(result, query, started)
         return result
 
     async def get_trace(self, trace_id: str) -> QueryTrace | None:

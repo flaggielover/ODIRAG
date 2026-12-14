@@ -686,6 +686,16 @@ export async function installApiFixtures(page: Page): Promise<void> {
     if (crawlTaskMatch && method === 'GET') return fulfill(route, { id: Number(crawlTaskMatch[1]), source_column_id: 1, task_type: 'incremental', trigger_type: 'schedule', status: 'completed', crawl_provider: 'coze', provider_contract: 'batch_crawl', coze_execution_id: 'exec-fixture-1', provider_task_id: 'exec-fixture-1', current_stage: 'saving_documents', stage_counts: { discovered: 3, accepted: 2 }, accepted_count: 2, rejected_count: 0, pending_review_count: 0, started_at: now, finished_at: now, discovered_count: 3, fetched_count: 3, success_count: 2, url_duplicate_count: 0, content_duplicate_count: 0, semantic_duplicate_count: 0, failed_count: 1, retry_count: 0, error_message: null, provider_error_code: null, provider_error_message: null, created_at: now })
     if (path === '/reviews/pending' && method === 'GET') return fulfill(route, [])
 
+    if (path === '/chat/starters' && method === 'GET') {
+      return fulfill(route, {
+        pending: false,
+        items: [{
+          direction: 'date', query: '企业研发投入支持措施何时开始施行？',
+          document_id: 1, version: 1, title: documentFixture.title,
+          chunk_id: 'chunk-demo-001', quote: '本措施自 2026 年 7 月 1 日起施行。',
+        }],
+      })
+    }
     if (path === '/chat' && method === 'POST') return fulfill(route, chatResponse)
     if (path === `/chat/traces/${trace.trace_id}` && method === 'GET') return fulfill(route, trace)
     if (path === `/chat/traces/${trace.trace_id}/lineage` && method === 'GET') return fulfill(route, lineage)

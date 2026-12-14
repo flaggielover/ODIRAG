@@ -17,6 +17,7 @@ import {
 import { nextTick, reactive, ref } from 'vue'
 
 import { api } from '@/api/resources'
+import { auth } from '@/auth/state'
 import type { AnswerLineage, ChatResponse, FeedbackType, QueryTrace } from '@/api/types'
 import JsonPanel from '@/components/JsonPanel.vue'
 import MarkdownContent from '@/components/MarkdownContent.vue'
@@ -34,9 +35,9 @@ interface ConversationItem {
 }
 
 const query = ref('')
-const composer=ref<HTMLTextAreaElement>()
-async function draft(value:string){
-  query.value=value.slice(0,4000)
+const composer = ref<HTMLTextAreaElement>()
+async function draft(value: string) {
+  query.value = value.slice(0, 4000)
   await nextTick()
   composer.value?.focus()
 }
@@ -334,7 +335,12 @@ async function sendFeedback(traceId: string, feedbackType: FeedbackType): Promis
           <Send :size="17" aria-hidden="true" />
         </button>
       </form>
-      <QuestionStarters v-if="!messages.length && !query.trim()" @draft="draft" />
+      <template v-if="!messages.length && !query.trim() && auth.state.user?.is_superuser">
+        <p v-if="Object.keys(activeFilters()).length" class="muted">
+          已按条件限定检索范围。清空筛选条件后可查看推荐问题。
+        </p>
+        <QuestionStarters v-else @draft="draft" />
+      </template>
     </section>
 
     <aside v-if="messages.length" class="trace-inspector panel">

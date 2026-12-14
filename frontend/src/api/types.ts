@@ -828,3 +828,18 @@ export interface Feedback {
   converted_to_evaluation: boolean
   created_at: string
 }
+
+export interface QuestionStarter {
+  direction: 'detail' | 'scope' | 'date'
+  query: string
+  document_id: number
+  version: number
+  title: string
+  chunk_id: string
+  quote: string
+}
+
+export interface StarterPage {
+  pending: boolean
+  items: QuestionStarter[]
+}
