@@ -252,3 +252,29 @@ async def test_global_receipts_and_budget(app, client, auth_headers):
     finally:
         await first.close()
         await second.close()
+
+
+async def test_deadline_recomputed_on_cache_read_across_midnight(
+    app, client, auth_headers, monkeypatch
+):
+    from datetime import datetime
+
+    class Clock(datetime):
+        day_offset = 0
+
+        @classmethod
+        def now(cls, tz=None):
+            return (
+                datetime(2027, 10, 1, tzinfo=tz)
+                if cls.day_offset
+                else datetime(2027, 9, 30, 23, 59, tzinfo=tz)
+            )
+
+    monkeypatch.setattr("app.services.starters.datetime", Clock)
+    await _index(app, client, auth_headers)
+    [today] = await _ready(client, auth_headers)
+    assert "历史" not in today["query"]
+    Clock.day_offset = 1
+    [past] = await _ready(client, auth_headers)
+    assert "历史" in past["query"]
+    assert past["chunk_id"] == today["chunk_id"]

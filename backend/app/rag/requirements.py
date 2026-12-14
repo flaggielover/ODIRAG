@@ -17,14 +17,17 @@ _METRIC = re.compile(
 )
 _SCOPE = re.compile(
     r"适用于哪些对象|适用范围|支持对象|适用对象|申报对象|申请资格|申请条件|申报条件"
+    r"|哪些(?:企业|机构|单位|人)可以(?:申请|申报)"
 )
 _RECIPIENT = re.compile(
     r"(?<!不)适用(?:于|范围|对象)|支持对象|申报对象|申请对象|申报条件|申请条件|面向|实施范围|用于规范"
     r"|(?:支持|鼓励|资助|补贴)[^。；\n]{1,40}(?:企业|单位|机构|个人|人员|组织)"
     r"|(?:企业|单位|机构|个人|人员|组织|申请人|申请者)[^。；\n]{0,24}(?:可以|可|有资格|能够)(?:申请|申报)"
-    r"|(?:申请人|申报单位|申请企业)(?:须|应当|必须|应具备)"
+    r"|(?:申请人|申报单位|申请企业)(?:须|应当|必须|应具备|应(?:同时)?(?:满足|符合))"
 )
-_EXCLUSION = re.compile(r"不适用|不得申请|不予支持|不包括|不能申请|禁止申报|不得申报")
+_EXCLUSION = re.compile(
+    r"不适用|不得申请|不予支持|不包括|不含|不在此列|不属于|不能申请|禁止申报|不得申报"
+)
 _EXCEPTION = re.compile(r"除外|例外|另有规定|除非")
 _CAP = re.compile(r"最高|不超过|上限|至多|封顶|最多|不得超过")
 _MONEY = re.compile(r"\d+(?:\.\d+)?(?:万元|亿元|元)")
@@ -44,10 +47,10 @@ class Requirement:
 
 
 def _pool(
-    name: str, hits: Sequence[RetrievalHit], *, entity: bool = False
+    name: str, hits: Sequence[RetrievalHit], *, entity: bool = False, exact_title: bool = False
 ) -> tuple[RetrievalHit, ...]:
     exact = tuple(h for h in hits if h.title.strip() == name)
-    pool = exact or tuple(h for h in hits if name in h.title)
+    pool = exact if exact_title else exact or tuple(h for h in hits if name in h.title)
     if entity and not pool:
         pool = tuple(h for h in hits if name in h.content)
     if len({(h.document_id, h.metadata.get("document_version")) for h in pool}) != 1:
@@ -55,13 +58,19 @@ def _pool(
     return pool
 
 
-def _subjects(question: str, hits: Sequence[RetrievalHit]) -> list[str]:
+def _titles(question: str, hits: Sequence[RetrievalHit]) -> list[str]:
     # Protect names (including conjunctions in them) before parsing a list.
     names = list(dict.fromkeys(_TITLE.findall(question)))
     plain = _TITLE.sub(lambda m: m[1], question)
     for title in sorted({h.title.strip() for h in hits}, key=len, reverse=True):
         if len(title) >= 3 and title in plain and not any(title in n for n in names):
             names.append(title)
+    return names
+
+
+def _subjects(question: str, hits: Sequence[RetrievalHit]) -> list[str]:
+    names = _titles(question, hits)
+    plain = _TITLE.sub(lambda m: m[1], question)
     masked = plain
     for i, name in enumerate(names):
         masked = masked.replace(name, f"#{i}#")
@@ -82,49 +91,58 @@ def _subjects(question: str, hits: Sequence[RetrievalHit]) -> list[str]:
     return sorted(names, key=question.find)
 
 
+def _entity_pool(
+    name: str, names: list[str], tail: str, pool: tuple[RetrievalHit, ...]
+) -> tuple[RetrievalHit, ...]:
+    """Retain the original chunk id, but score only the named entity's own values."""
+    return tuple(
+        replace(h, content=part)
+        for h in pool
+        for part in re.split(r"[。；;，,（）()]", h.content)
+        if name in part
+        and not any(n != name and n in part for n in names)
+        and any(values(tail, part, p) for p in quantity_patterns(tail))
+    )
+
+
+def _comparison(aspect: str, names: list[str], hits: Sequence[RetrievalHit]) -> list[Requirement]:
+    tail = aspect
+    for name in sorted(names, key=len, reverse=True):
+        tail = tail.replace(f"《{name}》", "").replace(name, "")
+    tail = _COMPARE.sub("", tail).strip(" 和与及、，,的请")
+    result = []
+    for name in names:
+        entity = f"《{name}》" not in aspect and not re.search(
+            r"办法|政策|规定|细则|通知|条例|方案", name
+        )
+        pool = _pool(name, hits, entity=entity)
+        if entity and pool and not all(name in h.title for h in pool):
+            pool = _entity_pool(name, names, tail, pool)
+        if any(
+            len(set().union(*(values(tail, h.content, pattern) for h in pool))) != 1
+            for pattern in quantity_patterns(tail)
+        ):
+            pool = ()
+        result.append(Requirement(f"《{name}》的{tail}", pool, name))
+    return result
+
+
 def requirements(aspect: str, hits: Sequence[RetrievalHit]) -> list[Requirement]:
-    names = _subjects(aspect, hits)
+    """Resolve a document constraint before expanding any comparison inside it."""
     comparison = bool(_COMPARE.search(predicate(aspect)))
+    if comparison and (prefix := re.match(r"^(?:请问)?《([^》]+)》中(?:的)?[，,]?", aspect)):
+        hits = _pool(prefix[1], hits, exact_title=True)
+        aspect = aspect[prefix.end() :]
+    names = _subjects(aspect, hits)
     if len(names) >= 2 and (comparison or _METRIC.search(aspect)):
-        tail = aspect
-        for name in sorted(names, key=len, reverse=True):
-            tail = tail.replace(f"《{name}》", "").replace(name, "")
-        tail = _COMPARE.sub("", tail).strip(" 和与及、，,的请")
-        result = []
-        for name in names:
-            entity = f"《{name}》" not in aspect and not re.search(
-                r"办法|政策|规定|细则|通知|条例|方案", name
-            )
-            pool = _pool(name, hits, entity=entity)
-            if entity and pool and not all(name in h.title for h in pool):
-                # Bind an entity to its own clause, even when a single chunk
-                # states several rates. Preserve the original evidence ID.
-                pool = tuple(
-                    replace(h, content=part)
-                    for h in pool
-                    for part in re.split(r"[。；;，,]", h.content)
-                    if name in part
-                    and not any(n != name and n in part for n in names)
-                    and any(values(tail, part, p) for p in quantity_patterns(tail))
-                )
-            if any(
-                len(set().union(*(values(tail, h.content, pattern) for h in pool))) != 1
-                for pattern in quantity_patterns(tail)
-            ):
-                pool = ()
-            result.append(Requirement(f"《{name}》的{tail}", pool, name))
-        return result
+        return _comparison(aspect, names, hits)
     if comparison and _METRIC.search(aspect):
         return [Requirement(aspect, ())]
     if len(names) == 1:
         name = names[0]
-        pool = _pool(name, hits)
-        if (
-            pool
-            or _METRIC.search(predicate(aspect))
-            or scope_requested(aspect)
-            or asks_effective_date(predicate(aspect))
-        ):
+        commencement = asks_effective_date(predicate(aspect))
+        pool = _pool(name, hits, exact_title=commencement and f"《{name}》" in aspect)
+        if pool or _METRIC.search(predicate(aspect)) or scope_requested(aspect) or commencement:
             return [Requirement(aspect, pool, name)]
     return [Requirement(aspect, tuple(hits))]
 
@@ -166,7 +184,8 @@ def scope_supported(question: str, content: str) -> bool:
         return False
     return any(
         _RECIPIENT.search(part) and not _EXCLUSION.search(part)
-        for part in re.split(r"[。；，,]", content)
+        for sentence in re.split(r"[。；;]", content)
+        for part in (sentence, *re.split(r"[，,]", sentence))
     )
 
 
@@ -209,51 +228,77 @@ def fact_in_body(question: str, hit: RetrievalHit) -> bool:
     return all(values(question, hit.content, p) for p in patterns)
 
 
+_LIST_ITEM = re.compile(r"[（(][一二三四五六七八九十\d]+[）)]|(?:^|\n)\d+[、.]")
+_ELIGIBILITY = re.compile(r"仅|限于|不得|须|应当|应具备|应同时|具备|且|条件[:：]|资格|无不良")
+
+
+def separate_qualification(content: str) -> bool:
+    """Recognize standalone exceptions and eligibility lists, excluding unrelated deadlines."""
+    return bool(
+        _EXCLUSION.search(content)
+        or _EXCEPTION.search(content)
+        or _ELIGIBILITY.search(content)
+        or _LIST_ITEM.search(content)
+    )
+
+
 def qualifications(content: str) -> list[str]:
+    """Keep the recipient and its dependent sentences together, including list items."""
+    sentences = [s.strip() for s in re.split(r"[。\n]", content) if s.strip()]
+    if not any(separate_qualification(s) or re.search(r"不|非|除", s) for s in sentences):
+        return []
     return [
-        clause
-        for clause in re.split(r"[。；;\n]", content)
-        if _EXCLUSION.search(clause)
-        or _EXCEPTION.search(clause)
-        or re.search(r"符合下列|须|应当|具备|且|仅限|条件[:：]|资格|不得", clause)
+        s
+        for s in sentences
+        if _RECIPIENT.search(s) or separate_qualification(s) or re.search(r"不|非|除", s)
     ]
+
+
+def _scope_complete(req: Requirement, answer: str) -> bool:
+    """Keep each qualification adjacent to its recipient, with no intervening reassignment."""
+    compact = re.sub(r"\s+", "", answer)
+    for h in req.hits:
+        if re.sub(r"\s+", "", h.content) in compact:
+            continue
+        cursor = 0
+        for sentence in qualifications(h.content):
+            clause = re.sub(r"\s+", "", sentence)
+            start = compact.find(clause, cursor)
+            if start < 0 or (cursor and compact[cursor:start].strip("。；，,;")):
+                return False
+            cursor = start + len(clause)
+    return True
+
+
+def _attributed(answer: str, name: str, subjects: set[str]) -> str:
+    clauses = [c for c in re.split(r"[。；;，,（）()\n]", answer) if name in c]
+    if any(other in c for c in clauses for other in subjects if other != name):
+        return ""
+    return " ".join(clauses)
+
+
+def _facts_complete(req: Requirement, text: str, compared: bool) -> bool:
+    question = predicate(req.question)
+    if asks_effective_date(question):
+        stated = predicate(text).replace(req.subject, "") if req.subject else predicate(text)
+        if not any(timing_in_answer(stated, policy_timing(h)) for h in req.hits):
+            return False
+    if scope_requested(question) and not _scope_complete(req, text):
+        return False
+    if compared:
+        for pattern in quantity_patterns(question):
+            expected = set().union(*(values(question, h.content, pattern) for h in req.hits))
+            actual = set(pattern.findall(re.sub(r"\s+", "", text)))
+            if len(expected) != 1 or expected != actual:
+                return False
+    return True
 
 
 def answer_complete(reqs: Sequence[Requirement], answer: str, *, subjects: set[str]) -> bool:
     """Require the answer itself to attribute each compared value to its owner."""
     compared = len(subjects) > 1
     for req in reqs:
-        question = predicate(req.question)
-        text = answer
-        if compared and req.subject:
-            clauses = [c for c in re.split(r"[。；;，,\n]", answer) if req.subject in c]
-            if not clauses or any(
-                other in c for c in clauses for other in subjects if other != req.subject
-            ):
-                return False
-            text = " ".join(clauses)
-        if asks_effective_date(question) and not any(
-            timing_in_answer(
-                predicate(text).replace(req.subject, "") if req.subject else predicate(text),
-                policy_timing(h),
-            )
-            for h in req.hits
-        ):
+        text = _attributed(answer, req.subject, subjects) if compared and req.subject else answer
+        if not text or not _facts_complete(req, text, compared):
             return False
-        if scope_requested(question):
-            # A qualification, exception or prohibition is material. For these
-            # bounded provisions require it to survive in the user-visible text.
-            for h in req.hits:
-                if not scope_supported(question, h.content):
-                    continue
-                for clause in qualifications(h.content):
-                    if re.sub(r"\s+", "", clause) not in re.sub(r"\s+", "", text):
-                        return False
-        if not compared:
-            continue
-        for pattern in quantity_patterns(question):
-            expected = set().union(*(values(question, h.content, pattern) for h in req.hits))
-            actual = set(pattern.findall(re.sub(r"\s+", "", text)))
-            if len(expected) != 1 or expected != actual:
-                return False
     return True

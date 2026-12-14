@@ -7,7 +7,6 @@ from datetime import date
 from app.rag.requirements import (
     generic_scope,
     predicate,
-    qualifications,
     scope_requested,
     scope_supported,
 )
@@ -53,19 +52,7 @@ class GroundingService:
         self.refuse_on_conflict = refuse_on_conflict
 
     def assess(self, query: str, hits: list[RetrievalHit]) -> EvidenceDecision:
-        eligible = [hit for hit in hits if hit.score >= self.minimum_score and hit.content.strip()]
-        reasons: list[str] = []
-        if len(eligible) < self.minimum_hits:
-            reasons.append("insufficient_retrieved_evidence")
-        if self.require_official_source:
-            official_eligible = [
-                hit
-                for hit in eligible
-                if str(hit.metadata.get("official_status", "")).lower() == "official"
-            ]
-            if len(official_eligible) < self.minimum_hits:
-                reasons.append("official_source_required")
-            eligible = official_eligible
+        eligible, reasons = self._eligible(hits)
         commencement = asks_effective_date(predicate(query))
         if eligible and not any(
             self._overlap(query, hit.content)
@@ -83,15 +70,8 @@ class GroundingService:
             for hit in eligible
             if hit.chunk_id not in outdated_ids
         )
-        if scope_requested(predicate(query)):
-            originals = {h.chunk_id: h.content for h in eligible}
-            for citation in citations:
-                if any(
-                    " ".join(c.split()) not in citation.quote
-                    for c in qualifications(originals[citation.chunk_id])
-                ):
-                    reasons.append("incomplete_scope_citation")
-                    break
+        if scope_requested(predicate(query)) and _truncated_scope(eligible, citations):
+            reasons.append("incomplete_scope_citation")
         return EvidenceDecision(
             not reasons,
             tuple(dict.fromkeys(reasons)),
@@ -99,6 +79,23 @@ class GroundingService:
             tuple(outdated),
             citations,
         )
+
+    def _eligible(self, hits: list[RetrievalHit]) -> tuple[list[RetrievalHit], list[str]]:
+        """Apply score, source and count checks without dropping failure reasons."""
+        eligible = [hit for hit in hits if hit.score >= self.minimum_score and hit.content.strip()]
+        reasons: list[str] = []
+        if len(eligible) < self.minimum_hits:
+            reasons.append("insufficient_retrieved_evidence")
+        if self.require_official_source:
+            official_eligible = [
+                hit
+                for hit in eligible
+                if str(hit.metadata.get("official_status", "")).lower() == "official"
+            ]
+            if len(official_eligible) < self.minimum_hits:
+                reasons.append("official_source_required")
+            eligible = official_eligible
+        return eligible, reasons
 
     def _citation(self, hit: RetrievalHit, commencement: bool = False) -> Citation:
         quote = re.sub(r"\s+", " ", hit.content).strip()[: self.quote_chars]
@@ -189,3 +186,9 @@ class GroundingService:
             except ValueError:
                 return None
         return None
+
+
+def _truncated_scope(hits: list[RetrievalHit], citations: tuple[Citation, ...]) -> bool:
+    """Do not certify a partial eligibility passage, even for unfamiliar exceptions."""
+    visible = {c.chunk_id: c.quote for c in citations}
+    return any(visible.get(h.chunk_id) != " ".join(h.content.split()) for h in hits)

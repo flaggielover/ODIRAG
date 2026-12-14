@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -11,6 +12,7 @@ from app.policy_intelligence.extraction import (
     date_pattern,
     parse_calendar_date,
 )
+from app.policy_intelligence.identity import document_number_key, document_number_mentions
 from app.retrieval import RetrievalHit
 
 
@@ -37,10 +39,10 @@ _UNKNOWN = Timing(TimingKind.UNKNOWN)
 _EVENT = re.compile(r"施行|生效|实行|执行|实施")
 _WHEN = re.compile(r"什么时候|何时|日期|时间|哪天|哪日|期限|从何时")
 _STOP = re.compile(
-    r"暂缓|暂不|尚不|暂停|延期|推迟|延后|并非|不是自|不再|不予|原定|废止|失效|撤销|作废|尚未|待定|草案|征求意见|拟自"
+    r"不(?:再|予)?(?:施行|实施|执行|生效)|停止|中止|暂缓|暂不|尚不|暂停|延期|推迟|延后|并非|不自|不是自|不再|不予|原定|废止|失效|撤销|作废|尚未|待定|草案|征求意见|拟自"
 )
 _CONDITION = re.compile(
-    r"经.{1,16}(?:批准|同意)|批准后|通过后|同意后|备案后|满足|条件下|前提下|待.+后|如若|若|方可|视.+而定"
+    r"须经|经.{0,16}(?:批准|同意)|批准后|通过后|同意后|备案后|满足|条件下|前提下|待.+后|如若|若|方可|视.+而定"
 )
 _OTHER = re.compile(
     r"旧|历史|上版|上一版|原(?:有|来)?(?:办法|规定|政策|文件|条例)|此前|曾于|项目|活动|申报|工程|试点|事项|附件"
@@ -79,31 +81,146 @@ def _subject_clause(sentence: str, title: str) -> str | None:
     return clause
 
 
+_ARTICLE = re.compile(r"^第[一二三四五六七八九十百零〇0-9]+条")
+_NAMED = re.compile(r"《([^》]+)》")
+_CESSATION = re.compile(r"废止|失效|作废|撤销|暂缓|延期|延后|推迟|暂停|中止|延至|顺延")
+_INCIDENTAL = re.compile(r"受理|补贴资格|申请资格|申报|项目|活动|处罚|期限届满|期满")
+_CHANGE = re.compile(r"改为|调整|变更|修改|修订|顺延|改至|更正")
+_RELATED_TITLE = re.compile(r"关于|通知|解释|修订|延期|废止|决定|解读")
+
+
+def _foreign(part: str, title: str) -> bool:
+    body = part.replace(f"《{title}》", "")
+    return bool(_NAMED.search(body) or _OTHER.search(body) or _INCIDENTAL.search(body))
+
+
+def _local_clauses(sentence: str, title: str) -> list[str]:
+    """Carry a policy subject across commas only until another topic takes over."""
+    result = []
+    inherit = False
+    for i, raw in enumerate(re.split(r"[，,]", sentence)):
+        part = _ARTICLE.sub("", raw)
+        if _foreign(part, title) and not part.startswith(("待", "经", "须经")):
+            inherit = False
+            continue
+        explicit = bool(_SELF.match(part) or part.startswith(f"《{title}》"))
+        if not i or explicit or inherit or _CONDITION.search(part):
+            result.append(part)
+        inherit = explicit or bool(_EVENT.search(part))
+    return result
+
+
+def _restricted(parts: list[str]) -> bool:
+    """A dependent condition can precede or follow the effective clause."""
+    event = any(_EVENT.search(part) for part in parts)
+    for part in parts:
+        if _CESSATION.search(part) or (_STOP.search(part) and _EVENT.search(part)):
+            return True
+        if event and _CONDITION.search(part):
+            return True
+    return False
+
+
 def timing_blocked(hit: RetrievalHit) -> bool:
-    text = re.sub(r"\s+", "", hit.content)
     return bool(
-        _STOP.search(hit.title + text)
+        _STOP.search(hit.title)
         or hit.metadata.get("policy_status")
         in {"repealed", "expired", "suspended", "废止", "失效", "已废止"}
     )
 
 
 def policy_timing(hit: RetrievalHit) -> Timing:
-    # Our chat path has only retrieved passages. Never use publication metadata
-    # to turn a relative rule into an absolute day.
-    text = re.sub(r"\s+", "", hit.content)
+    """Extract one unambiguous event, retaining an explicit veto for other chunks."""
     if timing_blocked(hit):
-        return _UNKNOWN
+        return Timing(TimingKind.CONDITIONAL)
     found: list[Timing] = []
-    for sentence in re.split(r"[。；;！？]", text):
-        if _CONDITION.search(sentence) and _EVENT.search(sentence):
+    for sentence in re.split(r"[。；;！？\n]", hit.content):
+        parts = _local_clauses(re.sub(r"\s+", "", sentence), hit.title)
+        if _restricted(parts):
             return Timing(TimingKind.CONDITIONAL)
-        for i, part in enumerate(re.split(r"[，,]", sentence)):
-            if i and not (_SELF.search(part) or part.startswith(f"《{hit.title}》")):
-                continue
+        for part in parts:
             if timing := _provision(part, hit):
                 found.append(timing)
-    return found[0] if len({t.values for t in found}) == 1 else _UNKNOWN
+    if not found:
+        return _UNKNOWN
+    if len({t.values for t in found}) != 1:
+        return Timing(TimingKind.CONDITIONAL)
+    return found[0]
+
+
+def _references(part: str, target: RetrievalHit) -> bool:
+    """Compare the cited number, never the notice's own document number."""
+    number = document_number_key(target.metadata.get("document_number"))
+    keys = {m.key for m in document_number_mentions(part) if m.key}
+    if number and keys:
+        return number in keys
+    names = _NAMED.findall(part)
+    if names:
+        return target.title in names
+    return target.title in part and not re.search(
+        re.escape(target.title) + r"(?:实施细则|配套办法|指南|附件)", part
+    )
+
+
+def _changes_event(part: str, timing: Timing) -> bool:
+    if _INCIDENTAL.search(part) and not re.search(r"施行|生效", part):
+        return False
+    if _CESSATION.search(part):
+        return True
+    if not _EVENT.search(part):
+        return False
+    if _STOP.search(part) or _CONDITION.search(part) or _CHANGE.search(part):
+        return True
+    days = [parse_calendar_date(m[0]) for m in _CALENDAR.finditer(part)]
+    return any(d and d.isoformat() not in timing.values for d in days)
+
+
+def _compatible_target(notice: RetrievalHit, target: RetrievalHit) -> bool:
+    """Only target-specific metadata can disambiguate a notice from another version."""
+    number = document_number_key(target.metadata.get("document_number"))
+    referenced = document_number_key(notice.metadata.get("target_document_number"))
+    if number and referenced and number != referenced:
+        return False
+    for key in ("jurisdiction", "document_version"):
+        target_value = target.metadata.get(key)
+        notice_value = notice.metadata.get("target_" + key)
+        if target_value and notice_value and str(target_value) != str(notice_value):
+            return False
+    return True
+
+
+def _notice_conflicts(notice: RetrievalHit, target: RetrievalHit, timing: Timing) -> bool:
+    """Related evidence may veto an answer but cannot supply a replacement date."""
+    if not _compatible_target(notice, target):
+        return False
+    title = notice.title
+    named = bool(_RELATED_TITLE.search(title) and _references(title, target))
+    for sentence in re.split(r"[。；;！？\n]", notice.content):
+        bound = named
+        for part in re.split(r"[，,]", re.sub(r"\s+", "", sentence)):
+            if _NAMED.search(part) or document_number_mentions(part) or target.title in part:
+                bound = _references(part, target)
+            elif part.startswith("本通知") or (_SELF.match(part) and not named):
+                bound = False
+            if bound and _changes_event(part.replace(target.title, ""), timing):
+                return True
+    return named and _changes_event(title.replace(target.title, ""), timing)
+
+
+def timing_conflict(pool: Sequence[RetrievalHit], context: Sequence[RetrievalHit]) -> bool:
+    """Check the complete retrieved context before restricting support to direct facts."""
+    facts = [(h, policy_timing(h)) for h in pool]
+    if any(t.kind == TimingKind.CONDITIONAL for _, t in facts):
+        return True
+    direct = [(h, t) for h, t in facts if t.supported]
+    if len({t.values for _, t in direct}) > 1:
+        return True
+    return any(
+        _notice_conflicts(other, h, t)
+        for h, t in direct
+        for other in context
+        if other.document_id != h.document_id
+    )
 
 
 def _provision(sentence: str, hit: RetrievalHit) -> Timing | None:

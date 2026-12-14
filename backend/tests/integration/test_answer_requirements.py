@@ -176,8 +176,8 @@ for name, line, expected in [
     CASES[name] = ([(A, line)], EFFECT, [(expected,)] if expected else None)
 
 
-async def replay(app, client, headers, name):
-    corpus, query, _expected = CASES[name]
+async def replay(app, client, headers, name, *, cases=CASES):
+    corpus, query, _expected = cases[name]
     async with app.state.database.session_factory() as session:
         source = Source(
             source_key="round2",
@@ -217,10 +217,53 @@ async def replay(app, client, headers, name):
     return result, trace, docs, passages
 
 
-@pytest.mark.parametrize("name", CASES)
+_DELAY = (f"关于{A}延期施行的通知", f"经研究，《{A}》延期至2026年9月1日施行。")
+_DIRECT = (A, "本办法自2026年3月1日起施行。")
+_REVISION = ("修订决定", f"《{A}》的施行日期变更为2026年5月1日。")
+_OTHER = (f"关于{B}的通知", f"《{B}》暂缓施行。")
+ROUND3 = {
+    "binding": (
+        [_DIRECT, _OTHER, (B, "本办法自2027年1月1日起施行。")],
+        EFFECT,
+        [("2026年3月1日",), (), ()],
+    ),
+    "notice": ([_DIRECT, _DELAY, _OTHER], EFFECT, None),
+    "superseded": ([_REVISION, _DIRECT, _DELAY], EFFECT, None),
+    "unrelated": (
+        [
+            (
+                A,
+                (
+                    "材料不全不予受理。本办法由市科技局解释，"
+                    "自2026年3月1日起施行，原《旧办法》同时废止。"
+                ),
+            ),
+            _OTHER,
+        ],
+        EFFECT,
+        [("2026年3月1日",), ()],
+    ),
+    "scope_tail": (
+        [(A, "本办法适用于本市中小企业。" + "请妥善保管证明材料。" * 30 + "不含房地产开发企业。")],
+        f"《{A}》的适用范围是什么？",
+        None,
+    ),
+    "two_entities": (
+        [(A, "小微企业补贴比例为30%。科研机构补贴比例为45%。"), (B, "科研机构补贴比例为90%。")],
+        f"《{A}》中小微企业和科研机构的补贴比例分别是多少？",
+        [("30%", "45%"), ()],
+    ),
+}
+
+
+@pytest.mark.parametrize("name", [*CASES, *ROUND3])
 async def test_complete_answer_contract(app, client, auth_headers, name):
-    result, _trace, docs, passages = await replay(app, client, auth_headers, name)
-    expected = CASES[name][2]
+    cases = CASES if name in CASES else ROUND3
+    result, trace, docs, passages = await replay(app, client, auth_headers, name, cases=cases)
+    if name in {"notice", "superseded"}:
+        assert "conflicting_evidence" in result["refusal_reasons"]
+        assert len(trace["final_context_json"]) == len(docs)
+    expected = cases[name][2]
     if expected is None:
         assert result["refusal"] and result["refusal_reasons"] and not result["citations"]
         return

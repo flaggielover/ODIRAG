@@ -30,6 +30,7 @@ from app.policy_intelligence.extraction import date_pattern, parse_calendar_date
 from app.providers import ProviderUnavailableError
 from app.rag.untrusted_content import screen_text
 from app.rag.verification import CompositeAnswerVerifier, VerificationInput
+from app.retrieval import RetrievalHit
 from app.runtime import ApplicationRuntime
 from app.services.chat import ChatAnswer, ChatService
 from app.services.starter_budget import SharedChecks
@@ -108,18 +109,20 @@ def propose(row: Evidence) -> Candidate | None:
         return Candidate(
             row, "detail", f"{topic}中，{basis}{benefit}，{unit}最高多少{currency}？", match[0]
         )
+    return _field_question(row, body, topic)
+
+
+def _field_question(row: Evidence, body: str, topic: str) -> Candidate | None:
     # A verified structured key or heading has priority only if also visible in the quote.
     fields = [key for key in (row.field, row.section, body) if key and key in body]
     for field in fields:
         if (match := _DATE.search(field)) and _CALENDAR.search(body.partition(match[0])[2]):
             label = match[0]
             if "截止" in label:
-                text = re.split(r"[。；;，,]", body.partition(label)[2], maxsplit=1)[0]
-                day_match = re.search(date_pattern(iso=True), text.replace("/", "-"))
-                if not day_match or not (day := parse_calendar_date(day_match[0])):
+                dated = _deadline_label(body, label)
+                if not dated:
                     continue
-                if day < datetime.now(ZoneInfo("Asia/Shanghai")).date():
-                    label = "历史" + label
+                label = dated
             return Candidate(row, "date", f"{topic}的{label}是什么时候？", match[0])
         if (match := _SCOPE.search(field)) and len(body.partition(match[0])[2].strip()) >= 6:
             return Candidate(row, "scope", f"{topic}的{match[0]}是什么？", match[0])
@@ -128,6 +131,16 @@ def propose(row: Evidence) -> Candidate | None:
         if (match := _ARTICLE.match(field)) and len(body) >= 20:
             return Candidate(row, "detail", f"{topic}的{match[0]}规定了什么？", match[0])
     return None
+
+
+def _deadline_label(body: str, label: str) -> str | None:
+    text = re.split(r"[。；;，,]", body.partition(label)[2], maxsplit=1)[0]
+    day_match = re.search(date_pattern(iso=True), text.replace("/", "-"))
+    if not day_match or not (day := parse_calendar_date(day_match[0])):
+        return None
+    if day < datetime.now(ZoneInfo("Asia/Shanghai")).date():
+        return "历史" + label
+    return label
 
 
 async def candidates(session: AsyncSession, runtime: ApplicationRuntime) -> tuple[Candidate, ...]:
@@ -188,10 +201,24 @@ async def candidates(session: AsyncSession, runtime: ApplicationRuntime) -> tupl
         .order_by(Document.updated_at.desc(), Chunk.chunk_index, Document.id.desc())
         .limit(64)
     )
+    rows = [Evidence(*record) for record in await session.execute(query)]
+    ordered = _ordered_candidates(rows, index)
+    if not ordered:
+        return ()
+    batch = ordered[:12]
+    payloads = await runtime.vector_store.point_payloads([c.evidence.chunk_id for c in batch])
+    return tuple(
+        item
+        for item in batch
+        if _current_point(item.evidence, payloads.get(item.evidence.chunk_id, {}), runtime)
+    )
+
+
+def _ordered_candidates(rows: list[Evidence], index: BM25Index) -> list[Candidate]:
+    """Discard ambiguous and stale rows before interleaving the three directions."""
     unique: dict[str, Candidate] = {}
     ambiguous = set()
-    for record in await session.execute(query):
-        row = Evidence(*record)
+    for row in rows:
         if index.content_hash(row.chunk_id) != content_sha256(row.content):
             continue
         if candidate := propose(row):
@@ -205,59 +232,30 @@ async def candidates(session: AsyncSession, runtime: ApplicationRuntime) -> tupl
         [c for c in unique.values() if c.direction == key] for key in ("detail", "scope", "date")
     ]
     ordered = [group[i] for i in range(max(map(len, groups))) for group in groups if i < len(group)]
-    if not ordered:
-        return ()
-    batch = ordered[:12]
-    payloads = await runtime.vector_store.point_payloads([c.evidence.chunk_id for c in batch])
-    live: list[Candidate] = []
-    for item in batch:
-        source = item.evidence
-        point = payloads.get(source.chunk_id, {})
-        if (
-            point.get("document_id") == source.document_id
-            and point.get("document_version") == source.version
-            and point.get("title") == source.title
-            and point.get("content") == source.content
-            and point.get("source_url") == source.url
-            and point.get("official_status") == "official"
-            and point.get("embedding_model") == runtime.embedding_provider.model_name
-            and point.get("embedding_version") == runtime.embedding_batcher.version
-        ):
-            live.append(item)
-    return tuple(live)
+    return ordered
+
+
+def _current_point(source: Evidence, point: dict[str, object], runtime: ApplicationRuntime) -> bool:
+    return (
+        point.get("document_id") == source.document_id
+        and point.get("document_version") == source.version
+        and point.get("title") == source.title
+        and point.get("content") == source.content
+        and point.get("source_url") == source.url
+        and point.get("official_status") == "official"
+        and point.get("embedding_model") == runtime.embedding_provider.model_name
+        and point.get("embedding_version") == runtime.embedding_batcher.version
+    )
 
 
 async def verified(item: Candidate, result: ChatAnswer, chat: ChatService) -> Starter | None:
-    trace = result.retrieval_trace
-    if (
-        result.refusal
-        or not result.answer.strip()
-        or result.answer_support_validated is not True
-        or result.conflicts
-        or result.outdated
-        or len(result.citations) != 1
-        or trace is None
-        or trace.rerank_metadata.get("error")
-        or any(w.startswith("index_inconsistent:") for w in trace.warnings)
-    ):
+    if not _clean_result(result):
+        return None
+    hit = _verified_source(item, result)
+    if hit is None:
         return None
     source = item.evidence
     citation = result.citations[0]
-    hit = next((h for h in trace.final_results if h.chunk_id == source.chunk_id), None)
-    if (
-        not hit
-        or hit.metadata.get("document_version") != source.version
-        or hit.content != source.content
-        or citation.chunk_id != source.chunk_id
-        or citation.document_id != source.document_id
-        or citation.title != source.title
-        or not citation.url
-        or citation.url != source.url
-        or not citation.quote.strip()
-        or citation.quote not in " ".join(source.content.split())
-        or item.anchor not in citation.quote
-    ):
-        return None
     # Check the actual user-visible passage, including in extractive mode where
     # chat otherwise trusts the first 220 characters of each selected chunk.
     if not chat.orchestrator and citation.quote not in result.answer:
@@ -280,6 +278,46 @@ async def verified(item: Candidate, result: ChatAnswer, chat: ChatService) -> St
         chunk_id=source.chunk_id,
         quote=citation.quote,
     )
+
+
+def _clean_result(result: ChatAnswer) -> bool:
+    trace = result.retrieval_trace
+    return not (
+        result.refusal
+        or not result.answer.strip()
+        or result.answer_support_validated is not True
+        or result.conflicts
+        or result.outdated
+        or len(result.citations) != 1
+        or trace is None
+        or trace.rerank_metadata.get("error")
+        or any(w.startswith("index_inconsistent:") for w in trace.warnings)
+    )
+
+
+def _verified_source(item: Candidate, result: ChatAnswer) -> RetrievalHit | None:
+    """Require one current citation whose literal quote contains the candidate anchor."""
+    trace = result.retrieval_trace
+    if trace is None:
+        return None
+    source = item.evidence
+    citation = result.citations[0]
+    hit = next((h for h in trace.final_results if h.chunk_id == source.chunk_id), None)
+    if (
+        not hit
+        or hit.metadata.get("document_version") != source.version
+        or hit.content != source.content
+        or citation.chunk_id != source.chunk_id
+        or citation.document_id != source.document_id
+        or citation.title != source.title
+        or not citation.url
+        or citation.url != source.url
+        or not citation.quote.strip()
+        or citation.quote not in " ".join(source.content.split())
+        or item.anchor not in citation.quote
+    ):
+        return None
+    return hit
 
 
 class StarterCache:
@@ -388,17 +426,21 @@ class StarterCache:
                     self._remaining = batch
                     self._retry_at = 0
                 self._renew()
-            if not self._task or self._task.done():
-                if self._remaining and now >= self._retry_at:
-                    self._task = asyncio.create_task(self._build(self._remaining))
-                elif not self._remaining and batch and now >= self._refresh_at:
-                    # Keep only still-live, unexpired receipts while refreshing.
-                    self._task = asyncio.create_task(self._build(batch))
-            pending = bool(self._task and not self._task.done())
-            return StarterPage(
-                items=list(self._items),
-                pending=pending or bool(self._remaining and 0 < self._retry_at - now <= 1),
-            )
+            return self._schedule(batch, now)
+
+    def _schedule(self, batch: tuple[Candidate, ...], now: float) -> StarterPage:
+        """Under the cache lock, resume queued work or refresh live receipts."""
+        if not self._task or self._task.done():
+            if self._remaining and now >= self._retry_at:
+                self._task = asyncio.create_task(self._build(self._remaining))
+            elif not self._remaining and batch and now >= self._refresh_at:
+                # Keep only still-live, unexpired receipts while refreshing.
+                self._task = asyncio.create_task(self._build(batch))
+        pending = bool(self._task and not self._task.done())
+        return StarterPage(
+            items=list(self._items),
+            pending=pending or bool(self._remaining and 0 < self._retry_at - now <= 1),
+        )
 
     def _renew(self) -> None:
         self._expires = monotonic() + self.settings.starter_cache_seconds
