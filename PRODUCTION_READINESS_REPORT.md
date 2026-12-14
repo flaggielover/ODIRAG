@@ -28,11 +28,11 @@ Public production URL: <https://rag.suzheodirag.top/>
 This report supersedes the historical readiness checkpoints that previously lived
 in this file. Detailed evidence remains in the phase reports and Git history:
 
-- `PRODUCTION_PHASE_1_REPORT.md`
-- `PRODUCTION_PHASE_2_REPORT.md`
-- `PRODUCTION_PHASE_3_REPORT.md`
-- `PRODUCTION_PHASE_4_REPORT.md`
-- `PRODUCTION_PHASE_5_REPORT.md`
+- [`docs/reports/PRODUCTION_PHASE_1_REPORT.md`](docs/reports/PRODUCTION_PHASE_1_REPORT.md)
+- [`docs/reports/PRODUCTION_PHASE_2_REPORT.md`](docs/reports/PRODUCTION_PHASE_2_REPORT.md)
+- [`docs/reports/PRODUCTION_PHASE_3_REPORT.md`](docs/reports/PRODUCTION_PHASE_3_REPORT.md)
+- [`docs/reports/PRODUCTION_PHASE_4_REPORT.md`](docs/reports/PRODUCTION_PHASE_4_REPORT.md)
+- [`docs/reports/PRODUCTION_PHASE_5_REPORT.md`](docs/reports/PRODUCTION_PHASE_5_REPORT.md)
 
 ## Current Production Identity
 

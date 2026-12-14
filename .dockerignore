@@ -14,6 +14,10 @@
 **/.mypy_cache
 **/.ruff_cache
 **/.coverage
+**/.coverage.*
+**/coverage.json
+**/coverage.xml
+**/coverage.lcov
 **/htmlcov
 
 **/node_modules
@@ -35,10 +39,8 @@ deploy/production/secrets/*
 !deploy/production/secrets/README.md
 
 # Reports and local planning evidence are not runtime dependencies.
+# Historical reports, acceptance records and development briefs live under docs/.
 *_REPORT.md
-PHASE_1_EXECUTION_PLAN.md
-PRODUCTION_ACCEPTANCE_CHECKLIST.md
-PRODUCTION_READINESS_REPORT.md
 IMPLEMENTATION_STATUS.md
 docs
 
