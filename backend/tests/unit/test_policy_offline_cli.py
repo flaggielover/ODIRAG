@@ -23,9 +23,7 @@ ITEMS = REPO / "data/evaluation/v2/candidate_v1_1/items.jsonl"
 @pytest.fixture(scope="module")
 def offline() -> ModuleType:
     path = REPO / "scripts/eval/policy_intelligence_offline.py"
-    spec = importlib.util.spec_from_file_location(
-        "policy_intelligence_offline_cli", path
-    )
+    spec = importlib.util.spec_from_file_location("policy_intelligence_offline_cli", path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module  # dataclasses resolve their module
@@ -34,9 +32,7 @@ def offline() -> ModuleType:
 
 
 def _jsonl(path: Path, rows: list[dict[str, Any]]) -> Path:
-    path.write_text(
-        "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), "utf-8"
-    )
+    path.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), "utf-8")
     return path
 
 
@@ -50,9 +46,7 @@ _TEXT = "《甲办法》\n本办法自2021年3月1日起施行。"
 # --- PI-C3 ---------------------------------------------------------------------------
 
 
-def test_c3_invalid_jsonl_names_file_and_line(
-    offline: ModuleType, tmp_path: Path
-) -> None:
+def test_c3_invalid_jsonl_names_file_and_line(offline: ModuleType, tmp_path: Path) -> None:
     path = tmp_path / "items.jsonl"
     path.write_text('{"a": 1}\n\n{"a": \n', encoding="utf-8")
     with pytest.raises(SystemExit, match=r"items\.jsonl:3: invalid JSON"):
@@ -68,9 +62,7 @@ def test_c3_blank_lines_are_still_skipped(offline: ModuleType, tmp_path: Path) -
 # --- PI-C1 ---------------------------------------------------------------------------
 
 
-def test_c1_missing_metadata_lists_every_document(
-    offline: ModuleType, tmp_path: Path
-) -> None:
+def test_c1_missing_metadata_lists_every_document(offline: ModuleType, tmp_path: Path) -> None:
     corpus = _jsonl(
         tmp_path / "corpus.jsonl",
         [{"document_id": d, "text": _TEXT} for d in ("x1", "x2", "x3")],
@@ -95,9 +87,7 @@ def test_c1_complete_metadata_still_loads(offline: ModuleType, tmp_path: Path) -
 
 def test_c1_hash_mismatch_is_still_refused(offline: ModuleType, tmp_path: Path) -> None:
     corpus = _jsonl(tmp_path / "corpus.jsonl", [{"document_id": "x1", "text": _TEXT}])
-    meta = _jsonl(
-        tmp_path / "meta.jsonl", [{"document_id": "x1", "content_sha256": "0" * 64}]
-    )
+    meta = _jsonl(tmp_path / "meta.jsonl", [{"document_id": "x1", "content_sha256": "0" * 64}])
     with pytest.raises(SystemExit, match="does not match content_sha256"):
         offline.load_documents(corpus, meta)
 
@@ -105,9 +95,7 @@ def test_c1_hash_mismatch_is_still_refused(offline: ModuleType, tmp_path: Path) 
 # --- PI-C2 ---------------------------------------------------------------------------
 
 
-def test_c2_document_absent_from_v1_counts_as_added(
-    offline: ModuleType, tmp_path: Path
-) -> None:
+def test_c2_document_absent_from_v1_counts_as_added(offline: ModuleType, tmp_path: Path) -> None:
     from app.policy_intelligence.extraction import PolicyFactExtractor
 
     x = PolicyFactExtractor()
@@ -115,9 +103,7 @@ def test_c2_document_absent_from_v1_counts_as_added(
     text = "《乙办法》（国办发〔2020〕1号）\n本办法自2020年3月1日起施行。"
     new = x.extract("new", text, title="乙办法")
     v1 = tmp_path / "v1.json"
-    v1.write_text(
-        json.dumps({"records": [known.as_dict()]}, default=str), encoding="utf-8"
-    )
+    v1.write_text(json.dumps({"records": [known.as_dict()]}, default=str), encoding="utf-8")
     result = offline.changes_vs_v1([known, new], v1)
     assert result["counts"]["documents:added"] == 1
     assert result["counts"]["effective_on:added"] == 1
@@ -131,9 +117,7 @@ def test_c2_document_absent_from_v1_counts_as_added(
 class _FailsOn:
     name = "fails-on-bad"
 
-    def extract(
-        self, document_id: str, text: str, *, title: str = "", kind: Any = None
-    ) -> Any:
+    def extract(self, document_id: str, text: str, *, title: str = "", kind: Any = None) -> Any:
         if document_id.startswith("bad"):
             raise RuntimeError(f"cannot read {document_id}")
         from app.policy_intelligence.extraction import PolicyFactExtractor
@@ -159,10 +143,7 @@ def test_c5_every_failing_document_is_reported(offline: ModuleType) -> None:
 def _cli_inputs(tmp_path: Path, ids: tuple[str, ...], items: Path = ITEMS) -> list[str]:
     corpus = _jsonl(
         tmp_path / "corpus.jsonl",
-        [
-            {"document_id": d, "text": _TEXT, "title": "甲办法", "document_kind": None}
-            for d in ids
-        ],
+        [{"document_id": d, "text": _TEXT, "title": "甲办法", "document_kind": None} for d in ids],
     )
     return [
         "--corpus",
@@ -222,9 +203,7 @@ def test_c4_probe_failure_fails_the_run_only_when_asked(
     code: int,
 ) -> None:
     monkeypatch.setattr(offline, "run_probes", _fake_probes(passed))
-    argv = _cli_inputs(tmp_path, ("ok1",)) + (
-        ["--fail-on-probe-failure"] if flag else []
-    )
+    argv = _cli_inputs(tmp_path, ("ok1",)) + (["--fail-on-probe-failure"] if flag else [])
     assert offline.main(argv) == code
     out = capsys.readouterr().out
     assert ("FAIL" if not passed else "PASS") in out
@@ -240,9 +219,7 @@ _MARKER = "PRIVATE-MARKER-7f3a 张三 身份证 110101"
 class _LeakyExtractor:
     name = "leaky"
 
-    def extract(
-        self, document_id: str, text: str, *, title: str = "", kind: Any = None
-    ) -> Any:
+    def extract(self, document_id: str, text: str, *, title: str = "", kind: Any = None) -> Any:
         raise ValueError(f"cannot parse {_MARKER}: {text[:20]}")
 
 
@@ -282,11 +259,7 @@ def test_empty_items_are_refused_before_any_probe_runs(
 def test_items_without_the_probe_items_are_refused(
     offline: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    rows = [
-        json.loads(line)
-        for line in ITEMS.read_text(encoding="utf-8").splitlines()
-        if line
-    ]
+    rows = [json.loads(line) for line in ITEMS.read_text(encoding="utf-8").splitlines() if line]
     probe_ids = {probe.item_id for probe in offline.PROBES}
     kept = [row for row in rows if row["item_id"] not in probe_ids][:5]
     items = _jsonl(tmp_path / "items.jsonl", kept)
@@ -304,17 +277,11 @@ def test_run_probes_reports_missing_inputs_instead_of_asserting(
     from app.policy_intelligence.extraction import PolicyFactExtractor
 
     record = PolicyFactExtractor().extract("ok1", _TEXT, title="甲办法")
-    ctx = offline.Context(
-        PolicyKnowledgeBase([record]), {"ok1": record}, {"ok1": _TEXT}, {}
-    )
+    ctx = offline.Context(PolicyKnowledgeBase([record]), {"ok1": record}, {"ok1": _TEXT}, {})
     with pytest.raises(offline.InputError) as empty:
         offline.run_probes(ctx)
     assert empty.value.code == "missing_probe_items"
-    rows = [
-        json.loads(line)
-        for line in ITEMS.read_text(encoding="utf-8").splitlines()
-        if line
-    ]
+    rows = [json.loads(line) for line in ITEMS.read_text(encoding="utf-8").splitlines() if line]
     ctx.items = {row["item_id"]: row for row in rows}
     with pytest.raises(offline.InputError) as absent:
         offline.run_probes(ctx)  # the probes read documents this corpus does not hold
@@ -327,9 +294,7 @@ def test_a_missing_input_file_is_a_stable_error(
     offline: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str], role: str
 ) -> None:
     argv = _cli_inputs(tmp_path, ("ok1",))
-    flag = {"corpus": "--corpus", "items": "--items", "regression": "--regression-set"}[
-        role
-    ]
+    flag = {"corpus": "--corpus", "items": "--items", "regression": "--regression-set"}[role]
     argv[argv.index(flag) + 1] = str(tmp_path / "absent.jsonl")
     assert offline.main(argv) == 1
     report = json.loads(capsys.readouterr().out)
