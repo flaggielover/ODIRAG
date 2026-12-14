@@ -26,7 +26,7 @@ L3（离线实验在授权语料上重跑并与已发布结果一致）需要受
 
 | 来源 | 条目 | 说明 |
 |---|---:|---|
-| `unit-tests` | 312 | 用 `capture-tests` 运行 7 个政策单元测试文件，记录每一次不同的 `extract` 调用输入（全部为仓库内合成文本） |
+| `unit-tests` | 312 | 用 `capture-tests` 运行 7 个 L0 政策单元测试文件（`CAPTURE_FILES` 显式列出；PI-0 自己的契约、快照、CLI 测试不采集，测试检查每个 `test_policy_*.py` 都已归类，且重跑 `capture-tests` 结果与已提交输入逐字节相同），记录每一次不同的 `extract` 调用输入（全部为仓库内合成文本） |
 | `contract` | 38 | 手写的边界、优先级与 PI-S1–S6 复现输入 |
 | `regression` | 35 | 回归集中的全部文档 |
 | `regression-case` | 25 | 回归集每例全部期望的实际值（知识库层：`status_as_of`、冲突、废止属性） |

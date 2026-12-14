@@ -218,3 +218,23 @@ def test_local_corpus_entries_never_carry_their_document_ids(
     assert tool.main(["generate", "--corpus", str(corpus), "--out", str(inside)]) == 1
     assert not inside.exists()
     assert tool.main(["generate", "--corpus", str(corpus), "--out", str(tmp_path / "s.json")]) == 0
+
+
+# --- capture-tests is reproducible ------------------------------------------------------------
+
+
+def test_every_policy_test_file_is_classified(tool: ModuleType) -> None:
+    present = {
+        path.relative_to(tool.BACKEND).as_posix()
+        for path in tool.BACKEND.glob("tests/unit/test_policy_*.py")
+    }
+    assert set(tool.CAPTURE_FILES).isdisjoint(tool.NOT_CAPTURED)
+    assert present == set(tool.CAPTURE_FILES) | set(tool.NOT_CAPTURED)
+
+
+def test_capture_tests_reproduces_the_committed_inputs(tool: ModuleType, tmp_path: Path) -> None:
+    """Rerunning capture-tests without a code change must not change the snapshot inputs."""
+
+    out = tmp_path / "inputs.jsonl"
+    assert tool.capture_tests(out) == 0
+    assert out.read_text(encoding="utf-8") == tool.UNIT_TEST_INPUTS.read_text(encoding="utf-8")

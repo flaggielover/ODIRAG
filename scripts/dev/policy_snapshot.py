@@ -64,9 +64,25 @@ SNAPSHOT_V1 = SNAPSHOT_DIR / "snapshot_v1.json"
 SCHEMA = "odirag-policy-snapshot-v2"
 EXTRACTION = BACKEND / "app" / "policy_intelligence" / "extraction.py"
 
-# Unit-test files whose extract() calls are captured; any test module of the
-# policy package belongs here.
-CAPTURE_GLOBS = ("tests/unit/test_policy_*.py",)
+# Unit-test files whose extract() calls are captured (the L0 suite). The PI-0
+# files are not captured: the snapshot and CLI tests run the snapshot itself, and
+# the contract tests pin their own inputs. A new policy test file must be added to
+# one of the two lists (a test checks that every test_policy_*.py is classified),
+# so that rerunning capture-tests never changes the inputs by itself.
+CAPTURE_FILES = (
+    "tests/unit/test_policy_document_number_identity.py",
+    "tests/unit/test_policy_effective_subject_binding.py",
+    "tests/unit/test_policy_intelligence.py",
+    "tests/unit/test_policy_intelligence_v2.py",
+    "tests/unit/test_policy_number_mentions.py",
+    "tests/unit/test_policy_results_release.py",
+    "tests/unit/test_policy_same_title_versions.py",
+)
+NOT_CAPTURED = (
+    "tests/unit/test_policy_behaviour_contract.py",
+    "tests/unit/test_policy_offline_cli.py",
+    "tests/unit/test_policy_snapshot.py",
+)
 
 Factory = Callable[[], Any]
 
@@ -435,9 +451,7 @@ PolicyFactExtractor.extract = _recording
 
 
 def capture_tests(out: Path) -> int:
-    files = sorted(
-        str(path.relative_to(BACKEND)) for g in CAPTURE_GLOBS for path in BACKEND.glob(g)
-    )
+    files = list(CAPTURE_FILES)
     with tempfile.TemporaryDirectory() as tmp:
         plugin = Path(tmp) / "policy_snapshot_capture.py"
         plugin.write_text(_PLUGIN, encoding="utf-8")
