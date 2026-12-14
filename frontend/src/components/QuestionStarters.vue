@@ -49,7 +49,10 @@ async function load(rotate = false) {
     if (rotate) offset.value++
     if (!chosen && !visible.value.length && page.items[0]) selected.value = page.items[0].direction
     if (preview.value) {
-      preview.value = items.value.find(item => item.chunk_id === preview.value?.chunk_id)
+      const opened = preview.value
+      preview.value = items.value.find(item =>
+        item.chunk_id === opened.chunk_id && item.version === opened.version && item.quote === opened.quote,
+      )
     }
   } catch {
     if (current.signal.aborted) return
@@ -95,8 +98,8 @@ onUnmounted(() => {
     <div class="starter-tools">
       <small role="status">
         <template v-if="error">暂时无法读取推荐，仍可直接提问。</template>
-        <template v-else-if="pending">正在核对原文和引用…</template>
         <template v-else-if="visible.length">选择问题填入草稿，编辑后发送</template>
+        <template v-else-if="pending">正在核对原文和引用…</template>
         <template v-else-if="items.length">这个方向暂无可核实的问题，试试其他方向。</template>
         <template v-else>暂无可核实的推荐问题。你可以直接提问或<RouterLink to="/documents">查看文档状态</RouterLink>。</template>
       </small>

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
+from weakref import ref
 
 import pytest
 from sqlalchemy import update
@@ -126,3 +127,128 @@ async def test_budget_and_invalid_citations_fail_closed(app, client, auth_header
     app.state.starters._expires = 0
     assert not await _ready(client, auth_headers)
     assert len(app.state.starters._checks) == 1
+
+
+async def test_preview_accounting_is_isolated(app, client, auth_headers):
+    await _index(app, client, auth_headers)
+    registry = app.state.metrics.prometheus_registry
+
+    def user_stages():
+        return {
+            str(s.labels): s.value
+            for family in registry.collect()
+            for s in family.samples
+            if s.name
+            in (
+                "odirag_rag_stage_total",
+                "odirag_rag_requests_total",
+                "odirag_provider_requests_total",
+            )
+        }
+
+    before = user_stages()
+    [item] = await _ready(client, auth_headers)
+    assert user_stages() == before
+    assert registry.get_sample_value("odirag_starter_checks_total", {"outcome": "accepted"}) == 1
+    assert (
+        registry.get_sample_value(
+            "odirag_starter_stage_seconds_count", {"stage": "bm25", "outcome": "success"}
+        )
+        == 1
+    )
+    await client.post("/api/chat", headers=auth_headers, json={"query": item["query"]})
+    assert user_stages() != before
+
+
+async def test_soft_refresh_and_config_change(app, client, auth_headers):
+    await _index(app, client, auth_headers)
+    items = await _ready(client, auth_headers)
+    cache = app.state.starters
+    cache._refresh_at = 0
+    async with app.state.database.session_factory() as session:
+        page = await cache.read(session)
+        assert page.pending and [i.model_dump() for i in page.items] == items
+        app.state.settings.retrieval_final_top_k += 1
+        assert (await cache.read(session)).items == []
+        app.state.settings.answer_provider = "llm"
+        assert not (await cache.read(session)).pending
+
+
+async def test_partial_budget_resumes_at_next_candidate(app, client, auth_headers):
+    await _index(app, client, auth_headers)
+    cache = app.state.starters
+    async with app.state.database.session_factory() as session:
+        [candidate] = await candidates(session, app.state.runtime)
+    app.state.settings.starter_checks_per_minute = 1
+    cache._index = ref(app.state.runtime.bm25_index)
+    cache._batch = (candidate, replace(candidate, query=candidate.query + "请引用原文。"))
+    await cache._build(cache._batch)
+    assert cache._remaining == cache._batch[1:]
+    cache._checks[0] -= 61
+    await cache._build(cache._remaining)
+    assert not cache._remaining and len(cache._items) == 2
+
+
+@pytest.mark.parametrize(("infra", "attempts"), [(True, 1), (False, 3)])
+async def test_local_error_does_not_abort_batch(
+    app, client, auth_headers, monkeypatch, infra, attempts
+):
+    from app.providers import ProviderUnavailableError
+
+    await _index(app, client, auth_headers)
+    cache = app.state.starters
+    async with app.state.database.session_factory() as session:
+        [candidate] = await candidates(session, app.state.runtime)
+    cache._index = ref(app.state.runtime.bm25_index)
+    cache._batch = (
+        replace(candidate, query="无效候选"),
+        candidate,
+        replace(candidate, query="错误"),
+        replace(candidate, query="不再调用"),
+    )
+    check = cache._check
+
+    async def fail_locally(item):
+        if infra:
+            raise ProviderUnavailableError("embedding", "offline")
+        if item != candidate:
+            raise ValueError("invalid candidate")
+        return await check(item)
+
+    monkeypatch.setattr(cache, "_check", fail_locally)
+    await cache._build(cache._batch)
+    assert len(cache._checks) == attempts
+    assert bool(cache._items) is not infra
+
+
+async def test_global_receipts_and_budget(app, client, auth_headers):
+    import os
+    import uuid
+
+    from app.services.starter_budget import SharedChecks
+    from app.services.starters import _receipt, _restore
+
+    url = os.environ.get("ODIRAG_TEST_REDIS_URL")
+    if not url:
+        pytest.skip("ODIRAG_TEST_REDIS_URL is not set")
+    await _index(app, client, auth_headers)
+    await _ready(client, auth_headers)
+    cache = app.state.starters
+    [candidate] = cache._batch
+    [item] = cache._items
+    first, second = SharedChecks(url, 2), SharedChecks(url, 2)
+    first.prefix = second.prefix = f"test:{{{uuid.uuid4().hex}}}:"
+    try:
+        results = await asyncio.gather(first.claim("a", 1), second.claim("a", 1))
+        [token] = [t for status, t in results if status == "claimed"]
+        assert any(status == token for status, _ in results)
+        assert (await second.claim("b", 1))[0] == "budget"
+        await first.finish("a", token, _receipt(candidate, item))
+        await second.finish("a", "late", "rejected")
+        receipt, _ = await second.claim("a", 1)
+        assert item.quote not in receipt
+        assert _restore(candidate, receipt) == item
+        assert _restore(candidate, receipt + "x") is None
+    finally:
+        await first.close()
+        await second.close()

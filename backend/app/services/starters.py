@@ -7,13 +7,18 @@ import re
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from datetime import datetime
 from time import monotonic
 from typing import Literal
 from weakref import ref
+from zoneinfo import ZoneInfo
 
 import structlog
+from prometheus_client import CollectorRegistry
 from pydantic import BaseModel
+from redis.exceptions import RedisError
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.bm25 import BM25Index
@@ -21,10 +26,14 @@ from app.config import Settings
 from app.corpus.manifest import content_sha256
 from app.database.session import DatabaseManager
 from app.models import Chunk, DataLineage, Document, DocumentVersion, Source, StructuredKnowledge
+from app.policy_intelligence.extraction import date_pattern, parse_calendar_date
+from app.providers import ProviderUnavailableError
 from app.rag.untrusted_content import screen_text
 from app.rag.verification import CompositeAnswerVerifier, VerificationInput
 from app.runtime import ApplicationRuntime
 from app.services.chat import ChatAnswer, ChatService
+from app.services.starter_budget import SharedChecks
+from app.starter_metrics import StarterMetrics
 
 Direction = Literal["detail", "scope", "date"]
 logger = structlog.get_logger(__name__)
@@ -87,21 +96,31 @@ def propose(row: Evidence) -> Candidate | None:
     body = " ".join(row.content.split())[:220]
     if screen_text(row.title + "\n" + row.content).suspicious:
         return None
-    if match := _RATIO.search(body):
-        subject, basis, benefit = match.groups()
-        query = f"{subject}按{basis.removesuffix('的')}的多少比例给予{benefit}？"
-        return Candidate(row, "detail", query, match[0])
-    if match := _LIMIT.search(body):
-        basis, benefit, unit, currency = match.groups()
-        return Candidate(row, "detail", f"{basis}{benefit}，{unit}最高多少{currency}？", match[0])
     topic = _SUFFIX.sub("", row.title).removeprefix("关于")
     if topic == row.title or not re.fullmatch(r"[\w·（）()、 -]{3,42}", topic):
         return None
+    if match := _RATIO.search(body):
+        subject, basis, benefit = match.groups()
+        query = f"{topic}中，{subject}按{basis.removesuffix('的')}的多少比例给予{benefit}？"
+        return Candidate(row, "detail", query, match[0])
+    if match := _LIMIT.search(body):
+        basis, benefit, unit, currency = match.groups()
+        return Candidate(
+            row, "detail", f"{topic}中，{basis}{benefit}，{unit}最高多少{currency}？", match[0]
+        )
     # A verified structured key or heading has priority only if also visible in the quote.
     fields = [key for key in (row.field, row.section, body) if key and key in body]
     for field in fields:
         if (match := _DATE.search(field)) and _CALENDAR.search(body.partition(match[0])[2]):
-            return Candidate(row, "date", f"{topic}的{match[0]}是什么时候？", match[0])
+            label = match[0]
+            if "截止" in label:
+                text = re.split(r"[。；;，,]", body.partition(label)[2], maxsplit=1)[0]
+                day_match = re.search(date_pattern(iso=True), text.replace("/", "-"))
+                if not day_match or not (day := parse_calendar_date(day_match[0])):
+                    continue
+                if day < datetime.now(ZoneInfo("Asia/Shanghai")).date():
+                    label = "历史" + label
+            return Candidate(row, "date", f"{topic}的{label}是什么时候？", match[0])
         if (match := _SCOPE.search(field)) and len(body.partition(match[0])[2].strip()) >= 6:
             return Candidate(row, "scope", f"{topic}的{match[0]}是什么？", match[0])
         if (match := _DETAIL.search(field)) and len(body.partition(match[0])[2].strip()) >= 6:
@@ -170,12 +189,17 @@ async def candidates(session: AsyncSession, runtime: ApplicationRuntime) -> tupl
         .limit(64)
     )
     unique: dict[str, Candidate] = {}
+    ambiguous = set()
     for record in await session.execute(query):
         row = Evidence(*record)
         if index.content_hash(row.chunk_id) != content_sha256(row.content):
             continue
         if candidate := propose(row):
-            unique.setdefault(candidate.query, candidate)
+            prior = unique.setdefault(candidate.query, candidate)
+            if prior.evidence.document_id != row.document_id:
+                ambiguous.add(candidate.query)
+    for question in ambiguous:
+        unique.pop(question)
     # Round robin across directions before applying the inference budget.
     groups = [
         [c for c in unique.values() if c.direction == key] for key in ("detail", "scope", "date")
@@ -267,11 +291,22 @@ class StarterCache:
         runtime: ApplicationRuntime,
         settings: Settings,
         chat_factory: Callable[[AsyncSession], ChatService],
+        registry: CollectorRegistry,
     ) -> None:
         self.database = database
         self.runtime = runtime
         self.settings = settings
         self.chat_factory = chat_factory
+        self.metrics = StarterMetrics(registry)
+        self.shared = (
+            SharedChecks(settings.redis_url, settings.dependency_timeout_seconds)
+            if settings.rate_limit_backend == "redis" and settings.environment != "test"
+            else None
+        )
+        self._fingerprint = ""
+        self._remaining: tuple[Candidate, ...] = ()
+        self._retry_at = 0.0
+        self._refresh_at = 0.0
         self._lock = asyncio.Lock()
         self._index: ref[BM25Index] = ref(runtime.bm25_index)
         self._batch: tuple[Candidate, ...] = ()
@@ -280,51 +315,196 @@ class StarterCache:
         self._expires = 0.0
         self._checks: deque[float] = deque()
 
+    def _enabled(self) -> bool:
+        remote = (
+            self.settings.answer_provider == "llm"
+            or self.settings.rerank_provider == "remote"
+            or self.settings.embedding_provider == "remote"
+        )
+        return bool(
+            self.settings.starter_checks_per_minute
+            and (not remote or self.settings.starter_remote_enabled)
+        )
+
+    def _configuration(self) -> str:
+        # A digest only. Never serialize credentials, questions or passages to Redis.
+        fields = {
+            k: v
+            for k, v in self.settings.model_dump(mode="json").items()
+            if k.startswith(
+                (
+                    "retrieval_",
+                    "rerank_",
+                    "embedding_",
+                    "grounding_",
+                    "evidence_",
+                    "grounded_",
+                    "untrusted_",
+                    "direct_llm_",
+                    "qdrant_",
+                    "coze_",
+                    "starter_",
+                )
+            )
+            and not k.endswith(("_key", "_token"))
+        }
+        return content_sha256(
+            repr(
+                (
+                    fields,
+                    self.settings.answer_provider,
+                    self.settings.llm_provider,
+                    self.runtime.grounded_answer_prompt,
+                    self.runtime.evidence_sufficiency_gate.model_name,
+                    self.runtime.bm25_index.retrieval_fingerprint(),
+                )
+            )
+        )
+
     async def read(self, session: AsyncSession) -> StarterPage:
-        if not self.settings.starter_checks_per_minute:
-            return StarterPage(items=[], pending=False)
-        index = self.runtime.bm25_index
         async with self._lock:
+            if not self._enabled():
+                await self._cancel()
+                self._fingerprint = ""
+                return StarterPage(items=[], pending=False)
+            index = self.runtime.bm25_index
             batch = await candidates(session, self.runtime)
+            fingerprint = await asyncio.to_thread(self._configuration)
             if index is not self.runtime.bm25_index:
                 return StarterPage(items=[], pending=True)
-            if index is not self._index() or batch != self._batch or monotonic() >= self._expires:
-                await self.close()
+            now = monotonic()
+            changed = (
+                index is not self._index()
+                or batch != self._batch
+                or fingerprint != self._fingerprint
+            )
+            if changed or now >= self._expires:
+                await self._cancel()
                 self._index = ref(index)
+                self._fingerprint = fingerprint
                 self._batch = batch
                 self._items = []
-                self._expires = monotonic() + self.settings.starter_cache_seconds
-                if batch:
+                if changed or not self._remaining:
+                    self._remaining = batch
+                    self._retry_at = 0
+                self._renew()
+            if not self._task or self._task.done():
+                if self._remaining and now >= self._retry_at:
+                    self._task = asyncio.create_task(self._build(self._remaining))
+                elif not self._remaining and batch and now >= self._refresh_at:
+                    # Keep only still-live, unexpired receipts while refreshing.
                     self._task = asyncio.create_task(self._build(batch))
+            pending = bool(self._task and not self._task.done())
             return StarterPage(
-                items=list(self._items), pending=self._task is not None and not self._task.done()
+                items=list(self._items),
+                pending=pending or bool(self._remaining and 0 < self._retry_at - now <= 1),
             )
 
-    async def close(self) -> None:
+    def _renew(self) -> None:
+        self._expires = monotonic() + self.settings.starter_cache_seconds
+        self._refresh_at = self._expires - min(120, self.settings.starter_cache_seconds * 0.25)
+
+    async def _cancel(self) -> None:
         if self._task is not None:
             self._task.cancel()
             await asyncio.gather(self._task, return_exceptions=True)
             self._task = None
 
+    async def close(self) -> None:
+        await self._cancel()
+        if self.shared:
+            await self.shared.close()
+
+    async def _check(self, candidate: Candidate) -> Starter | None:
+        async with asyncio.timeout(30), self.database.session_factory() as session:
+            chat = self.chat_factory(session)
+            chat.recorder = self.metrics
+            chat.retrieval_engine.recorder = self.metrics
+            with self.metrics.activate():
+                result = await chat.preview(candidate.query)
+                if result.retrieval_trace and result.retrieval_trace.rerank_metadata.get("error"):
+                    raise ProviderUnavailableError("rerank", "starter_preflight_failed")
+                return await verified(candidate, result, chat)
+
+    async def _admit(self, candidate: Candidate) -> tuple[Starter | None, float]:
+        now = monotonic()
+        limit = self.settings.starter_checks_per_minute
+        while self._checks and self._checks[0] <= now - 60:
+            self._checks.popleft()
+        if not self._enabled():
+            return None, 60
+        if self.shared:
+            key = content_sha256(self._fingerprint + repr(candidate))
+            receipt, token = await self.shared.claim(key, limit)
+            if receipt == "budget":
+                return None, 60
+            if receipt.startswith("running:"):
+                return None, 1
+            if receipt != "claimed":
+                return _restore(candidate, receipt), 0
+        elif len(self._checks) >= limit:
+            return None, max(0.01, self._checks[0] + 60 - now)
+        self._checks.append(now)
+        item = await self._check(candidate)
+        self.metrics.checks.labels("accepted" if item else "rejected").inc()
+        if self.shared:
+            await self.shared.finish(key, token, _receipt(candidate, item))
+        return item, 0
+
     async def _build(self, batch: tuple[Candidate, ...]) -> None:
-        for candidate in batch:
+        errors = 0
+        self._remaining = ()
+        for i, candidate in enumerate(batch):
             if self._index() is not self.runtime.bm25_index:
                 return
-            now = monotonic()
-            while self._checks and self._checks[0] <= now - 60:
-                self._checks.popleft()
-            if len(self._checks) >= self.settings.starter_checks_per_minute:
-                if not self._items:
-                    self._expires = self._checks[0] + 60
-                return
-            self._checks.append(now)
             try:
-                async with asyncio.timeout(30), self.database.session_factory() as session:
-                    chat = self.chat_factory(session)
-                    result = await chat.preview(candidate.query)
-                    if item := await verified(candidate, result, chat):
-                        self._items.append(item)
+                item, delay = await self._admit(candidate)
+                if delay:
+                    self._remaining = batch[i:]
+                    self._retry_at = monotonic() + delay
+                    return
             except Exception as exc:
+                self.metrics.checks.labels("error").inc()
+                errors += 1
                 logger.warning("starter_validation_failed", error_type=type(exc).__name__)
-                self._expires = min(self._expires, monotonic() + 60)
-                return
+                if errors >= 2 or isinstance(
+                    exc, (ProviderUnavailableError, SQLAlchemyError, RedisError, ConnectionError)
+                ):
+                    self._refresh_at = monotonic() + 60
+                    return
+                item = None
+            self._items = [s for s in self._items if s.query != candidate.query]
+            if item:
+                self._items.append(item)
+            self._items.sort(
+                key=lambda s: next(i for i, c in enumerate(self._batch) if c.query == s.query)
+            )
+        self._renew()
+
+
+def _receipt(candidate: Candidate, item: Starter | None) -> str:
+    if not item:
+        return "rejected"
+    start = " ".join(candidate.evidence.content.split()).index(item.quote)
+    return f"{start}:{len(item.quote)}:{content_sha256(item.quote)}"
+
+
+def _restore(candidate: Candidate, receipt: str) -> Starter | None:
+    # Only offsets and a digest cross workers. Reconstruct from live authorized SQL text.
+    m = re.fullmatch(r"(\d{1,6}):(\d{1,3}):([a-f0-9]{64})", receipt)
+    if not m:
+        return None
+    source = candidate.evidence
+    start = int(m[1])
+    quote = " ".join(source.content.split())[start : start + int(m[2])]
+    if candidate.anchor not in quote or content_sha256(quote) != m[3]:
+        return None
+    return Starter(
+        query=candidate.query,
+        direction=candidate.direction,
+        document_id=source.id,
+        version=source.version,
+        title=source.title,
+        chunk_id=source.chunk_id,
+        quote=quote,
+    )

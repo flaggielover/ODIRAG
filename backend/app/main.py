@@ -55,6 +55,7 @@ def create_app(
         application_runtime,
         app_settings,
         lambda session: get_chat_service(session, app_settings, application_runtime),
+        metrics_registry.prometheus_registry,
     )
 
     @asynccontextmanager

@@ -162,6 +162,7 @@ class Settings(BaseSettings):
     review_prompt_name: str = "document_review"
     review_prompt_version: str = "v1"
     # Per API process, across all admin sessions and index generations.
+    starter_remote_enabled: bool = False
     starter_checks_per_minute: int = Field(default=8, ge=0, le=30)
     starter_cache_seconds: int = Field(default=900, ge=60, le=86400)
     answer_provider: Literal["extractive", "llm"] = "extractive"

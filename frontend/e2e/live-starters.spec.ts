@@ -48,6 +48,12 @@ test('逐条预览、填入并发送全部已验证推荐', async ({ page }) => 
   const labels = { detail: '梳理要点', scope: '核对条件', date: '查找日期' }
   expect(new Set(items.map(item => item.direction)).size).toBe(3)
   for (const item of items) {
+    if (item.direction === 'detail') {
+      expect(item.query).toMatch(/四川省软件产业|成都市中小企业/)
+    }
+    if (item.direction === 'date' && Date.now() >= Date.parse('2026-10-01T00:00:00+08:00')) {
+      expect(item.query).toContain('历史')
+    }
     await page.goto('/chat')
     await page.getByRole('button', { name: labels[item.direction] }).press('Enter')
     const row = page.locator('.prompt').filter({ hasText: item.query })
