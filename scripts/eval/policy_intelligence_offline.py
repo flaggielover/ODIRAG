@@ -137,7 +137,15 @@ def text_sha(text: str) -> str:
 
 
 def load_jsonl(path: Path) -> list[dict[str, Any]]:
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
+    rows = []
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        if not line:
+            continue
+        try:
+            rows.append(json.loads(line))
+        except json.JSONDecodeError as exc:
+            raise SystemExit(f"{path}:{number}: invalid JSON: {exc.msg}") from None
+    return rows
 
 
 def check_input(path: Path, role: str, allow_unpinned: bool) -> dict[str, Any]:
@@ -162,6 +170,10 @@ def load_documents(corpus: Path, metadata: Path | None) -> list[dict[str, Any]]:
             raise SystemExit("a text-only corpus needs --corpus-metadata")
         return rows
     meta = {row["document_id"]: row for row in load_jsonl(metadata)}
+    missing = [row["document_id"] for row in rows if row["document_id"] not in meta]
+    if missing:
+        shown = ", ".join(missing[:10]) + (" ..." if len(missing) > 10 else "")
+        raise SystemExit(f"{metadata}: {len(missing)} documents have no metadata: {shown}")
     documents = []
     for row in rows:
         info = meta[row["document_id"]]
@@ -825,7 +837,12 @@ def changes_vs_v1(records: list[PolicyRecord], v1_path: Path) -> dict[str, Any]:
     tally: Counter[str] = Counter()
     rows = []
     for record in records:
-        before = {name: fact["value"] for name, fact in old[record.document_id]["facts"].items()}
+        previous = old.get(record.document_id)
+        if previous is None:
+            # A document v1 never saw: every field and relation counts as added.
+            tally["documents:added"] += 1
+            previous = {"facts": {}, "relations": []}
+        before = {name: fact["value"] for name, fact in previous["facts"].items()}
         after = {name: fact.as_dict()["value"] for name, fact in record.facts.items()}
         for name in sorted(set(before) | set(after)):
             if name not in after:
@@ -849,7 +866,7 @@ def changes_vs_v1(records: list[PolicyRecord], v1_path: Path) -> dict[str, Any]:
                 )
         old_relations = [
             (item["kind"], item["target_title"], item["target_number"])
-            for item in old[record.document_id]["relations"]
+            for item in previous["relations"]
         ]
         new_relations = [
             (item.kind.value, item.target_title, item.target_number) for item in record.relations
@@ -944,7 +961,56 @@ def run_probes(ctx: Context) -> dict[str, Any]:
     }
 
 
-def main() -> None:
+def print_summary(result: dict[str, Any], probes: dict[str, Any], conflicts: int) -> None:
+    summary = {key: result[key] for key in ("coverage", "integrity", "region_agreement")}
+    summary["probes"] = {k: v for k, v in probes.items() if k != "rows"}
+    summary["linking"] = {k: v for k, v in result["subject_linking"].items() if k != "per_item"}
+    summary["regression_set"] = {
+        k: v for k, v in result["regression_set"].items() if k != "failures"
+    }
+    summary["identity_groups"] = len(result["identity_groups"])
+    summary["conflicts"] = conflicts
+    if result["changes_vs_v1"] is not None:
+        summary["changes_vs_v1"] = result["changes_vs_v1"]["counts"]
+    print(json.dumps(summary, ensure_ascii=False, indent=1))
+    for row in probes["rows"]:
+        print(
+            "PASS" if row["pass"] else "FAIL",
+            "changed" if row["expectation_changed_in_v2"] else "-",
+            row["item_id"],
+            row["detail"],
+        )
+
+
+def extract_all(
+    extractor: PolicyFactExtractor, docs_list: list[dict[str, Any]]
+) -> tuple[list[PolicyRecord], list[dict[str, str]]]:
+    """Extract every document; a failure is recorded per document, never skipped silently."""
+
+    records: list[PolicyRecord] = []
+    errors: list[dict[str, str]] = []
+    for doc in docs_list:
+        try:
+            records.append(
+                extractor.extract(
+                    doc["document_id"],
+                    doc["text"],
+                    title=doc.get("title") or "",
+                    kind=doc.get("document_kind"),
+                )
+            )
+        except Exception as exc:  # reported per document; the run fails below
+            errors.append(
+                {
+                    "document_id": str(doc.get("document_id")),
+                    "error": type(exc).__name__,
+                    "message": str(exc)[:200],
+                }
+            )
+    return records, errors
+
+
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--corpus", type=Path, required=True)
     parser.add_argument("--corpus-metadata", type=Path)
@@ -958,12 +1024,17 @@ def main() -> None:
         type=Path,
         help="only withhold text-prefix subjects in this existing result file, then stop",
     )
-    args = parser.parse_args()
+    parser.add_argument(
+        "--fail-on-probe-failure",
+        action="store_true",
+        help="exit 1 when any probe fails (for CI); by default a failed probe is only reported",
+    )
+    args = parser.parse_args(argv)
     if args.withhold_existing:
         check_input(args.corpus, "corpus", args.allow_unpinned)
         documents = load_documents(args.corpus, args.corpus_metadata)
         print(json.dumps(withhold_existing(args.withhold_existing, documents)))
-        return
+        return 0
 
     inputs = {
         "corpus": check_input(args.corpus, "corpus", args.allow_unpinned),
@@ -984,16 +1055,14 @@ def main() -> None:
 
     extractor = PolicyFactExtractor()
     started = time.perf_counter()
-    records = [
-        extractor.extract(
-            doc["document_id"],
-            doc["text"],
-            title=doc.get("title") or "",
-            kind=doc.get("document_kind"),
-        )
-        for doc in docs_list
-    ]
+    records, extraction_errors = extract_all(extractor, docs_list)
     extraction_ms = (time.perf_counter() - started) * 1000
+    if extraction_errors:
+        # A partial result must not replace a published one: report every failing
+        # document and stop before any metric is computed or --out is written.
+        report = {"extraction_errors": extraction_errors, "documents": len(docs_list)}
+        print(json.dumps(report, ensure_ascii=False, indent=1))
+        return 1
     kb = PolicyKnowledgeBase(records)
     ctx = Context(kb, {record.document_id: record for record in records}, texts, items)
     probes = run_probes(ctx)
@@ -1039,25 +1108,10 @@ def main() -> None:
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(json.dumps(result, ensure_ascii=False, indent=1) + "\n", "utf-8")
-    summary = {key: result[key] for key in ("coverage", "integrity", "region_agreement")}
-    summary["probes"] = {k: v for k, v in probes.items() if k != "rows"}
-    summary["linking"] = {k: v for k, v in result["subject_linking"].items() if k != "per_item"}
-    summary["regression_set"] = {
-        k: v for k, v in result["regression_set"].items() if k != "failures"
-    }
-    summary["identity_groups"] = len(result["identity_groups"])
-    summary["conflicts"] = len(conflicts)
-    if result["changes_vs_v1"] is not None:
-        summary["changes_vs_v1"] = result["changes_vs_v1"]["counts"]
-    print(json.dumps(summary, ensure_ascii=False, indent=1))
-    for row in probes["rows"]:
-        print(
-            "PASS" if row["pass"] else "FAIL",
-            "changed" if row["expectation_changed_in_v2"] else "-",
-            row["item_id"],
-            row["detail"],
-        )
+    print_summary(result, probes, len(conflicts))
+    failed = any(not row["pass"] for row in probes["rows"])
+    return 1 if args.fail_on_probe_failure and failed else 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
