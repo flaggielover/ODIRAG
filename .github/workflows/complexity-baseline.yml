@@ -1,0 +1,53 @@
+name: Complexity baseline review
+
+# Lists every edit that raises or extends backend/complexity_baseline.json, or any
+# function that exceeds the target branch's baseline, and fails until an owner
+# approves the edits by adding the `complexity-baseline-approved` label (applying a
+# label needs write or triage access). Runs the target branch's copy of the guard
+# when it has one, so a pull request cannot weaken the review it is subject to.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: complexity-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    name: Baseline raised or extended only with approval
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+
+      - name: Fetch the target branch
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: git fetch --no-tags --depth=1 origin "refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
+
+      - name: Review baseline edits against the target branch
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          APPROVED: ${{ contains(github.event.pull_request.labels.*.name, 'complexity-baseline-approved') }}
+        run: |
+          guard=scripts/dev/complexity_guard.py
+          if git cat-file -e "origin/${BASE_REF}:${guard}" 2>/dev/null; then
+            git show "origin/${BASE_REF}:${guard}" > scripts/dev/.complexity_guard_trusted.py
+            guard=scripts/dev/.complexity_guard_trusted.py
+          fi
+          flag=()
+          if [ "${APPROVED}" = "true" ]; then flag=(--approved); fi
+          python3 "${guard}" review --base "origin/${BASE_REF}" "${flag[@]}"

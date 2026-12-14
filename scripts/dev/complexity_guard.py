@@ -3,17 +3,21 @@
 
 Measures McCabe complexity with the standard library only, following radon's
 counting rules (radon 6.0.1 agrees on every function of ``backend/app`` at the
-baseline commit; see docs/v2/CX0_COMPLEXITY_BASELINE.md). Two rules:
+baseline commit; three constructs radon does not count are counted here, so
+this tool is never below radon: see docs/v2/CX0_COMPLEXITY_BASELINE.md). Two rules:
 
 * a function listed in the baseline may not become more complex than recorded;
 * any other function (new, or below the limit so far) may not exceed ``LIMIT``.
 
-A function that became simpler may be ratcheted down with ``update``; the
-baseline never grows by itself: raising an entry is a reviewed edit.
+The baseline only ever shrinks by itself. ``update`` lowers improved entries and
+drops entries that are gone or no longer above ``LIMIT``. Raising or adding an
+entry is a manual edit, and ``review`` lists every such edit against a trusted
+baseline (the target branch's file) so that an owner approves it explicitly.
 
     python scripts/dev/complexity_guard.py check
     python scripts/dev/complexity_guard.py report --top 20
-    python scripts/dev/complexity_guard.py update      # only lowers entries / drops removed ones
+    python scripts/dev/complexity_guard.py update             # never raises an entry
+    python scripts/dev/complexity_guard.py review --base origin/master
 """
 
 from __future__ import annotations
@@ -21,6 +25,8 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -30,6 +36,7 @@ BASELINE = REPO / "backend" / "complexity_baseline.json"
 LIMIT = 15
 
 _Function = ast.FunctionDef | ast.AsyncFunctionDef
+_KEY = re.compile(r"^backend/app/[\w/]+\.py::[\w.]+'*$")
 
 
 def _branches(node: ast.AST) -> int:
@@ -39,15 +46,16 @@ def _branches(node: ast.AST) -> int:
         return 1
     if isinstance(node, (ast.For, ast.AsyncFor, ast.While)):
         return 1 + bool(node.orelse)
-    if isinstance(node, (ast.Try, ast.TryStar)):
+    if isinstance(node, (ast.Try, ast.TryStar)):  # radon 6.0.1 ignores ``except*``
         return len(node.handlers) + bool(node.orelse)
     if isinstance(node, ast.BoolOp):
         return len(node.values) - 1
     if isinstance(node, ast.comprehension):
         return 1 + len(node.ifs)
-    if isinstance(node, ast.Assert):
+    if isinstance(node, ast.Assert):  # radon 6.0.1 skips a boolean test inside assert
         return 1
     if isinstance(node, ast.Match):
+        # Unlike radon 6.0.1, a guarded ``case _ if b`` still counts: it can fall through.
         return len(node.cases) - bool(
             node.cases
             and isinstance(node.cases[-1].pattern, ast.MatchAs)
@@ -86,21 +94,109 @@ def _walk(node: ast.AST, prefix: str, relative: str, result: dict[str, int]) -> 
             _walk(child, prefix, relative, result)
 
 
-def measure(root: Path = ROOT) -> dict[str, int]:
+def measure(root: Path = ROOT, relative_to: Path = REPO) -> dict[str, int]:
     """``path::Qualified.name`` -> complexity, for every function and method under ``root``."""
 
     result: dict[str, int] = {}
     for path in sorted(root.rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        _walk(tree, "", path.relative_to(REPO).as_posix(), result)
+        _walk(tree, "", path.relative_to(relative_to).as_posix(), result)
     return result
 
 
-def load_baseline(path: Path = BASELINE) -> dict[str, int]:
-    data = json.loads(path.read_text(encoding="utf-8"))
+def parse_baseline(text: str, origin: str) -> dict[str, int]:
+    """The ``functions`` of a baseline document, after checking its shape."""
+
+    data = json.loads(text)
     if data.get("limit") != LIMIT:
-        raise SystemExit(f"{path}: limit {data.get('limit')} != tool LIMIT {LIMIT}")
-    return {key: int(value) for key, value in data["functions"].items()}
+        raise SystemExit(f"{origin}: limit {data.get('limit')} != tool LIMIT {LIMIT}")
+    functions = data.get("functions")
+    if not isinstance(functions, dict):
+        raise SystemExit(f"{origin}: no functions mapping")
+    problems = [
+        key
+        for key, value in functions.items()
+        if not _KEY.match(key) or type(value) is not int or value <= LIMIT
+    ]
+    if problems:
+        raise SystemExit(
+            f"{origin}: {len(problems)} entries are not 'backend/app/...py::name' with an "
+            f"integer above {LIMIT}: {', '.join(sorted(problems)[:5])}"
+        )
+    return dict(functions)
+
+
+def load_baseline(path: Path | None = None) -> dict[str, int]:
+    path = BASELINE if path is None else path
+    return parse_baseline(path.read_text(encoding="utf-8"), str(path))
+
+
+def trusted_baseline(ref: str, repo: Path | None = None) -> dict[str, int] | None:
+    """The baseline at ``ref`` (the target branch), or None when it has none yet."""
+
+    repo = REPO if repo is None else repo
+    relative = BASELINE.relative_to(repo).as_posix()
+    shown = subprocess.run(
+        ["git", "show", f"{ref}:{relative}"], cwd=repo, capture_output=True, text=True
+    )
+    if shown.returncode != 0:
+        exists = subprocess.run(
+            ["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
+            cwd=repo,
+            capture_output=True,
+        )
+        if exists.returncode != 0:
+            raise SystemExit(f"unknown ref {ref!r}: fetch the target branch first")
+        return None
+    return parse_baseline(shown.stdout, f"{ref}:{relative}")
+
+
+def review(
+    trusted: dict[str, int], current: dict[str, int], measured: dict[str, int]
+) -> dict[str, list[str]]:
+    """Edits to the baseline that need an owner's approval, and those that do not.
+
+    ``raised`` and ``added`` are entries of the changed baseline above the trusted
+    ones; ``over_trusted`` re-checks the code against the trusted baseline, so an
+    edit that hides growth cannot pass by also editing the file. A rename or a move
+    shows up as one ``removed`` key and one ``added`` key: the mapping is reviewed,
+    because a path and a qualified name are not a behavioural identity.
+    """
+
+    raised = [
+        f"{key}: {trusted[key]} -> {value}"
+        for key, value in sorted(current.items())
+        if key in trusted and value > trusted[key]
+    ]
+    added = [f"{key}: {value}" for key, value in sorted(current.items()) if key not in trusted]
+    removed = sorted(set(trusted) - set(current))
+    lowered = [
+        f"{key}: {trusted[key]} -> {value}"
+        for key, value in sorted(current.items())
+        if key in trusted and value < trusted[key]
+    ]
+    over_trusted = check(measured, trusted)["violations"]
+    return {
+        "raised": raised,
+        "added": added,
+        "over_trusted": over_trusted,
+        "lowered": lowered,
+        "removed": removed,
+    }
+
+
+def needs_approval(outcome: dict[str, list[str]]) -> bool:
+    return bool(outcome["raised"] or outcome["added"] or outcome["over_trusted"])
+
+
+def updated(baseline: dict[str, int], measured: dict[str, int]) -> dict[str, int]:
+    """Lower improved entries; drop entries that are gone or now within the limit."""
+
+    return {
+        key: min(value, measured[key])
+        for key, value in baseline.items()
+        if key in measured and measured[key] > LIMIT
+    }
 
 
 def check(measured: dict[str, int], baseline: dict[str, int]) -> dict[str, list[str]]:
@@ -134,7 +230,14 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("check")
     report = sub.add_parser("report")
     report.add_argument("--top", type=int, default=20)
-    sub.add_parser("update", help="lower improved entries and drop removed ones")
+    sub.add_parser("update", help="lower improved entries; drop removed and low ones")
+    reviewing = sub.add_parser("review", help="list baseline edits against a trusted ref")
+    reviewing.add_argument("--base", required=True, help="git ref of the target branch")
+    reviewing.add_argument(
+        "--approved",
+        action="store_true",
+        help="an owner approved the listed edits (CI passes it only for a labelled PR)",
+    )
     init = sub.add_parser("init", help="write a baseline of every function above the limit")
     init.add_argument("--force", action="store_true")
     args = parser.parse_args(argv)
@@ -159,17 +262,36 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
     baseline = load_baseline()
+    if args.command == "review":
+        trusted = trusted_baseline(args.base)
+        if trusted is None:
+            print(f"{args.base} has no baseline: this change introduces it, review it whole")
+            return 0
+        changes = review(trusted, baseline, measured)
+        print(json.dumps(changes, ensure_ascii=False, indent=1))
+        if not needs_approval(changes):
+            return 0
+        if args.approved:
+            print("the edits above were approved by an owner")
+            return 0
+        print(
+            "the baseline was raised or extended, or code exceeds the trusted baseline: "
+            "simplify the code, or have an owner approve the listed edits"
+        )
+        return 1
     outcome = check(measured, baseline)
     if args.command == "update":
         if outcome["violations"]:
             print("\n".join(outcome["violations"]))
             print("refusing to update while there are violations")
             return 1
-        lowered = {
-            key: min(value, measured[key]) for key, value in baseline.items() if key in measured
-        }
-        BASELINE.write_text(baseline_document(lowered), encoding="utf-8")
-        print(f"lowered {len(outcome['improved'])}, dropped {len(outcome['stale'])}")
+        new = updated(baseline, measured)
+        BASELINE.write_text(baseline_document(new), encoding="utf-8")
+        low = sum(1 for key in baseline if key in measured and measured[key] <= LIMIT)
+        print(
+            f"lowered {len(outcome['improved']) - low}, dropped {len(outcome['stale'])} removed "
+            f"and {low} now within {LIMIT}"
+        )
         return 0
     print(json.dumps(outcome, ensure_ascii=False, indent=1))
     return 1 if outcome["violations"] else 0

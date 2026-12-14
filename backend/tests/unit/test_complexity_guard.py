@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import ast
+import hashlib
 import importlib.util
 import json
+import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -12,6 +14,7 @@ from types import ModuleType
 import pytest
 
 REPO = Path(__file__).resolve().parents[3]
+SAMPLE = REPO / "backend/tests/fixtures/complexity_sample"
 
 
 @pytest.fixture(scope="module")
@@ -81,15 +84,6 @@ def test_counting_rules_follow_radon(guard: ModuleType, source: str, expected: i
     assert _cc(guard, source) == expected
 
 
-def test_known_values_at_the_baseline(guard: ModuleType) -> None:
-    """Spot values measured with radon 6.0.1 on master 8e633ae."""
-
-    measured = guard.measure()
-    extract = "backend/app/policy_intelligence/extraction.py::PolicyFactExtractor.extract"
-    assert measured[extract] == 123
-    assert measured["backend/app/evaluation/metrics.py::evaluate_samples"] == 62
-
-
 def test_check_classifies_violations_improvements_and_stale(guard: ModuleType) -> None:
     baseline = {"a::f": 20, "a::gone": 30, "a::g": 18}
     measured = {"a::f": 21, "a::g": 17, "a::new": 16, "a::small": 15}
@@ -99,3 +93,206 @@ def test_check_classifies_violations_improvements_and_stale(guard: ModuleType) -
         "improved": ["a::g: 18 -> 17"],
         "stale": ["a::gone"],
     }
+
+
+# --- frozen sources: counting does not depend on live code ----------------------------------
+
+# Measured with radon 6.0.1 when the fixture was written; ``outer.inner`` is a nested
+# function, which radon folds into its parent's listing and this tool records separately.
+SAMPLE_VALUES = {
+    "sample.py::straight": 1,
+    "sample.py::classify": 13,
+    "sample.py::wide": 17,
+    "sample.py::outer": 4,
+    "sample.py::outer.inner": 2,
+    "sample.py::Holder.method": 3,
+    "sample.py::Holder.fetch": 3,
+    "sample.py::_agen": 2,
+    "sample.py::redefined": 1,
+    "sample.py::redefined'": 2,
+}
+
+# (guard, radon 6.0.1): radon does not count a boolean inside ``assert``, ignores
+# ``except*`` (and its ``else``) and drops a guarded wildcard case. Each is a real
+# branch, so the guard keeps counting it and is never below radon. None of these
+# constructs occurs in backend/app, which is why the two agree there.
+EDGE_VALUES = {
+    "edge_cases.py::assert_bool": (3, 2),
+    "edge_cases.py::except_star": (2, 1),
+    "edge_cases.py::except_star_else": (4, 1),
+    "edge_cases.py::guarded_wildcard": (2, 1),
+    "edge_cases.py::guarded_wildcard_after_case": (3, 2),
+}
+
+
+FROZEN_DIGESTS = {"edge_cases.py": "9a4c0e8a773e54e9", "sample.py": "1e85237dc2d634a8"}
+
+
+def test_frozen_sample_values(guard: ModuleType) -> None:
+    measured = guard.measure(SAMPLE, SAMPLE)
+    sample = {key: value for key, value in measured.items() if key.startswith("sample.py")}
+    assert sample == SAMPLE_VALUES
+
+
+def test_known_deviations_from_radon_are_pinned(guard: ModuleType) -> None:
+    measured = guard.measure(SAMPLE, SAMPLE)
+    edges = {key: value for key, value in measured.items() if key.startswith("edge_cases.py")}
+    assert edges == {key: pair[0] for key, pair in EDGE_VALUES.items()}
+    assert all(ours > radon for ours, radon in EDGE_VALUES.values())
+
+
+def test_the_frozen_sample_is_unchanged() -> None:
+    """The pinned values only mean something while the sources stay as written."""
+
+    digests = {
+        path.name: hashlib.sha256(path.read_bytes()).hexdigest()[:16]
+        for path in sorted(SAMPLE.glob("*.py"))
+    }
+    assert digests == FROZEN_DIGESTS
+
+
+# --- update never raises, and keeps the baseline above the limit ---------------------------
+
+
+def _run_update(
+    guard: ModuleType,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    baseline: dict[str, int],
+    measured: dict[str, int],
+) -> tuple[int, dict[str, int]]:
+    path = tmp_path / "baseline.json"
+    path.write_text(guard.baseline_document(baseline), encoding="utf-8")
+    monkeypatch.setattr(guard, "BASELINE", path)
+    monkeypatch.setattr(guard, "measure", lambda: dict(measured))
+    code = guard.main(["update"])
+    return code, json.loads(path.read_text(encoding="utf-8"))["functions"]
+
+
+A = "backend/app/a.py::"
+
+
+def test_update_drops_entries_that_fall_to_the_limit(
+    guard: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Codex's reproduction: 16 -> 15 used to be written back as 15."""
+
+    baseline = {A + "f": 16, A + "g": 16, A + "h": 30, A + "gone": 20, A + "same": 18}
+    measured = {A + "f": 15, A + "g": 14, A + "h": 22, A + "same": 18, A + "small": 3}
+    code, functions = _run_update(guard, tmp_path, monkeypatch, baseline, measured)
+    assert code == 0
+    assert functions == {A + "h": 22, A + "same": 18}
+    assert all(value > guard.LIMIT for value in functions.values())
+    guard.parse_baseline(guard.baseline_document(functions), "updated")  # still well formed
+
+
+def test_update_never_raises_or_adds(
+    guard: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    baseline = {A + "f": 20}
+    code, functions = _run_update(
+        guard, tmp_path, monkeypatch, baseline, {A + "f": 21, A + "new": 40}
+    )
+    assert code == 1 and functions == baseline
+
+
+# --- the baseline file itself ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("functions", "fragment"),
+    [
+        ({A + "f": 15}, "integer above 15"),
+        ({A + "f": "90"}, "integer above 15"),
+        ({A + "f": 20.0}, "integer above 15"),
+        ({"other/x.py::f": 20}, "backend/app/"),
+    ],
+)
+def test_malformed_baselines_are_refused(
+    guard: ModuleType, functions: dict[str, object], fragment: str
+) -> None:
+    text = json.dumps({"limit": 15, "functions": functions})
+    with pytest.raises(SystemExit, match=fragment):
+        guard.parse_baseline(text, "b")
+    with pytest.raises(SystemExit, match="limit 25"):
+        guard.parse_baseline(json.dumps({"limit": 25, "functions": {}}), "b")
+
+
+# --- review against a trusted baseline ------------------------------------------------------
+
+
+def test_review_lists_raised_added_and_hidden_growth(guard: ModuleType) -> None:
+    trusted = {A + "f": 20, A + "g": 30, A + "moved": 17}
+    current = {A + "f": 90, A + "g": 25, A + "new": 18, A + "renamed": 17}
+    measured = {A + "f": 90, A + "g": 25, A + "new": 18, A + "renamed": 17}
+    outcome = guard.review(trusted, current, measured)
+    assert outcome["raised"] == [A + "f: 20 -> 90"]
+    assert outcome["added"] == [A + "new: 18", A + "renamed: 17"]
+    assert outcome["removed"] == [A + "moved"]
+    assert outcome["lowered"] == [A + "g: 30 -> 25"]
+    assert outcome["over_trusted"] == [
+        A + "f: 90 > 20 (baseline)",
+        A + "new: 18 > 15 (limit)",
+        A + "renamed: 17 > 15 (limit)",
+    ]
+    assert guard.needs_approval(outcome)
+
+
+def test_review_passes_a_baseline_that_only_shrank(guard: ModuleType) -> None:
+    trusted = {A + "f": 20, A + "g": 30}
+    outcome = guard.review(trusted, {A + "g": 25}, {A + "f": 10, A + "g": 25})
+    assert not guard.needs_approval(outcome)
+    assert outcome["removed"] == [A + "f"] and outcome["lowered"] == [A + "g: 30 -> 25"]
+
+
+def _git(repo: Path, *args: str) -> str:
+    done = subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return done.stdout.strip()
+
+
+def test_review_cli_against_a_git_ref(
+    guard: ModuleType,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A hand-raised entry (Codex: 20 -> 90 with the code at 90) fails unless approved."""
+
+    repo = tmp_path / "repo"
+    (repo / "backend").mkdir(parents=True)
+    _git(repo, "init", "-q")
+    baseline = repo / "backend/complexity_baseline.json"
+    baseline.write_text(guard.baseline_document({A + "f": 20}), encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "trusted")
+    baseline.write_text(guard.baseline_document({A + "f": 90}), encoding="utf-8")
+    monkeypatch.setattr(guard, "REPO", repo)
+    monkeypatch.setattr(guard, "BASELINE", baseline)
+    monkeypatch.setattr(guard, "measure", lambda: {A + "f": 90})
+
+    assert guard.main(["review", "--base", "HEAD"]) == 1
+    report = capsys.readouterr().out
+    assert A + "f: 20 -> 90" in report
+    assert guard.main(["review", "--base", "HEAD", "--approved"]) == 0
+    capsys.readouterr()
+
+    baseline.write_text(guard.baseline_document({A + "f": 20}), encoding="utf-8")
+    monkeypatch.setattr(guard, "measure", lambda: {A + "f": 19})
+    assert guard.main(["review", "--base", "HEAD"]) == 0
+    capsys.readouterr()
+
+    with pytest.raises(SystemExit, match="unknown ref"):
+        guard.main(["review", "--base", "no-such-branch"])
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    _git(empty, "init", "-q")
+    _git(empty, "commit", "-q", "--allow-empty", "-m", "first")
+    monkeypatch.setattr(guard, "REPO", empty)
+    monkeypatch.setattr(guard, "BASELINE", empty / "backend/complexity_baseline.json")
+    assert guard.trusted_baseline("HEAD", empty) is None

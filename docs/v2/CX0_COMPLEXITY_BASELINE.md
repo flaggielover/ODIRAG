@@ -1,6 +1,6 @@
 # CX-0 复杂度基线与防回归检查
 
-> 状态：**待独立验收**。基线来自 master `8e633ae`。
+> 状态：**待独立验收**。基线来自 master `8e633ae`；第三轮复验后补充：`update` 删除 ≤ 15 项、基线格式校验、可信基线审查工作流、冻结源码样例与 radon 差异说明。
 
 ## 1. 机制
 
@@ -9,11 +9,41 @@
 - `backend/complexity_baseline.json` 记录基线时所有 CC > 15 的函数（82 个）及其当时的值。
 - 规则一：基线中的函数不得超过记录值。
 - 规则二：其他函数（新函数，或原来 ≤ 15 的函数）不得超过 15。
-- `update` 只会降低记录值，或删除已不存在的函数；**基线不会自动上调**。提高某一项须手工修改基线，在 PR 中说明理由，并经过审查。
+- `update` 只会降低记录值，删除已不存在的函数，并删除已降到 ≤ 15 的函数（此后按规则二约束）；**基线不会自动上调或新增**。存在违规时 `update` 拒绝写入。
+- `backend/complexity_baseline.json` 的格式在加载时校验：`limit` 必须等于工具的 15；每一项的键必须是 `backend/app/…py::名称`，值必须是大于 15 的整数。
 - `backend/tests/unit/test_complexity_guard.py` 在每次 CI 中执行检查。
 
+### 1.1 提高或新增基线项须经审批
+
+基线文件本身可以在 PR 中被手工修改（例如把某项从 20 改为 90，代码也涨到 90，规则一仍然通过）。因此另设工作流 `.github/workflows/complexity-baseline.yml`：
+
+- 取目标分支（可信基线）的 `backend/complexity_baseline.json`，运行 `complexity_guard.py review --base origin/<目标分支>`，列出：
+  - `raised`：比可信基线更高的项；
+  - `added`：可信基线中没有的新项；
+  - `over_trusted`：按**可信基线**重新检查代码的违规项，防止"同时改代码和基线"掩盖增长；
+  - `lowered`、`removed`：降低和删除的项，不需要审批，但会列出供审阅。
+- 前三类任一非空，工作流失败；只有代码所有者给 PR 加上 `complexity-baseline-approved` 标签（需要仓库写入或分级权限）后才通过。标签增删会重新触发该工作流。
+- 目标分支已有守护脚本时，工作流运行**目标分支的脚本副本**，PR 无法通过修改脚本削弱对自身的审查。
+- 目标分支还没有基线时（即本 PR 首次引入），整份基线在本 PR 中审查。
+
+函数移动或改名会表现为一个 `removed` 键和一个 `added` 键。路径和限定名不是行为身份：合法迁移须审阅新旧映射和行为测试，不能只凭 CC 数值放行。拆分到 ≤ 15 的函数不会出现在 `added` 中，无需审批。
+
+**不得通过提高阈值、`init --force` 重建基线或手工上调来掩盖新增复杂度**；这三种做法都会在 `review` 中显示为 `raised`、`added` 或 `over_trusted`，或因 `limit` 不等于 15 而直接失败。
+
 ### 与 radon 的一致性
-在 master `8e633ae` 上，radon 6.0.1 报告的 1685 个函数和方法，本工具的结果**全部一致**（0 差异）。计数规则：if、elif、条件表达式各 +1；for、while 各 +1，带 else 时再 +1；每个 except +1，try 带 else 时 +1；布尔运算 +(操作数−1)；推导式 +1+if 数；assert +1；match 的非通配 case +1；`with` 不计；lambda 计入外层函数；嵌套函数单独计。另有 50 个嵌套函数，radon 不单独列出，本工具单独记录。
+在 master `8e633ae` 上，radon 6.0.1 报告的 1685 个函数和方法，本工具的结果**全部一致**（0 差异）；合并 #16 后的 master `98ccae0` 上 `backend/app` 未变化，结论相同。计数规则：if、elif、条件表达式各 +1；for、while 各 +1，带 else 时再 +1；每个 except +1，try 带 else 时 +1；布尔运算 +(操作数−1)；推导式 +1+if 数；assert +1；match 的非通配 case +1；`with` 不计；lambda 计入外层函数；嵌套函数单独计。另有 50 个嵌套函数，radon 不单独列出，本工具单独记录。
+
+已知差异（固定样例 `backend/tests/fixtures/complexity_sample/edge_cases.py`，测试 `test_known_deviations_from_radon_are_pinned`）：
+
+| 写法 | 本工具 | radon 6.0.1 | 原因 |
+|---|---:|---:|---|
+| `assert a and b` | 3 | 2 | radon 不计 assert 内部的布尔运算 |
+| `try` + 一个 `except*` | 2 | 1 | radon 6.0.1 不处理 `except*`（`TryStar`） |
+| `try` + 两个 `except*` + `else` | 4 | 1 | 同上 |
+| `match` 仅有 `case _ if b` | 2 | 1 | radon 把带守卫的通配 case 当作兜底 |
+| `case 1` + `case _ if b` | 3 | 2 | 同上 |
+
+三者都是真实分支，本工具保留计数，因此**只会高于 radon、不会低于 radon**。`backend/app` 当前没有这三种写法，所以两者在全量代码上一致。计数规则的单元测试改用冻结源码 `backend/tests/fixtures/complexity_sample/`（取值由 radon 6.0.1 在写入时测得，文件摘要也有测试固定），不再依赖 `backend/app` 的活代码数值，精简、移动或改名活代码不会让计数测试失败。
 
 ## 2. 基线概况
 
@@ -65,9 +95,23 @@ PR #15 中复杂度上升的函数：
 | `services/starters.py::propose` | ≤15 | 22 |
 | `services/starters.py::StarterCache.read` | ≤15 | 19 |
 
-**合并顺序须由独立审查者决定。** 如果本 PR 先于 #15 合并，#15 须降低这些函数的复杂度，或在基线中逐项上调并说明理由；如果 #15 先合并，本 PR 须在其之上重新生成基线，并在 PR 中列出上述 13 项。两种做法都会让复杂度的增加显式进入审查记录。本 PR 不修改 Codex 负责的问答路径。
+**合并顺序须由独立审查者决定。** 本 PR 计划在 #15 之后合并。Codex 第三轮复验在 #15 修订版上实测：上述 13 项在**原基线**下全部清零（`_assess_aspect` 52→29、`_grounded_answer` 52→38、`validate_answer` 44→24、`GroundingService.assess` 25→14、`_answer_shape_supported` 24→22、`_query_aspects` 16→9、`requirements` 29→14、`answer_complete` 25→6、`_subjects` 17→11、`candidates` 28→11、`verified` 28→7、`propose` 22→6、`StarterCache.read` 19→9），无需豁免。
+
+#15 合并后**不重新生成基线**：只在联合树上运行 `check`，再用 `update` 降低或删除改善的项（例如 `GroundingService.assess` 16→14 会被删除），并由 `review` 确认没有任何提高或新增。本 PR 不修改 Codex 负责的问答路径。
 
 ## 4. 限制
 
 - CC 只衡量分支数量，不衡量可读性和耦合度。认知复杂度只做了单点记录（`extract` 为 210，complexipy 测得），没有纳入检查。
 - 阈值 15 是候选值，待批准。
+
+### 4.1 与 PI-1 目标的关系
+
+`POLICY_REFACTORING_PLAN.md` 中 PI-1 的验收条件写有"`extract` 及所有新函数 CC ≤ 25"。统一规则如下，以更严者为准：
+
+| 对象 | 适用规则 |
+|---|---|
+| PI-1 之后的 `PolicyFactExtractor.extract` | ≤ 25（PI-1 的重构目标），且不得高于其基线值 123（CX-0 规则一） |
+| PI-1 拆分出的新函数，以及任何新函数 | ≤ 15（CX-0 规则二）；超过 15 须走 §1.1 的审批 |
+| 其他已在基线中的函数 | 不得高于基线值 |
+
+PI-1 计划与 PI-0 文档中的"新函数 ≤ 25"应按此改为 ≤ 15。
