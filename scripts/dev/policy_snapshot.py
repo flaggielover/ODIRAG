@@ -58,8 +58,10 @@ SNAPSHOT_DIR = DATA / "snapshot"
 UNIT_TEST_INPUTS = SNAPSHOT_DIR / "inputs_unit_tests_v1.jsonl"
 CONTRACT_INPUTS = SNAPSHOT_DIR / "inputs_contract_v1.jsonl"
 REGRESSION_SET = DATA / "regression_dev_v1.jsonl"
-SNAPSHOT = SNAPSHOT_DIR / "snapshot_v1.json"
-SCHEMA = "odirag-policy-snapshot-v1"
+SNAPSHOT = SNAPSHOT_DIR / "snapshot_v2.json"
+# v1 (no output document_id) is kept frozen for comparison; see explain_v1().
+SNAPSHOT_V1 = SNAPSHOT_DIR / "snapshot_v1.json"
+SCHEMA = "odirag-policy-snapshot-v2"
 EXTRACTION = BACKEND / "app" / "policy_intelligence" / "extraction.py"
 
 # Unit-test files whose extract() calls are captured; any test module of the
@@ -122,6 +124,9 @@ def record_fields(factory: Factory, row: dict[str, Any]) -> dict[str, str]:
         return {"!exception": _sha(type(exc).__name__)}
     data = record.as_dict()
     fields = {f"fact:{name}": _sha(fact) for name, fact in data["facts"].items()}
+    # v2: the output document id. Records are indexed by it downstream, so an extractor
+    # that returned a record under another id must change the snapshot (review round 3).
+    fields["document_id"] = _sha(data["document_id"])
     fields["subject"] = _sha(data["subject"])
     fields["relations"] = _sha(data["relations"])
     fields["fact_names_in_write_order"] = _sha(list(record.facts))
@@ -190,7 +195,9 @@ def generate(
     entries.extend(regression_entries(factory, regression))
     if local is not None:
         for number, row in enumerate(load_jsonl(local), start=1):
-            entries.append(_entry("local", str(row.get("document_id") or number), row, factory))
+            # Local corpus ids may be real document ids: only a hash of them is kept.
+            ident = _sha(str(row.get("document_id") or number))[:16]
+            entries.append(_entry("local", f"local-{ident}", row, factory))
     entries.sort(key=lambda item: (item["source"], item["id"]))
     seen: set[tuple[str, str]] = set()
     for item in entries:
@@ -204,7 +211,11 @@ def generate(
     return {
         "schema": SCHEMA,
         "extractor": getattr(factory(), "name", "unknown"),
-        "content": "hashes and synthetic IDs only; no input text",
+        "content": (
+            "LOCAL: hashes only, but derived from a local corpus; never commit or publish"
+            if local is not None
+            else "hashes and synthetic IDs only; no input text"
+        ),
         "counts": dict(sorted(counts.items())),
         "digest": _sha(entries),
         "entries": entries,
@@ -243,6 +254,28 @@ def compare(old: dict[str, Any], new: dict[str, Any]) -> list[dict[str, Any]]:
                 {"source": key[0], "id": key[1], "change": "output_changed", "fields": fields}
             )
     return rows
+
+
+def explain_v1(v1: dict[str, Any], current: dict[str, Any]) -> dict[str, Any]:
+    """How the v2 snapshot differs from the frozen v1: only by the new ``document_id`` field.
+
+    Every record-level entry gains that field; nothing else may differ. Any other
+    difference is listed under ``other`` and means the extractor itself changed.
+    """
+
+    rows = compare(v1, current)
+    added_field_only = [
+        row
+        for row in rows
+        if row["change"] == "output_changed" and row.get("fields") == ["document_id"]
+    ]
+    other = [row for row in rows if row not in added_field_only]
+    return {
+        "v1_digest": v1["digest"],
+        "current_digest": current["digest"],
+        "entries_with_only_the_new_document_id_field": len(added_field_only),
+        "other": other,
+    }
 
 
 # --- L4 mutation check -------------------------------------------------------
@@ -306,6 +339,18 @@ MUTATIONS = (
             "        if (match := _LEAD_NOTICE.search(",
             "        signatures = [",
             "        events: dict[str, list[",
+        ),
+    ),
+    Mutation(
+        "document_id_reassigned",
+        "the returned record carries another document id (evidence unchanged)",
+        lambda s: _replace_once(
+            s,
+            "        record.relations = [replace(item, issuers=issuers_value) for item in "
+            "record.relations]\n        return record\n",
+            "        record.relations = [replace(item, issuers=issuers_value) for item in "
+            "record.relations]\n        record.document_id = 'mutant-' + record.document_id\n"
+            "        return record\n",
         ),
     ),
     Mutation(
@@ -444,6 +489,7 @@ def main(argv: list[str] | None = None) -> int:
     cmp_.add_argument("new", type=Path)
     mut = sub.add_parser("mutate")
     mut.add_argument("--snapshot", type=Path, default=SNAPSHOT)
+    sub.add_parser("explain-v1", help="show that v2 differs from v1 only by document_id")
     cap = sub.add_parser("capture-tests")
     cap.add_argument("--out", type=Path, default=UNIT_TEST_INPUTS)
     args = parser.parse_args(argv)
@@ -451,11 +497,19 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "capture-tests":
         return capture_tests(args.out)
     if args.command == "generate":
+        if args.corpus is not None and args.out.resolve().is_relative_to(REPO.resolve()):
+            print("a snapshot with --corpus entries must be written outside the repository")
+            return 1
         snapshot = generate(_default_factory(), local=args.corpus)
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(dumps(snapshot), encoding="utf-8")
         print(json.dumps({"counts": snapshot["counts"], "digest": snapshot["digest"]}))
         return 0
+    if args.command == "explain-v1":
+        v1 = json.loads(SNAPSHOT_V1.read_text(encoding="utf-8"))
+        report = explain_v1(v1, generate(_default_factory()))
+        print(json.dumps(report, ensure_ascii=False, indent=1))
+        return 1 if report["other"] else 0
     if args.command == "compare":
         old = json.loads(args.old.read_text(encoding="utf-8"))
         new = json.loads(args.new.read_text(encoding="utf-8"))

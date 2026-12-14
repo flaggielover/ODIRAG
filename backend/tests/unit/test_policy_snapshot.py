@@ -109,7 +109,8 @@ def test_every_mutation_still_applies_and_is_detected(
     """
 
     results = tool.run_mutations(committed)
-    assert len(results) >= 4
+    assert len(results) >= 5
+    assert "document_id_reassigned" in {row["mutation"] for row in results}
     for row in results:
         assert row["applied"], row
         assert row["detected"], row
@@ -161,3 +162,59 @@ def test_cli_check_and_compare_exit_codes(
     report = json.loads(capsys.readouterr().out)
     assert report["differences"] == 1
     assert report["rows"][0]["fields"] == ["subject"]
+
+
+# --- review round 3: output document id --------------------------------------------------
+
+V1_DIGEST = "e790a9c935b4da926ac7ebf1a5364a7c2417474fa5723f11827b0b33e5b359a3"
+
+
+def test_the_v1_snapshot_is_kept_and_differs_only_by_the_new_field(
+    tool: ModuleType, current: dict[str, Any]
+) -> None:
+    v1 = json.loads(tool.SNAPSHOT_V1.read_text(encoding="utf-8"))
+    assert v1["schema"] == "odirag-policy-snapshot-v1" and v1["digest"] == V1_DIGEST
+    report = tool.explain_v1(v1, current)
+    assert report["other"] == []
+    record_level = sum(n for source, n in current["counts"].items() if source != "regression-case")
+    assert report["entries_with_only_the_new_document_id_field"] == record_level == 385
+
+
+def test_a_record_returned_under_another_document_id_is_caught(
+    tool: ModuleType, committed: dict[str, Any]
+) -> None:
+    """Codex's fifth mutant: evidence intact, only ``record.document_id`` changed."""
+
+    from app.policy_intelligence.extraction import PolicyFactExtractor
+
+    class Reassigning(PolicyFactExtractor):
+        def extract(self, document_id: str, text: str, *, title: str = "", kind: Any = None) -> Any:
+            record = super().extract(document_id, text, title=title, kind=kind)
+            record.document_id = "other-" + document_id
+            return record
+
+    rows = tool.compare(committed, tool.generate(Reassigning))
+    assert len(rows) == 385
+    assert all(row["fields"] == ["document_id"] for row in rows)
+
+
+def test_local_corpus_entries_never_carry_their_document_ids(
+    tool: ModuleType, tmp_path: Path
+) -> None:
+    corpus = tmp_path / "local.jsonl"
+    corpus.write_text(
+        json.dumps(
+            {"document_id": "real-doc-4711", "text": "《甲办法》\n本办法自2021年3月1日起施行。"}
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    snapshot = tool.generate(tool._default_factory(), local=corpus)
+    local = [entry for entry in snapshot["entries"] if entry["source"] == "local"]
+    assert len(local) == 1 and local[0]["id"].startswith("local-")
+    assert "real-doc-4711" not in tool.dumps(snapshot)
+    assert snapshot["content"].startswith("LOCAL")
+    inside = tool.REPO / "data" / "local-snapshot.json"
+    assert tool.main(["generate", "--corpus", str(corpus), "--out", str(inside)]) == 1
+    assert not inside.exists()
+    assert tool.main(["generate", "--corpus", str(corpus), "--out", str(tmp_path / "s.json")]) == 0
