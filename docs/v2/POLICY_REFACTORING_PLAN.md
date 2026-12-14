@@ -149,7 +149,7 @@ flowchart LR
 | 任务 | 类型 | 启动条件 | 修改范围 | 验收 |
 |---|---|---|---|---|
 | PI-0 | 保护测试与工具 | 无（不修改 `extraction.py`，不受 PR #15 影响） | `scripts/dev/policy_snapshot.py`（新）、`backend/tests/unit/test_policy_behaviour_contract.py`（新）、`scripts/eval/policy_intelligence_offline.py` | 快照重复生成逐字节一致；L4 变异检查确实能失败；先写者胜出与规则优先级契约、确定性、输入顺序、边界条件、异常处理均有测试；PI-C1–C5 各有测试 |
-| PI-1 | 纯重构 | PR #15 已合并、master CI 通过、PI-0 合并 | `policy_intelligence/extraction*` | §4 L0–L2 全部一致（差分快照无差异）；`extract` 及所有新函数 CC ≤ 25；数据模型、公开接口和 §9 的共享接口不变 |
+| PI-1 | 纯重构 | PR #15 已合并、master CI 通过、PI-0 合并 | `policy_intelligence/extraction*` | §4 L0–L2 全部一致（差分快照无差异）；`extract` CC ≤ 25 且拆分出的新函数 CC ≤ 15（与 CX-0 复杂度守护一致，以更严者为准）；数据模型、公开接口和 §9 的共享接口不变 |
 | PI-2 | 语义修复 | PI-1 行为等价验证通过 | `rules/validity.py`、`temporal.py`、`patterns.py`、`rules/relations.py` | 每项正向、负向和组合用例；S3/S4 正反例各 ≥ 10；快照差异逐条列出并解释；`DECISION_LOG.md` 记录；用独立提交或独立 PR，不混入 PI-1 |
 | PI-3 | 集成 | PI-2；Phase 6 WP-TR | 见 `PHASE_6_PRODUCTION_ARCHITECTURE.md` §5.3 | Phase 6 验收矩阵 AC-I04/05 |
 
