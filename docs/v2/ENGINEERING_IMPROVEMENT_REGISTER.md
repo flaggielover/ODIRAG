@@ -98,8 +98,8 @@
 
 | 标记 | PR | 分支 |
 |---|---|---|
-| RG | 仓库治理（D01–D03） | `claude/repository-governance` |
-| P6 | Phase 6 架构与质量准备（A、I、Q、P04、P05 设计与评测工具） | `claude/phase6-architecture-quality-readiness` |
+| RG | [flaggielover/ODIRAG#16](https://github.com/flaggielover/ODIRAG/pull/16) 仓库治理（D01–D03） | `claude/repository-governance` |
+| P6 | [flaggielover/ODIRAG#17](https://github.com/flaggielover/ODIRAG/pull/17) Phase 6 架构与质量准备（A、I、Q、P04、P05 设计与评测工具） | `claude/phase6-architecture-quality-readiness` |
 
 ## 5. 维护规则
 
