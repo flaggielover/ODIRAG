@@ -91,7 +91,7 @@ Authoritative artifacts:
 - `data/evaluation/gold_metrics.json`
 - `data/evaluation/gold_summary.md`
 - `data/evaluation/gold_run_16/`
-- `GOLD_EVALUATION_FAILURE_ANALYSIS.md`
+- [`docs/reports/GOLD_EVALUATION_FAILURE_ANALYSIS.md`](docs/reports/GOLD_EVALUATION_FAILURE_ANALYSIS.md)
 
 ## Historical Deterministic Engineering Smoke
 

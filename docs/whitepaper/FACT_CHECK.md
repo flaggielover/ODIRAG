@@ -3,6 +3,9 @@
 Internal register behind `ODIRAG_2.0_Technical_Whitepaper_EN.pdf`. Every architecture statement
 and number in the whitepaper must trace to a row here. Baseline: master
 `883016d6b1d4a5bfc6521054481f223e0bb651e5` (merge of PR #9, 2026-12-12).
+File paths in this register are paths at that baseline. Historical reports that were later moved
+out of the repository root are listed with their current location in
+[`docs/README.md`](../README.md#relocated-files); only their relative links were updated by the move.
 
 Status classes used in the document:
 
