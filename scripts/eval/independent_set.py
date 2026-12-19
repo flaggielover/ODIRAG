@@ -55,6 +55,7 @@ root::
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import math
@@ -71,6 +72,8 @@ from enum import Enum
 from itertools import combinations
 from pathlib import Path
 from typing import Any, NoReturn
+
+from pydantic import ValidationError
 
 from app.benchmark.schema import (
     BenchmarkItem,
@@ -283,7 +286,8 @@ def number_problem(value: Any, path: str = "$") -> str | None:
 def json_problem(value: Any, path: str = "$") -> str | None:
     """``number_problem`` plus: only dict, list, str, int, float, bool and None."""
 
-    if value is None or isinstance(value, (str, bool, int, float)):
+    # Exact types: a str or int subclass (an enum, say) is not what a reader gets back.
+    if value is None or type(value) in (str, bool, int, float):
         return number_problem(value, path)
     if isinstance(value, dict):
         for key, item in value.items():
@@ -370,10 +374,28 @@ def item_contract_problems(items: Sequence[BenchmarkItem]) -> list[str]:
     """
 
     problems = []
-    for item in items:
-        if found := _dump_problem(item.model_dump(mode="python"), "item"):
-            problems.append(f"{item.item_id}: {found}")
+    for index, item in enumerate(items):
+        if found := _item_problem(item):
+            problems.append(f"item[{index}]: {found}")
     return problems
+
+
+def _item_problem(item: BenchmarkItem) -> str | None:
+    """One item's contract, as a file would be read: plain JSON values, the schema's own
+    enum and datetime types only where the schema declares them, and the full nested
+    schema (``model_copy`` skips validation, so an annotation may hold any value)."""
+
+    dump = item.model_dump(mode="python", warnings=False)
+    legacy = dump.pop("legacy", None)
+    if found := json_problem(legacy, "item.legacy"):  # free-form: plain JSON only
+        return found
+    if found := _dump_problem(dump, "item"):
+        return found
+    try:
+        BenchmarkItem.model_validate(item.model_dump(mode="python", warnings=False))
+    except ValidationError as exc:
+        return f"does not satisfy the item schema ({exc.error_count()} errors)"
+    return None
 
 
 def _dump_problem(value: Any, path: str) -> str | None:
@@ -592,11 +614,17 @@ class Report:
         }
 
 
-def read_items(path: Path, report: Report) -> list[BenchmarkItem]:
+def read_items(
+    path: Path, report: Report, lines: dict[str, str] | None = None
+) -> list[BenchmarkItem]:
+    """Items of a JSONL file; ``lines`` receives ``item_id -> "item@file:line"``."""
+
     items: list[BenchmarkItem] = []
     for number, row in read_jsonl(path, report, "schema"):
         try:
             items.append(BenchmarkItem.model_validate(row))
+            if lines is not None:
+                lines.setdefault(items[-1].item_id, f"item@{path.name}:{number}")
         except ValueError as exc:
             first = str(exc).splitlines()[0]
             report.error("schema", f"{path.name}:{number}: {first}", line=number)
@@ -737,7 +765,80 @@ def _as_author(value: str | Author) -> Author:
     return value if isinstance(value, Author) else Author(value)
 
 
+def item_redactor(
+    items: Sequence[BenchmarkItem],
+    labels: Mapping[str, str] | None = None,
+    authors: Mapping[str, Any] | None = None,
+    salts: Mapping[str, Any] | None = None,
+) -> Redactor:
+    """Names an item by ``labels`` (file and line) or its position ``item[i]``, and a
+    person by ``person#n``: what the API returns or raises never carries a private id.
+    """
+
+    redact = Redactor()
+    for index, item in enumerate(items):
+        redact.item(
+            item.item_id, (labels or {}).get(str(item.item_id), f"item[{index}]")
+        )
+    for item in items:
+        annotations = getattr(item, "annotations", None)
+        for annotation in annotations if isinstance(annotations, list) else ():
+            redact.person(getattr(annotation, "annotator_id", None))
+        redact.person(
+            getattr(getattr(item, "adjudication", None), "adjudicator_id", None)
+        )
+    for item_id, author in (authors or {}).items():
+        redact.item(item_id, "item(author registry)")
+        redact.person(getattr(author, "author_id", author))
+    for item_id in salts or {}:
+        redact.item(item_id, "item(salts)")
+    return redact
+
+
 def check_items(
+    items: Sequence[BenchmarkItem],
+    report: Report,
+    *,
+    authors: Mapping[str, str | Author],
+    exposed_documents: set[str],
+    exposed_questions: Sequence[tuple[str, str, str]],
+    cutoff: date | None,
+    near_duplicate: float,
+    plan: dict[str, Any] | None,
+    final: bool = False,
+    mode: str | None = None,
+    exposed_families: set[str] | None = None,
+    labels: Mapping[str, str] | None = None,
+) -> None:
+    """Check a set; every entry it adds to ``report`` names items and people only by
+    position (or ``labels``) and number, never by their private ids."""
+
+    errors, warnings = len(report.errors), len(report.warnings)
+    try:
+        _check_items(
+            items,
+            report,
+            authors=authors,
+            exposed_documents=exposed_documents,
+            exposed_questions=exposed_questions,
+            cutoff=cutoff,
+            near_duplicate=near_duplicate,
+            plan=plan,
+            final=final,
+            mode=mode,
+            exposed_families=exposed_families,
+        )
+    finally:
+        redact = item_redactor(
+            items, labels, authors if isinstance(authors, Mapping) else None
+        )
+        report.errors[errors:] = [redact(entry) for entry in report.errors[errors:]]
+        report.warnings[warnings:] = [
+            redact(entry) for entry in report.warnings[warnings:]
+        ]
+
+
+def _check_items(
     items: Sequence[BenchmarkItem],
     report: Report,
     *,
@@ -755,8 +856,11 @@ def check_items(
     if mode not in MODES:
         raise ValueError(f"unknown mode {mode!r}")
     near_duplicate = threshold(near_duplicate)
-    for problem in item_contract_problems(items):
+    contract = item_contract_problems(items)
+    for problem in contract:
         report.error("json", problem)
+    if contract:
+        return  # the remaining checks read typed fields of well-formed items
     malformed = _registry_problems(authors, exposed_questions)
     for problem in malformed:
         report.error("inputs", problem)
@@ -1105,7 +1209,7 @@ def _strata(
 
 def item_digest(item: BenchmarkItem, salt: str) -> str:
     canonical = json.dumps(
-        item.model_dump(mode="json", exclude_none=True),
+        item.model_dump(mode="json", exclude_none=True, warnings=False),
         ensure_ascii=False,
         sort_keys=True,
         allow_nan=False,
@@ -1205,10 +1309,18 @@ def _refuse(problems: list[str], items: Sequence[BenchmarkItem]) -> NoReturn:
 def seal(items: Sequence[BenchmarkItem]) -> tuple[list[BenchmarkItem], dict[str, str]]:
     problems = item_contract_problems(items)
     if problems:
-        raise ValueError(f"items are not standard JSON: {problems[:3]}")
-    sealed = [item.model_copy(update={"split": Split.TEST}) for item in items]
-    # Re-validate: moving to test triggers the promotion rules of the schema.
-    sealed = [BenchmarkItem.model_validate(item.model_dump()) for item in sealed]
+        raise ValueError(f"items do not meet the item contract: {problems[:3]}")
+    sealed: list[BenchmarkItem] = []
+    for index, item in enumerate(items):
+        moved = item.model_copy(update={"split": Split.TEST})
+        # Re-validate: moving to test triggers the promotion rules of the schema.
+        try:
+            sealed.append(BenchmarkItem.model_validate(moved.model_dump()))
+        except ValidationError as exc:
+            raise ValueError(
+                f"item[{index}]: does not meet the test-split rules "
+                f"({exc.error_count()} errors)"
+            ) from None
     salts = {item.item_id: secrets.token_hex(16) for item in sealed}
     return sealed, salts
 
@@ -1462,6 +1574,27 @@ def verify(
     *,
     files: Mapping[str, Sequence[Path]] | None = None,
     expected_commitment: str | None = None,
+    labels: Mapping[str, str] | None = None,
+) -> list[str]:
+    """Problems with a sealed set against its commitment; items are named by position (or
+    ``labels``), never by their private ids."""
+
+    problems = _verify(
+        items, published, salts, files=files, expected_commitment=expected_commitment
+    )
+    redact = item_redactor(
+        items, labels, salts=salts if isinstance(salts, dict) else None
+    )
+    return [redact(problem) for problem in problems]
+
+
+def _verify(
+    items: Sequence[BenchmarkItem],
+    published: dict[str, Any],
+    salts: dict[str, str],
+    *,
+    files: Mapping[str, Sequence[Path]] | None = None,
+    expected_commitment: str | None = None,
 ) -> list[str]:
     problems = published_problems(published)
     if problems and problems[0].startswith(
@@ -1476,8 +1609,13 @@ def verify(
     problems += _bound_file_problems(
         bindings if isinstance(bindings, dict) else {}, files or {}
     )
-    if not _salt_problems(salts) and not item_contract_problems(items):
-        problems += _item_problems(items, published, salts)
+    if not _salt_problems(salts):
+        # Also for items that break the schema: a changed item is still reported as
+        # changed. Values that cannot be digested at all are reported above.
+        # An item of the wrong shape cannot be digested; item_contract_problems has
+        # reported it already.
+        with contextlib.suppress(ValueError, TypeError, AttributeError, KeyError):
+            problems += _item_problems(items, published, salts)
     if not problems and _set_digest(_rows(items, salts)) != published.get("set_sha256"):
         problems.append("set digest differs")
     return problems
@@ -1673,7 +1811,8 @@ def _run_check(
 ) -> tuple[Report, list[BenchmarkItem]]:
     report = Report()
     strict = mode != "dev"
-    items = read_items(args.items, report)
+    lines: dict[str, str] = {}
+    items = read_items(args.items, report, lines)
     plan = load_plan(args.plan, mode, report)
     exposed_questions = read_exposed_questions(
         args.exposed_questions or [], report, strict=strict
@@ -1689,6 +1828,7 @@ def _run_check(
         near_duplicate=args.near_duplicate,
         plan=None if args.no_plan else plan,
         mode=mode,
+        labels=lines,
     )
     if strict:
         _sealing_input_problems(args, mode, report, exposed_questions)
@@ -1921,7 +2061,8 @@ def _plan_file_problems(path: Path, published: Mapping[str, Any]) -> list[str]:
 
 def _verify_command(args: argparse.Namespace) -> int:
     report = Report()
-    items = read_items(args.items, report)
+    lines: dict[str, str] = {}
+    items = read_items(args.items, report, lines)
     try:
         published = load_strict_json(args.commitment.read_text(encoding="utf-8"))
         salts = load_strict_json(args.salts.read_text(encoding="utf-8"))
@@ -1941,6 +2082,7 @@ def _verify_command(args: argparse.Namespace) -> int:
         salts,
         files=files,
         expected_commitment=args.expect_commitment_sha256,
+        labels=lines,
     )
     if args.plan is not None:
         problems += _plan_file_problems(args.plan, published)

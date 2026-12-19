@@ -14,6 +14,7 @@ import stat
 import sys
 from datetime import date, datetime
 from decimal import Decimal
+from enum import Enum
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -1919,3 +1920,155 @@ def test_the_redactor_matches_whole_identifiers_only() -> None:
     redact.person("张三")
     assert redact("ihs-10 and ihs-1; ihs-100 stays") == "item@a:10 and item@a:1; ihs-100 stays"
     assert redact({"x": ["by 张三"]}) == {"x": ["by person#1"]}
+
+
+# Round 7 (Codex 7869460258): the full nested schema, declared types only, no ids ----------
+
+
+class _Colour(Enum):
+    RED = "red"
+
+
+def _patched(parts: dict[str, Any], patch: dict[str, Any]) -> list[BenchmarkItem]:
+    sealed = list(parts["sealed"])
+    index = next(i for i, item in enumerate(sealed) if item.annotations)
+    row = sealed[index]
+    note = row.annotations[0].model_copy(update=patch)
+    sealed[index] = row.model_copy(update={"annotations": [note, *row.annotations[1:]]})
+    return sealed
+
+
+NESTED_PATCHES = [
+    {"annotator_id": 123},  # Codex
+    {"annotator_id": False},  # Codex
+    {"verdict": "INVALID"},  # Codex
+    {"annotator_id": ""},
+    {"annotated_at": "yesterday"},
+]
+
+
+@pytest.mark.parametrize("patch", NESTED_PATCHES, ids=[str(p) for p in NESTED_PATCHES])
+def test_a_nested_schema_violation_is_refused_by_api_and_file_alike(
+    tmp_path: Path, formal_parts: dict[str, Any], patch: dict[str, Any]
+) -> None:
+    items = _patched(formal_parts, patch)
+    bad = next(item for item in items if item not in formal_parts["sealed"])
+    assert ihs.item_contract_problems([bad])
+    with pytest.raises(ValueError):
+        ihs.seal([bad])
+    with pytest.raises(ValueError):
+        _build(formal_parts, items=items)
+    assert ihs.verify(items, _build(formal_parts), formal_parts["salts"])
+    # the same item through a file is refused at reading, and nothing is written
+    path = tmp_path / "items.jsonl"
+    path.write_text(
+        "\n".join(item.model_dump_json(warnings=False) for item in items) + "\n", "utf-8"
+    )
+    report = ihs.Report()
+    assert len(ihs.read_items(path, report)) == len(items) - 1 and report.errors
+
+
+@pytest.mark.parametrize(
+    "value",
+    [date(2026, 1, 1), datetime(2026, 1, 1, 8, 0), _Colour.RED, Split.TEST],
+    ids=["date", "datetime", "custom_enum", "schema_enum"],
+)
+def test_declared_types_are_accepted_only_where_the_schema_declares_them(
+    formal_parts: dict[str, Any], value: Any
+) -> None:
+    sealed = list(formal_parts["sealed"])
+    bad = sealed[0].model_copy(update={"legacy": {"a": [value]}})
+    assert ihs.item_contract_problems([bad])
+    with pytest.raises(ValueError):
+        ihs.seal([bad])
+    with pytest.raises(ValueError):
+        _build(formal_parts, items=[bad, *sealed[1:]])
+    assert ihs.item_contract_problems(sealed) == []
+
+
+ITEM_FIELD_WRONG = [123, None, True, [], {}, "x", float("nan")]
+
+
+@pytest.mark.parametrize("value", ITEM_FIELD_WRONG, ids=[repr(v) for v in ITEM_FIELD_WRONG])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "item_id",
+        "question",
+        "split",
+        "status",
+        "provenance",
+        "evidence_spans",
+        "annotations",
+        "expected_answer_points",
+        "question_type",
+        "published_on",
+        "should_refuse",
+    ],
+)
+def test_wrongly_typed_item_fields_are_refused_without_a_traceback(
+    formal_parts: dict[str, Any], name: str, value: Any
+) -> None:
+    """Fuzz over item fields set through ``model_copy`` (no validation): every API entry
+    either refuses with ValueError or reports problems; none raises anything else."""
+
+    sealed = list(formal_parts["sealed"])
+    bad = sealed[0].model_copy(update={name: value})
+    items = [bad, *sealed[1:]]
+    report = ihs.Report()
+    ihs.check_items(
+        items,
+        report,
+        authors={},
+        exposed_documents=set(),
+        exposed_questions=[],
+        cutoff=None,
+        near_duplicate=0.6,
+        plan=None,
+    )
+    assert all(isinstance(e["message"], str) for e in report.errors)
+    found = ihs.verify(items, _build(formal_parts), formal_parts["salts"])
+    if ihs.item_contract_problems([bad]):
+        assert "json" in _checks(report)
+        with pytest.raises(ValueError):
+            ihs.seal([bad])
+        with pytest.raises(ValueError):
+            _build(formal_parts, items=items)
+        assert found
+    else:  # a legal value: a different item, which the commitment does not hold
+        assert getattr(bad, name) != getattr(sealed[0], name)
+        assert found
+    assert all(isinstance(p, str) for p in found)
+
+
+def test_python_api_outputs_carry_no_private_id(
+    formal_parts: dict[str, Any], sized100: tuple[dict[str, Any], list[BenchmarkItem]]
+) -> None:
+    _, items = sized100
+    named = items[0].model_copy(update={"legacy": {"x": [float("nan")]}})
+    # seal: the exception names a position
+    with pytest.raises(ValueError) as refused:
+        ihs.seal([named, *items[1:]])
+    assert PRIVATE not in str(refused.value) and "item[0]" in str(refused.value)
+    # item_contract_problems: a position
+    assert all(PRIVATE not in p for p in ihs.item_contract_problems([named]))
+    # verify with another round's well-formed salts
+    sealed, _ = ihs.seal(items)
+    _, other = ihs.seal(items)
+    problems = ihs.verify(sealed, _build(formal_parts), other)
+    assert problems and not any(PRIVATE in p for p in problems)
+    # check_items: report entries name positions and person numbers
+    report = ihs.Report()
+    ihs.check_items(
+        items,
+        report,
+        authors={},
+        exposed_documents=set(),
+        exposed_questions=[("dev.jsonl", "完全不同的开发问题", "freeform")],
+        cutoff=None,
+        near_duplicate=0.6,
+        plan=None,
+        mode="final",
+    )
+    text = json.dumps(report.as_dict(), ensure_ascii=False)
+    assert report.errors and PRIVATE not in text and "item[" in text
