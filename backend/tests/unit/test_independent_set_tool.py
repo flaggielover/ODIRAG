@@ -161,8 +161,8 @@ def test_strata_shortfall_is_an_error_only_when_final() -> None:
         _item(f"ihs-1{index:03d}", f"第{index}个不同问题关于新办法的期限？") for index in range(3)
     ]
     plan = ihs.DEFAULT_PLAN
-    assert "strata" in _checks(_check(items, plan=plan, near_duplicate=1.01))
-    lenient = _check(items, plan=plan, final=False, near_duplicate=1.01)
+    assert "strata" in _checks(_check(items, plan=plan, near_duplicate=1.0))
+    lenient = _check(items, plan=plan, final=False, near_duplicate=1.0)
     assert "strata" not in _checks(lenient) and lenient.warnings
 
 
@@ -880,3 +880,370 @@ def test_free_text_item_ids_stay_out_of_the_public_commitment(
     published = _sealed(tmp_path, renamed, "pilot")["published"]
     assert "zhang.san" not in json.dumps(published, ensure_ascii=False)
     assert ihs.main(_verify_argv(tmp_path, "pilot")) == 0
+
+
+# Round 4 (Codex 7697905016) P1-A: one size rule for check, seal and verify ----------------
+
+
+def _sized_plan(total: int) -> dict[str, Any]:
+    """A valid formal plan for ``total`` items: the default quotas scaled down, the remainder
+    on fact_lookup / answer, unanswerable == refuse so both dimensions add up."""
+
+    scale = total / ihs.DEFAULT_PLAN["total"]
+    plan: dict[str, Any] = {
+        "total": total,
+        "min_distinct_documents": -(-ihs.DEFAULT_PLAN["min_distinct_documents"] * total // 150),
+        "min_multi_document_items": -(-ihs.DEFAULT_PLAN["min_multi_document_items"] * total // 150),
+    }
+    refuse = round(ihs.DEFAULT_PLAN["expected_behavior"]["refuse"] * scale)
+    for dimension, sink, pinned in (
+        ("question_type", "fact_lookup", "unanswerable"),
+        ("expected_behavior", "answer", "refuse"),
+    ):
+        quotas = {name: round(value * scale) for name, value in ihs.DEFAULT_PLAN[dimension].items()}
+        quotas[pinned] = refuse
+        quotas[sink] += total - sum(quotas.values())
+        plan[dimension] = quotas
+    assert ihs.validate_plan(plan, "final") == [], ihs.validate_plan(plan, "final")
+    return plan
+
+
+def _seal_sized(
+    tmp_path: Path, items: list[BenchmarkItem], plan: dict[str, Any] | None
+) -> tuple[int, dict[str, Path], Path | None]:
+    files = _formal_inputs(tmp_path, items)
+    plan_path = None if plan is None else _write_plan(tmp_path, plan)
+    return _cli_seal(tmp_path, files, "formal", plan_path), files, plan_path
+
+
+@pytest.mark.parametrize("total", [100, 150, 200])
+def test_formal_sets_of_an_approved_size_seal_and_verify(tmp_path: Path, total: int) -> None:
+    plan = _sized_plan(total)
+    items = _plan_set(plan, prefix=f"size{total}", seed=total)
+    assert len(items) == total
+    code, files, plan_path = _seal_sized(tmp_path, items, plan)
+    assert code == 0
+    published = json.loads(_outputs(tmp_path, "formal")["commitment"].read_text("utf-8"))
+    assert (published["items"], published["formal_acceptance"]) == (total, True)
+    verify = _verify_argv(tmp_path, "formal")
+    argv = [*verify, "--protocol", str(files["protocol"]), "--plan", str(plan_path)]
+    assert ihs.main([*argv, "--expect-commitment-sha256", published["commitment_sha256"]]) == 0
+
+
+def test_formal_set_of_99_items_is_refused(tmp_path: Path) -> None:
+    plan = _sized_plan(100)
+    items = _plan_set(plan, prefix="short", seed=99)
+    short = [item for item in items if item.expected_behavior.value == "answer"][1:]
+    short += [item for item in items if item.expected_behavior.value != "answer"]
+    assert len(short) == 99
+    code, _, _ = _seal_sized(tmp_path, short, plan)
+    assert code == 1
+    assert not any(path.exists() for path in _outputs(tmp_path, "formal").values())
+    plan99 = {**plan, "total": 99}
+    assert any("outside 100-200" in p for p in ihs.validate_plan(plan99, "final"))
+
+
+@pytest.mark.parametrize("plan_total", [None, 200])
+def test_formal_set_of_201_items_is_refused_before_anything_is_written(
+    tmp_path: Path, plan_total: int | None
+) -> None:
+    base = _plan_set(ihs.DEFAULT_PLAN, prefix="SYNTHETIC-IDENTITY", seed=22)
+    extra = _plan_set(ihs.DEFAULT_PLAN, prefix="more", seed=455)[:51]
+    items = base + extra
+    assert len(items) == 201
+    plan = None if plan_total is None else _sized_plan(plan_total)
+    code, files, plan_path = _seal_sized(tmp_path, items, plan)
+    assert code == 1
+    assert not any(path.exists() for path in _outputs(tmp_path, "formal").values())
+    argv = ["check", "--final", "--cutoff", "2026-09-01"]
+    for flag in ("items", "authors", "exposed-documents", "exposed-families", "protocol"):
+        argv += [f"--{flag}", str(files[flag])]
+    argv += ["--exposed-questions", str(files["exposed-questions"])]
+    if plan_path is not None:
+        argv += ["--plan", str(plan_path)]
+    assert ihs.main(argv) == 1
+
+
+@pytest.mark.parametrize(
+    ("mode", "plan", "count", "ok"),
+    [
+        ("final", "100", 99, False),
+        ("final", "100", 100, True),
+        ("final", "100", 200, True),
+        ("final", "100", 201, False),
+        ("final", "150", 149, False),
+        ("final", "150", 201, False),
+        ("pilot", "pilot", 29, False),
+        ("pilot", "pilot", 30, True),
+        ("pilot", "pilot", 50, True),
+        ("pilot", "pilot", 51, False),
+    ],
+)
+def test_seal_and_verify_share_the_size_rule(mode: str, plan: str, count: int, ok: bool) -> None:
+    chosen = {"100": _sized_plan(100), "150": ihs.DEFAULT_PLAN, "pilot": ihs.PILOT_PLAN}[plan]
+    assert (ihs.size_problems(count, chosen, mode) == []) is ok
+    published = {"items": count, "question_type": {}, "expected_behavior": {}}
+    sizes = [p for p in ihs._quota_problems(published, chosen, mode) if "items" in p]
+    assert (sizes == []) is ok
+
+
+# Round 4 P1-B: thresholds are finite and in range everywhere ------------------------------
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["nan", "NaN", "inf", "-inf", "Infinity", "-Infinity", "1e309", "1.5", "-0.1", "0", "x"],
+)
+@pytest.mark.parametrize("command", ["seal", "check"])
+def test_cli_refuses_a_non_finite_or_out_of_range_threshold(
+    tmp_path: Path, pilot_items: list[BenchmarkItem], value: str, command: str
+) -> None:
+    files = _formal_inputs(tmp_path, pilot_items)
+    if command == "seal":
+        argv = ["seal", "--tier", "pilot"]
+        for flag, path in _outputs(tmp_path, "pilot").items():
+            argv += [f"--{flag}", str(path)]
+    else:
+        argv = ["check", "--mode", "pilot"]
+    for flag in ("items", "authors", "exposed-documents", "exposed-questions"):
+        argv += [f"--{flag}", str(files[flag])]
+    with pytest.raises(SystemExit) as raised:
+        ihs.main([*argv, "--near-duplicate", value])
+    assert raised.value.code == 2
+    assert not any(path.exists() for path in _outputs(tmp_path, "pilot").values())
+
+
+def test_nan_cannot_disable_the_exposed_near_duplicate_check(
+    tmp_path: Path, formal_items: list[BenchmarkItem]
+) -> None:
+    files = _formal_inputs(tmp_path, formal_items)
+    _write_jsonl(files["exposed-questions"], [{"question": formal_items[0].question + "啊"}])
+    assert _cli_seal(tmp_path, files, "formal") == 1
+    argv = ["seal", "--tier", "formal", "--cutoff", "2026-09-01", "--near-duplicate", "nan"]
+    for flag in ("authors", "exposed-documents", "exposed-families", "exposed-questions"):
+        argv += [f"--{flag}", str(files[flag])]
+    argv += ["--protocol", str(files["protocol"]), "--items", str(files["items"])]
+    for flag, path in _outputs(tmp_path, "formal").items():
+        argv += [f"--{flag}", str(path)]
+    with pytest.raises(SystemExit):
+        ihs.main(argv)
+    assert not any(path.exists() for path in _outputs(tmp_path, "formal").values())
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), -1.0, 0.0, 2.0, True, "0.5"])
+def test_check_items_refuses_an_invalid_threshold(value: Any) -> None:
+    with pytest.raises(ValueError):
+        _check([_item("ihs-3001", "这份新办法规定的有效期是几年？")], near_duplicate=value)
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        '{"total": NaN}',
+        '{"total": Infinity}',
+        '{"total": 150.0}',
+        '{"total": 1e309}',
+        '{"total": true}',
+    ],
+)
+def test_plan_files_must_be_strict_finite_integers(tmp_path: Path, raw: str) -> None:
+    plan = json.loads(json.dumps(ihs.DEFAULT_PLAN))
+    text = json.dumps(plan).replace('"total": 150', raw[1:-1], 1)
+    path = tmp_path / "plan.json"
+    path.write_text(text, encoding="utf-8")
+    report = ihs.Report()
+    assert ihs.load_plan(path, "final", report) is None and report.errors
+
+
+def _strict(text: str) -> Any:
+    def refuse(token: str) -> Any:
+        raise ValueError(token)
+
+    return json.loads(text, parse_constant=refuse)
+
+
+def test_outputs_are_strict_json(tmp_path: Path, pilot_items: list[BenchmarkItem]) -> None:
+    _sealed(tmp_path, pilot_items, "pilot")
+    out = _outputs(tmp_path, "pilot")
+    _strict(out["commitment"].read_text("utf-8"))
+    _strict(out["salts"].read_text("utf-8"))
+
+
+@pytest.mark.parametrize("value", ["NaN", "Infinity", "-Infinity", "1e309"])
+def test_verify_refuses_a_non_finite_commitment_file(
+    tmp_path: Path, formal_items: list[BenchmarkItem], value: str
+) -> None:
+    _sealed(tmp_path, formal_items, "formal")
+    path = _outputs(tmp_path, "formal")["commitment"]
+    text = path.read_text("utf-8")
+    assert '"near_duplicate": 0.6' in text
+    path.write_text(text.replace('"near_duplicate": 0.6', f'"near_duplicate": {value}'), "utf-8")
+    assert ihs.main(_verify_argv(tmp_path, "formal")) == 1
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), -0.5, 0.0, 0.7, True, "0.5", None])
+def test_verify_refuses_an_invalid_bound_threshold(
+    tmp_path: Path, formal_items: list[BenchmarkItem], value: Any
+) -> None:
+    _sealed(tmp_path, formal_items, "formal")
+
+    def change(published: dict[str, Any]) -> None:
+        published["bindings"]["near_duplicate"] = value
+
+    finite = not isinstance(value, float) or (value == value and abs(value) != float("inf"))
+    problems = _tampered(tmp_path, "formal", change, rehash=finite)
+    assert any("near_duplicate" in p for p in problems), problems
+
+
+def test_commitment_generation_refuses_non_finite_bindings(
+    pilot_items: list[BenchmarkItem],
+) -> None:
+    sealed, salts = ihs.seal(pilot_items)
+    bindings = {"mode": "pilot", "near_duplicate": float("nan")}
+    with pytest.raises(ValueError):
+        ihs.commitment(sealed, salts, tier="pilot", bindings=bindings, plan=ihs.PILOT_PLAN)
+
+
+# Round 4 P1-C: the public commitment carries validated fields only ------------------------
+
+
+MARKER = "SYNTHETIC-REVIEWER-NOTE-7f3a"
+
+
+@pytest.mark.parametrize("tier", ["formal", "pilot"])
+def test_a_plan_with_an_undeclared_field_is_refused(
+    tmp_path: Path,
+    formal_items: list[BenchmarkItem],
+    pilot_items: list[BenchmarkItem],
+    tier: str,
+) -> None:
+    items = formal_items if tier == "formal" else pilot_items
+    files = _formal_inputs(tmp_path, items)
+    base = ihs.DEFAULT_PLAN if tier == "formal" else ihs.PILOT_PLAN
+    plan = _write_plan(tmp_path, {**base, "reviewer_note": MARKER})
+    assert _cli_seal(tmp_path, files, tier, plan) == 1
+    assert not any(path.exists() for path in _outputs(tmp_path, tier).values())
+    for path in tmp_path.iterdir():
+        if path.name not in {"plan.json"}:
+            assert MARKER not in path.read_text("utf-8", errors="ignore")
+
+
+@pytest.mark.parametrize("mode", ["dev", "pilot", "final"])
+def test_plan_strata_names_must_be_declared(mode: str) -> None:
+    base = {"dev": ihs.DEFAULT_PLAN, "pilot": ihs.PILOT_PLAN, "final": ihs.DEFAULT_PLAN}[mode]
+    plan = json.loads(json.dumps(base))
+    plan["question_type"][f"{MARKER} 张三 13800000000"] = 0
+    assert any("unknown" in p for p in ihs.validate_plan(plan, mode))
+    plan = {**json.loads(json.dumps(base)), "contact": "someone@example.org"}
+    assert any("unknown plan field" in p for p in ihs.validate_plan(plan, mode))
+
+
+def test_public_plan_is_a_validated_numeric_projection() -> None:
+    projected = ihs.public_plan(ihs.DEFAULT_PLAN)
+    assert projected == ihs.DEFAULT_PLAN and projected is not ihs.DEFAULT_PLAN
+    with pytest.raises(ValueError):
+        ihs.public_plan({**ihs.DEFAULT_PLAN, "reviewer_note": MARKER})
+
+
+def test_commitment_api_never_publishes_an_unvalidated_plan(
+    pilot_items: list[BenchmarkItem],
+) -> None:
+    sealed, salts = ihs.seal(pilot_items)
+    bindings = {"mode": "pilot", "near_duplicate": 0.6}
+    plan = {**ihs.PILOT_PLAN, "reviewer_note": MARKER}
+    with pytest.raises(ValueError):
+        ihs.commitment(sealed, salts, tier="pilot", bindings=bindings, plan=plan)
+
+
+def test_commitment_has_exactly_the_declared_fields(
+    tmp_path: Path, formal_items: list[BenchmarkItem]
+) -> None:
+    published = _sealed(tmp_path, formal_items, "formal")["published"]
+    assert set(published) == ihs.COMMITMENT_FIELDS
+    assert set(published["bindings"]) <= ihs.BINDING_FIELDS
+    assert set(published["plan"]) <= ihs.PLAN_FIELDS
+
+
+def _add_note(published: dict[str, Any]) -> None:
+    published["reviewer_note"] = MARKER
+
+
+def _add_binding_note(published: dict[str, Any]) -> None:
+    published["bindings"]["reviewer_note"] = MARKER
+
+
+def _add_plan_note(published: dict[str, Any]) -> None:
+    published["plan"]["reviewer_note"] = MARKER
+    published["bindings"]["plan_sha256"] = ihs.plan_sha256(published["plan"])
+
+
+def _edit_limitations(published: dict[str, Any]) -> None:
+    published["limitations"] = f"Proves reviewer identity. {MARKER}"
+
+
+@pytest.mark.parametrize(
+    "change", [_add_note, _add_binding_note, _add_plan_note, _edit_limitations]
+)
+def test_verify_rejects_undeclared_commitment_content(
+    tmp_path: Path, formal_items: list[BenchmarkItem], change: Any
+) -> None:
+    _sealed(tmp_path, formal_items, "formal")
+    assert _tampered(tmp_path, "formal", change, rehash=True)
+
+
+# Round 4 P2: every bound digest has the right type, count and format ----------------------
+
+
+def _binding(name: str, value: Any) -> Any:
+    def change(published: dict[str, Any]) -> None:
+        published["bindings"][name] = value
+
+    return change
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("protocol", [""]),
+        ("protocol", []),
+        ("protocol", "a" * 64),
+        ("protocol", ["A" * 64]),
+        ("protocol", ["a" * 63]),
+        ("protocol", ["a" * 64, "b" * 64]),
+        ("protocol", [None]),
+        ("authors", ["not-a-digest"]),
+        ("exposed_questions", []),
+        ("exposed_questions", ["a" * 64, ""]),
+        ("tool_sha256", "x" * 64),
+        ("tool_sha256", ["a" * 64]),
+        ("plan_sha256", 123),
+    ],
+)
+def test_verify_checks_each_bound_digest(
+    tmp_path: Path, formal_items: list[BenchmarkItem], name: str, value: Any
+) -> None:
+    _sealed(tmp_path, formal_items, "formal")
+    problems = _tampered(tmp_path, "formal", _binding(name, value), rehash=True)
+    assert any(name in p for p in problems), problems
+
+
+def test_verify_checks_item_digest_formats(
+    tmp_path: Path, pilot_items: list[BenchmarkItem]
+) -> None:
+    _sealed(tmp_path, pilot_items, "pilot")
+
+    def change(published: dict[str, Any]) -> None:
+        published["item_sha256"][f"{MARKER}"] = "0" * 64
+
+    assert _tampered(tmp_path, "pilot", change, rehash=True)
+
+
+def test_verify_checks_the_salts_file(tmp_path: Path, pilot_items: list[BenchmarkItem]) -> None:
+    _sealed(tmp_path, pilot_items, "pilot")
+    out = _outputs(tmp_path, "pilot")
+    salts = json.loads(out["salts"].read_text("utf-8"))
+    first = next(iter(salts))
+    out["salts"].write_text(json.dumps({**salts, first: ""}), "utf-8")
+    assert ihs.main(_verify_argv(tmp_path, "pilot")) == 1
+    out["salts"].write_text("[]", "utf-8")
+    assert ihs.main(_verify_argv(tmp_path, "pilot")) == 1

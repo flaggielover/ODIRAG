@@ -59,6 +59,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import secrets
 import sys
 import tempfile
@@ -72,8 +73,10 @@ from typing import Any
 
 from app.benchmark.schema import (
     BenchmarkItem,
+    ExpectedBehavior,
     ItemStatus,
     Provenance,
+    QuestionType,
     Split,
     annotator_key,
     items_to_jsonl,
@@ -101,6 +104,55 @@ LIMITATIONS = (
     "prove that authors, annotators and adjudicators are real, distinct people or that they "
     "worked independently."
 )
+
+# What a plan, a commitment and its bindings may contain. Anything else (a reviewer note, a
+# contact, a free-text stratum name) is refused: the commitment is public, and only validated
+# counts, stratum names from the schema and digests belong in it.
+PLAN_FIELDS = frozenset(
+    {
+        "total",
+        "max_total",
+        "question_type",
+        "expected_behavior",
+        "min_distinct_documents",
+        "min_multi_document_items",
+    }
+)
+STRATA: dict[str, frozenset[str]] = {
+    "question_type": frozenset(member.value for member in QuestionType),
+    "expected_behavior": frozenset(member.value for member in ExpectedBehavior),
+}
+COMMITMENT_FIELDS = frozenset(
+    {
+        "schema",
+        "tier",
+        "mode",
+        "formal_acceptance",
+        "limitations",
+        "bindings",
+        "plan",
+        "items",
+        "set_sha256",
+        "question_type",
+        "expected_behavior",
+        "item_sha256",
+        "commitment_sha256",
+    }
+)
+# File bindings: a list of SHA-256 digests; the number of files each binding takes.
+FILE_BINDINGS: dict[str, tuple[int, int | None]] = {
+    "authors": (1, 1),
+    "exposed_documents": (1, 1),
+    "exposed_families": (1, 1),
+    "protocol": (1, 1),
+    "exposed_questions": (1, None),
+}
+BINDING_FIELDS = frozenset(
+    {"mode", "tool_sha256", "cutoff", "near_duplicate", "plan_sha256", *FILE_BINDINGS}
+)
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+_ENTRY_KEY = re.compile(r"[0-9a-f]{32}")
+_SALT = re.compile(r"[0-9a-f]{32}")
 
 # Default first-batch plan (150 items). Strata are (question_type, expected_behavior) pairs;
 # the plan document explains the numbers. A sealed set (``--final``) must meet the plan's
@@ -166,13 +218,66 @@ def file_sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def _canonical(value: Any) -> str:
+    """Strict canonical JSON: ``allow_nan=False`` refuses NaN and infinities."""
+
+    return json.dumps(
+        value,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    )
+
+
 def plan_sha256(plan: Mapping[str, Any]) -> str:
     """Digest of the parsed plan, so formatting changes do not matter but numbers do."""
 
-    canonical = json.dumps(
-        plan, ensure_ascii=False, sort_keys=True, separators=(",", ":")
-    )
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    return hashlib.sha256(_canonical(plan).encode("utf-8")).hexdigest()
+
+
+def _refuse_constant(token: str) -> Any:
+    raise ValueError(f"non-standard JSON constant {token}")
+
+
+def _finite(value: Any) -> bool:
+    if isinstance(value, float):
+        return math.isfinite(value)
+    if isinstance(value, dict):
+        return all(_finite(v) for v in value.values())
+    if isinstance(value, list):
+        return all(_finite(v) for v in value)
+    return True
+
+
+def load_strict_json(text: str) -> Any:
+    """Standard JSON only: NaN, Infinity and overflowing numbers (``1e309``) are errors."""
+
+    value = json.loads(text, parse_constant=_refuse_constant)
+    if not _finite(value):
+        raise ValueError("non-finite number")
+    return value
+
+
+def dump_strict_json(value: Any, **options: Any) -> str:
+    return json.dumps(value, allow_nan=False, **options)
+
+
+def threshold(value: Any) -> float:
+    """A near-duplicate threshold: a finite real number in (0, 1] (Jaccard similarity)."""
+
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError("near-duplicate threshold must be a number")
+    if not math.isfinite(value) or not 0 < value <= 1:
+        raise ValueError("near-duplicate threshold must be finite and in (0, 1]")
+    return float(value)
+
+
+def _threshold_argument(text: str) -> float:
+    try:
+        return threshold(float(text))
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"{text!r}: {exc}") from None
 
 
 def _int(value: Any) -> bool:
@@ -190,7 +295,9 @@ def validate_plan(plan: Any, mode: str) -> list[str]:
 
     if not isinstance(plan, dict):
         return ["plan must be a JSON object"]
-    problems: list[str] = []
+    problems: list[str] = [
+        f"unknown plan field {key!r}" for key in sorted(set(plan) - PLAN_FIELDS)
+    ]
     for key in ("total", "min_distinct_documents", "min_multi_document_items"):
         if not _int(plan.get(key)):
             problems.append(f"plan.{key} must be a non-negative integer")
@@ -198,6 +305,8 @@ def validate_plan(plan: Any, mode: str) -> list[str]:
         quotas = plan.get(dimension)
         if not isinstance(quotas, dict) or not all(_int(v) for v in quotas.values()):
             problems.append(f"plan.{dimension} must map names to non-negative integers")
+        elif set(quotas) - STRATA[dimension]:
+            problems.append(f"plan.{dimension} has unknown strata (not schema values)")
     if "max_total" in plan and not _int(plan["max_total"]):
         problems.append("plan.max_total must be a non-negative integer")
     if problems or mode == "dev":
@@ -256,6 +365,42 @@ def validate_plan(plan: Any, mode: str) -> list[str]:
     return problems
 
 
+def public_plan(plan: Any) -> dict[str, Any]:
+    """The plan as published: the declared numeric fields only, after validation."""
+
+    problems = validate_plan(plan, "dev")
+    if problems:
+        raise ValueError(f"plan cannot be published: {problems}")
+    projected: dict[str, Any] = {}
+    for key in sorted(PLAN_FIELDS & set(plan)):
+        value = plan[key]
+        projected[key] = dict(value) if isinstance(value, dict) else int(value)
+    return projected
+
+
+def size_problems(count: int, plan: Mapping[str, Any], mode: str) -> list[str]:
+    """The one item-count rule of ``check``, ``seal`` and ``verify``.
+
+    final: at least the plan total and within the approved 100-200; pilot: between the plan
+    total and its ``max_total`` (at most 50); dev: no rule.
+    """
+
+    if mode == "dev":
+        return []
+    if mode == "final":
+        low, high = max(plan["total"], FORMAL_MIN_TOTAL), FORMAL_MAX_TOTAL
+    else:
+        low = plan["total"]
+        high = min(plan.get("max_total", plan["total"]), PILOT_MAX_TOTAL)
+    if (
+        isinstance(count, bool)
+        or not isinstance(count, int)
+        or not low <= count <= high
+    ):
+        return [f"items {count} outside {low}-{high} for {mode}"]
+    return []
+
+
 def entry_key(item_id: str, salt: str) -> str:
     """Opaque public key of one item: item ids never appear in the commitment."""
 
@@ -268,10 +413,7 @@ def commitment_sha256(published: Mapping[str, Any]) -> str:
     body = {
         key: value for key, value in published.items() if key != "commitment_sha256"
     }
-    canonical = json.dumps(
-        body, ensure_ascii=False, sort_keys=True, separators=(",", ":")
-    )
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    return hashlib.sha256(_canonical(body).encode("utf-8")).hexdigest()
 
 
 @dataclass
@@ -419,6 +561,7 @@ def check_items(
     mode = mode or ("final" if final else "dev")
     if mode not in MODES:
         raise ValueError(f"unknown mode {mode!r}")
+    near_duplicate = threshold(near_duplicate)
     final = mode == "final"
     strict = mode != "dev"  # pilot and final: an unsealable condition is an error
     registry = {item_id: _as_author(value) for item_id, value in authors.items()}
@@ -538,7 +681,7 @@ def check_items(
 
     _near_duplicates(items, exposed_questions, report, near_duplicate)
     _families(items, exposed_questions, report)
-    _strata(items, report, plan, strict)
+    _strata(items, report, plan, mode)
 
 
 def _authoring_record(item: BenchmarkItem, record: Author, report: Report) -> None:
@@ -682,10 +825,11 @@ def _strata(
     items: Sequence[BenchmarkItem],
     report: Report,
     plan: dict[str, Any] | None,
-    final: bool,
+    mode: str,
 ) -> None:
-    """``final`` here means "a sealable mode" (pilot or formal): shortfalls are errors."""
+    """In a sealable mode (pilot or final) shortfalls and the size rule are errors."""
 
+    final = mode != "dev"
     types = Counter(
         item.question_type.value if item.question_type else "unset" for item in items
     )
@@ -713,11 +857,7 @@ def _strata(
     def needed(wanted: int) -> int:
         return wanted if final else math.ceil(wanted * scale)
 
-    shortfalls: list[str] = []
-    if final and len(items) < plan["total"]:
-        shortfalls.append(f"items {len(items)} < {plan['total']}")
-    if final and "max_total" in plan and len(items) > plan["max_total"]:
-        shortfalls.append(f"items {len(items)} > {plan['max_total']} (pilot size)")
+    shortfalls = size_problems(len(items), plan, mode)
     for dimension, counts in (
         ("question_type", types),
         ("expected_behavior", behaviors),
@@ -784,6 +924,13 @@ def commitment(
     digest kept independently of the file (the evaluation record).
     """
 
+    if tier not in TIERS:
+        raise ValueError(f"unknown tier {tier!r}")
+    if "near_duplicate" in bindings:
+        threshold(bindings["near_duplicate"])
+    unknown = set(bindings) - BINDING_FIELDS
+    if unknown:
+        raise ValueError(f"undeclared bindings {sorted(unknown)}")
     rows = _rows(items, salts)
     types, behaviors = _counts(items)
     published: dict[str, Any] = {
@@ -792,8 +939,8 @@ def commitment(
         "mode": TIERS[tier],
         "formal_acceptance": tier == "formal",
         "limitations": LIMITATIONS,
-        "bindings": bindings,
-        "plan": plan,
+        "bindings": dict(bindings),
+        "plan": public_plan(plan),
         "items": len(rows),
         "set_sha256": _set_digest(rows),
         "question_type": types,
@@ -853,12 +1000,13 @@ def _metadata_problems(published: Mapping[str, Any]) -> list[str]:
     for name in REQUIRED_BINDINGS[mode]:
         if not bindings.get(name):
             problems.append(f"required binding {name} missing or empty")
-    if mode == "final":
-        problems += _final_binding_problems(bindings)
+    problems += _binding_value_problems(bindings, mode)
     plan = published.get("plan")
-    if plan_sha256(plan if isinstance(plan, dict) else {}) != bindings.get(
-        "plan_sha256"
-    ):
+    try:
+        plan_digest = plan_sha256(plan if isinstance(plan, dict) else {})
+    except ValueError:
+        plan_digest = None
+    if plan_digest is None or plan_digest != bindings.get("plan_sha256"):
         problems.append("plan differs from plan_sha256")
     plan_problems = validate_plan(plan, mode)
     problems += [f"plan: {problem}" for problem in plan_problems]
@@ -867,28 +1015,54 @@ def _metadata_problems(published: Mapping[str, Any]) -> list[str]:
     return problems
 
 
-def _final_binding_problems(bindings: Mapping[str, Any]) -> list[str]:
-    problems: list[str] = []
+def _binding_value_problems(bindings: Mapping[str, Any], mode: str) -> list[str]:
+    """Each binding has its declared type, count and format; nothing else is bound."""
+
+    problems = [
+        f"undeclared binding {name!r}"
+        for name in sorted(set(bindings) - BINDING_FIELDS)
+    ]
+    for name in ("tool_sha256", "plan_sha256"):
+        value = bindings.get(name)
+        if not (isinstance(value, str) and _SHA256.fullmatch(value)):
+            problems.append(f"binding {name} is not a SHA-256 hex digest")
+    for name, (low, high) in FILE_BINDINGS.items():
+        if name not in bindings:
+            continue
+        value = bindings[name]
+        required = name in REQUIRED_BINDINGS[mode]
+        digests_ok = isinstance(value, list) and all(
+            isinstance(d, str) and _SHA256.fullmatch(d) for d in value
+        )
+        count_ok = isinstance(value, list) and (
+            (low if required else 0)
+            <= len(value)
+            <= (high if high is not None else len(value))
+        )
+        if not (digests_ok and count_ok):
+            problems.append(
+                f"binding {name} must be a list of SHA-256 digests ({low}+ files)"
+            )
+    cutoff = bindings.get("cutoff")
+    if mode == "final" or cutoff is not None:
+        try:
+            date.fromisoformat(cutoff if isinstance(cutoff, str) else "")
+        except ValueError:
+            problems.append("binding cutoff is not a date")
     try:
-        date.fromisoformat(str(bindings.get("cutoff")))
+        bound = threshold(bindings.get("near_duplicate"))
     except ValueError:
-        problems.append("binding cutoff is not a date")
-    threshold = bindings.get("near_duplicate")
-    if not isinstance(threshold, (int, float)) or threshold > DEFAULT_NEAR_DUPLICATE:
-        problems.append("binding near_duplicate missing or relaxed")
+        problems.append("binding near_duplicate is not a finite number in (0, 1]")
+    else:
+        if mode == "final" and bound > DEFAULT_NEAR_DUPLICATE:
+            problems.append("binding near_duplicate relaxed")
     return problems
 
 
 def _quota_problems(
     published: Mapping[str, Any], plan: dict[str, Any], mode: str
 ) -> list[str]:
-    problems: list[str] = []
-    count = published.get("items")
-    maximum = (
-        plan.get("max_total", plan["total"]) if mode == "pilot" else FORMAL_MAX_TOTAL
-    )
-    if not isinstance(count, int) or not plan["total"] <= count <= maximum:
-        problems.append(f"{count} items outside the plan ({plan['total']}-{maximum})")
+    problems = size_problems(published.get("items"), plan, mode)  # type: ignore[arg-type]
     for dimension in ("question_type", "expected_behavior"):
         counts = published.get(dimension) or {}
         for name, wanted in plan[dimension].items():
@@ -953,6 +1127,49 @@ def _item_problems(
     return problems
 
 
+def _counts_ok(value: Any, dimension: str) -> bool:
+    return isinstance(value, dict) and all(
+        name in STRATA[dimension] and _int(count) for name, count in value.items()
+    )
+
+
+def _published_field_problems(published: Mapping[str, Any]) -> list[str]:
+    """Only declared fields, each of its declared type and format."""
+
+    problems = [
+        f"undeclared commitment field {name!r}"
+        for name in sorted(set(published) - COMMITMENT_FIELDS)
+    ]
+    if published.get("limitations") != LIMITATIONS:
+        problems.append("limitations text differs from the tool's statement")
+    for name in ("set_sha256", "commitment_sha256"):
+        value = published.get(name)
+        if not (isinstance(value, str) and _SHA256.fullmatch(value)):
+            problems.append(f"{name} is not a SHA-256 hex digest")
+    entries = published.get("item_sha256")
+    if not isinstance(entries, dict) or not all(
+        isinstance(k, str)
+        and _ENTRY_KEY.fullmatch(k)
+        and isinstance(v, str)
+        and _SHA256.fullmatch(v)
+        for k, v in entries.items()
+    ):
+        problems.append("item_sha256 must map 32-hex keys to SHA-256 digests")
+    for dimension in STRATA:
+        if not _counts_ok(published.get(dimension), dimension):
+            problems.append(f"{dimension} counts must use schema names and integers")
+    return problems
+
+
+def _salt_problems(salts: Any) -> list[str]:
+    if not isinstance(salts, dict) or not all(
+        isinstance(k, str) and isinstance(v, str) and _SALT.fullmatch(v)
+        for k, v in salts.items()
+    ):
+        return ["salts must map item ids to 32-hex salts"]
+    return []
+
+
 def verify(
     items: Sequence[BenchmarkItem],
     published: dict[str, Any],
@@ -961,10 +1178,16 @@ def verify(
     files: Mapping[str, Sequence[Path]] | None = None,
     expected_commitment: str | None = None,
 ) -> list[str]:
-    if published.get("schema") != SCHEMA:
-        return [f"unknown commitment schema {published.get('schema')!r}"]
-    problems: list[str] = []
-    if commitment_sha256(published) != published.get("commitment_sha256"):
+    if not isinstance(published, dict) or published.get("schema") != SCHEMA:
+        schema = published.get("schema") if isinstance(published, dict) else None
+        return [f"unknown commitment schema {schema!r}"]
+    problems = _published_field_problems(published) + _salt_problems(salts)
+    try:
+        digest_ok = commitment_sha256(published) == published.get("commitment_sha256")
+    except ValueError:
+        digest_ok = False
+        problems.append("commitment holds non-finite numbers (not standard JSON)")
+    if not digest_ok:
         problems.append(
             "commitment fields were changed after sealing (commitment_sha256)"
         )
@@ -976,7 +1199,8 @@ def verify(
     problems += _bound_file_problems(
         bindings if isinstance(bindings, dict) else {}, files or {}
     )
-    problems += _item_problems(items, published, salts)
+    if not _salt_problems(salts):
+        problems += _item_problems(items, published, salts)
     if not problems and _set_digest(_rows(items, salts)) != published.get("set_sha256"):
         problems.append("set digest differs")
     return problems
@@ -1029,10 +1253,12 @@ def _write_template(out: Path) -> None:
         encoding="utf-8",
     )
     (out / "ihs_quota_plan.json").write_text(
-        json.dumps(DEFAULT_PLAN, ensure_ascii=False, indent=1) + "\n", encoding="utf-8"
+        dump_strict_json(DEFAULT_PLAN, ensure_ascii=False, indent=1) + "\n",
+        encoding="utf-8",
     )
     (out / "ihs_pilot_plan.json").write_text(
-        json.dumps(PILOT_PLAN, ensure_ascii=False, indent=1) + "\n", encoding="utf-8"
+        dump_strict_json(PILOT_PLAN, ensure_ascii=False, indent=1) + "\n",
+        encoding="utf-8",
     )
 
 
@@ -1063,9 +1289,11 @@ def load_plan(path: Path | None, mode: str, report: Report) -> dict[str, Any] | 
     if path is None:
         return PILOT_PLAN if mode == "pilot" else DEFAULT_PLAN
     try:
-        plan = json.loads(path.read_text(encoding="utf-8"))
+        plan = load_strict_json(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        report.error("plan", f"{path.name}: not a readable JSON plan")
+        report.error(
+            "plan", f"{path.name}: not a readable, standard (finite) JSON plan"
+        )
         return None
     problems = validate_plan(plan, mode)
     for problem in problems:
@@ -1135,7 +1363,7 @@ def _sealing_input_problems(
     if mode == "final":
         if not args.cutoff:
             report.error("temporal_split", "sealing needs --cutoff")
-        if args.near_duplicate > DEFAULT_NEAR_DUPLICATE:
+        if not args.near_duplicate <= DEFAULT_NEAR_DUPLICATE:
             report.error(
                 "near_duplicate_exposed",
                 f"--near-duplicate may not be relaxed above {DEFAULT_NEAR_DUPLICATE} when sealing",
@@ -1191,7 +1419,12 @@ def _add_check_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--protocol", type=Path, help="evaluation protocol file bound by its SHA-256"
     )
-    parser.add_argument("--near-duplicate", type=float, default=DEFAULT_NEAR_DUPLICATE)
+    parser.add_argument(
+        "--near-duplicate",
+        type=_threshold_argument,
+        default=DEFAULT_NEAR_DUPLICATE,
+        help="finite similarity threshold in (0, 1]; sealing never above the default",
+    )
     parser.add_argument("--plan", type=Path, help="stratification plan JSON")
     parser.add_argument(
         "--no-plan", action="store_true", help="skip the stratification check"
@@ -1258,10 +1491,11 @@ def _seal_command(args: argparse.Namespace) -> int:
     for problem in output_problems(outputs, _input_paths(args)):
         report.error("outputs", problem)
     if report.errors:
-        print(json.dumps(report.as_dict(), ensure_ascii=False, indent=1))
+        print(dump_strict_json(report.as_dict(), ensure_ascii=False, indent=1))
         return 1
     plan = load_plan(args.plan, mode, report)
     assert plan is not None  # validated by _run_check
+    plan = public_plan(plan)
     sealed, salts = seal(items)
     published = commitment(
         sealed, salts, tier=args.tier, bindings=_bindings(args, mode, plan), plan=plan
@@ -1270,10 +1504,10 @@ def _seal_command(args: argparse.Namespace) -> int:
         write_outputs(
             [
                 (args.out, items_to_jsonl(sealed), PRIVATE_MODE),
-                (args.salts, json.dumps(salts, indent=1) + "\n", PRIVATE_MODE),
+                (args.salts, dump_strict_json(salts, indent=1) + "\n", PRIVATE_MODE),
                 (
                     args.commitment,
-                    json.dumps(published, ensure_ascii=False, indent=1) + "\n",
+                    dump_strict_json(published, ensure_ascii=False, indent=1) + "\n",
                     PUBLIC_MODE,
                 ),
             ]
@@ -1290,10 +1524,29 @@ def _seal_command(args: argparse.Namespace) -> int:
     return 0
 
 
+def _plan_file_problems(path: Path, published: Mapping[str, Any]) -> list[str]:
+    try:
+        digest = plan_sha256(
+            public_plan(load_strict_json(path.read_text(encoding="utf-8")))
+        )
+    except ValueError:
+        return ["plan: file is not a valid standard JSON plan"]
+    bindings = published.get("bindings")
+    if not isinstance(bindings, dict) or bindings.get("plan_sha256") != digest:
+        return ["plan: file differs from the one bound at sealing"]
+    return []
+
+
 def _verify_command(args: argparse.Namespace) -> int:
     report = Report()
     items = read_items(args.items, report)
-    published = json.loads(args.commitment.read_text(encoding="utf-8"))
+    try:
+        published = load_strict_json(args.commitment.read_text(encoding="utf-8"))
+        salts = load_strict_json(args.salts.read_text(encoding="utf-8"))
+    except ValueError as exc:
+        print(f"commitment or salts is not standard (finite) JSON: {exc}")
+        print("1 problems")
+        return 1
     files: dict[str, list[Path]] = {}
     for name in ("protocol", "authors", "exposed_documents", "exposed_families"):
         if getattr(args, name) is not None:
@@ -1303,14 +1556,12 @@ def _verify_command(args: argparse.Namespace) -> int:
     problems = [entry["message"] for entry in report.errors] + verify(
         items,
         published,
-        json.loads(args.salts.read_text(encoding="utf-8")),
+        salts,
         files=files,
         expected_commitment=args.expect_commitment_sha256,
     )
-    if args.plan is not None and published.get("bindings", {}).get("plan_sha256") != (
-        plan_sha256(json.loads(args.plan.read_text(encoding="utf-8")))
-    ):
-        problems.append("plan: file differs from the one bound at sealing")
+    if args.plan is not None:
+        problems += _plan_file_problems(args.plan, published)
     for problem in problems:
         print(problem)
     if not problems and not published.get("formal_acceptance"):
@@ -1376,7 +1627,7 @@ def main(argv: Iterable[str] | None = None) -> int:
         return 0
     if args.command == "check":
         report, _ = _run_check(args, mode="final" if args.final else args.mode)
-        print(json.dumps(report.as_dict(), ensure_ascii=False, indent=1))
+        print(dump_strict_json(report.as_dict(), ensure_ascii=False, indent=1))
         return 0 if not report.errors else 1
     if args.command == "seal":
         return _seal_command(args)
