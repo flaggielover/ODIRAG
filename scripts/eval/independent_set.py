@@ -64,7 +64,7 @@ import secrets
 import sys
 import tempfile
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from itertools import combinations
@@ -240,23 +240,114 @@ def _refuse_constant(token: str) -> Any:
     raise ValueError(f"non-standard JSON constant {token}")
 
 
-def _finite(value: Any) -> bool:
+# Integers beyond this cannot round-trip through an IEEE double (JSON interoperability).
+MAX_JSON_INTEGER = 2**53 - 1
+
+
+def number_problem(value: Any, path: str = "$") -> str | None:
+    """The first non-finite float or out-of-range integer anywhere in ``value``.
+
+    Other Python types (datetimes, enums of a model dump) are left to their own validators;
+    ``json_problem`` additionally requires plain JSON types.
+    """
+
+    if isinstance(value, bool):
+        return None
     if isinstance(value, float):
-        return math.isfinite(value)
+        return None if math.isfinite(value) else f"{path}: non-finite number"
+    if isinstance(value, int):
+        return (
+            None if abs(value) <= MAX_JSON_INTEGER else f"{path}: integer out of range"
+        )
     if isinstance(value, dict):
-        return all(_finite(v) for v in value.values())
+        for key, item in value.items():
+            if not isinstance(key, str):
+                return f"{path}: non-string key"
+            if found := number_problem(item, f"{path}.{key}"):
+                return found
+    if isinstance(value, (list, tuple)):
+        for index, item in enumerate(value):
+            if found := number_problem(item, f"{path}[{index}]"):
+                return found
+    return None
+
+
+def json_problem(value: Any, path: str = "$") -> str | None:
+    """``number_problem`` plus: only dict, list, str, int, float, bool and None."""
+
+    if value is None or isinstance(value, (str, bool, int, float)):
+        return number_problem(value, path)
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if not isinstance(key, str):
+                return f"{path}: non-string key"
+            if found := json_problem(item, f"{path}.{key}"):
+                return found
+        return None
     if isinstance(value, list):
-        return all(_finite(v) for v in value)
-    return True
+        for index, item in enumerate(value):
+            if found := json_problem(item, f"{path}[{index}]"):
+                return found
+        return None
+    return f"{path}: {type(value).__name__} is not a JSON value"
 
 
 def load_strict_json(text: str) -> Any:
-    """Standard JSON only: NaN, Infinity and overflowing numbers (``1e309``) are errors."""
+    """Standard JSON only: NaN, Infinity, overflowing numbers (``1e309``) and integers past
+    2**53 are errors. Messages name the position, never the content."""
 
     value = json.loads(text, parse_constant=_refuse_constant)
-    if not _finite(value):
-        raise ValueError("non-finite number")
+    if found := json_problem(value):
+        raise ValueError(found)
     return value
+
+
+def read_jsonl(
+    path: Path, report: Report, check: str, *, strict: bool = True
+) -> Iterator[tuple[int, dict[str, Any]]]:
+    """Every JSONL input goes through here: strict JSON, one object per line.
+
+    A bad line is reported as ``file:line`` with the reason (never the line's text) - an
+    error when ``strict``, else a warning - and is not yielded.
+    """
+
+    for number, line in enumerate(
+        path.read_text(encoding="utf-8").splitlines(), start=1
+    ):
+        if not line.strip():
+            continue
+        try:
+            row = load_strict_json(line)
+        except ValueError as exc:
+            reason = (
+                str(exc) if str(exc).startswith(("$", "non-standard")) else "syntax"
+            )
+            (report.error if strict else report.warn)(
+                check,
+                f"{path.name}:{number}: not standard JSON ({reason})",
+                line=number,
+            )
+            continue
+        if not isinstance(row, dict):
+            (report.error if strict else report.warn)(
+                check, f"{path.name}:{number}: not a JSON object", line=number
+            )
+            continue
+        yield number, row
+
+
+def item_contract_problems(items: Sequence[BenchmarkItem]) -> list[str]:
+    """Items built through the Python API meet the same numeric contract as read ones.
+
+    ``model_dump(mode="json")`` would turn NaN into null and hide it, so the Python-mode
+    dump is inspected.
+    """
+
+    problems = []
+    for item in items:
+        if found := number_problem(item.model_dump(mode="python"), "item"):
+            problems.append(f"{item.item_id}: {found}")
+    return problems
 
 
 def dump_strict_json(value: Any, **options: Any) -> str:
@@ -268,9 +359,22 @@ def threshold(value: Any) -> float:
 
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError("near-duplicate threshold must be a number")
-    if not math.isfinite(value) or not 0 < value <= 1:
-        raise ValueError("near-duplicate threshold must be finite and in (0, 1]")
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError("near-duplicate threshold must be finite")
+    if (
+        not 0 < value <= 1
+    ):  # compared before any float conversion: 10**320 cannot overflow
+        raise ValueError("near-duplicate threshold must be in (0, 1]")
     return float(value)
+
+
+def _date_argument(text: str) -> str:
+    """``--cutoff`` is bound into the public commitment: only a real ISO date is accepted."""
+
+    try:
+        return date.fromisoformat(text).isoformat()
+    except ValueError:
+        raise argparse.ArgumentTypeError("expected an ISO date YYYY-MM-DD") from None
 
 
 def _threshold_argument(text: str) -> float:
@@ -439,17 +543,42 @@ class Report:
 
 def read_items(path: Path, report: Report) -> list[BenchmarkItem]:
     items: list[BenchmarkItem] = []
-    for number, line in enumerate(
-        path.read_text(encoding="utf-8").splitlines(), start=1
-    ):
-        if not line.strip():
-            continue
+    for number, row in read_jsonl(path, report, "schema"):
         try:
-            items.append(BenchmarkItem.model_validate_json(line))
+            items.append(BenchmarkItem.model_validate(row))
         except ValueError as exc:
             first = str(exc).splitlines()[0]
             report.error("schema", f"{path.name}:{number}: {first}", line=number)
     return items
+
+
+AUTHOR_FIELDS = frozenset({"item_id", "author_id", "authored_at", "question_sha256"})
+
+
+def author_row_problem(row: Mapping[str, Any]) -> str | None:
+    """Identity fields are non-blank strings as written: no implicit str() conversion."""
+
+    unknown = sorted(set(row) - AUTHOR_FIELDS)
+    if unknown:
+        return f"unknown fields {unknown}"
+    for name in ("item_id", "author_id"):
+        value = row.get(name)
+        if not isinstance(value, str) or not value.strip():
+            return f"{name} must be a non-blank string"
+    if not annotator_key(row["author_id"]):
+        return "blank author_id"
+    stamp = row.get("authored_at")
+    if stamp is not None:
+        try:
+            datetime.fromisoformat(stamp if isinstance(stamp, str) else "")
+        except ValueError:
+            return "authored_at must be an ISO 8601 string"
+    digest = row.get("question_sha256")
+    if digest is not None and not (
+        isinstance(digest, str) and _SHA256.fullmatch(digest)
+    ):
+        return "question_sha256 must be a SHA-256 hex digest"
+    return None
 
 
 def read_authors(path: Path | None, report: Report) -> dict[str, Author]:
@@ -458,27 +587,14 @@ def read_authors(path: Path | None, report: Report) -> dict[str, Author]:
     if path is None:
         return {}
     authors: dict[str, Author] = {}
-    for number, line in enumerate(
-        path.read_text(encoding="utf-8").splitlines(), start=1
-    ):
-        if not line.strip():
+    for number, row in read_jsonl(path, report, "authors"):
+        problem = author_row_problem(row)
+        if problem:
+            report.error("authors", f"{path.name}:{number}: {problem}", line=number)
             continue
-        try:
-            row = json.loads(line)
-            item_id, author = str(row["item_id"]), str(row["author_id"])
-            stamp = row.get("authored_at")
-            authored_at = datetime.fromisoformat(stamp) if stamp else None
-            digest = row.get("question_sha256")
-        except (ValueError, KeyError, TypeError, AttributeError):
-            report.error(
-                "authors",
-                f"{path.name}:{number}: needs item_id and author_id "
-                "(authored_at must be ISO 8601)",
-            )
-            continue
-        if not annotator_key(author):
-            report.error("authors", f"{path.name}:{number}: blank author_id")
-            continue
+        item_id, author = row["item_id"], row["author_id"]
+        stamp, digest = row.get("authored_at"), row.get("question_sha256")
+        authored_at = datetime.fromisoformat(stamp) if stamp is not None else None
         if item_id in authors:
             report.error(
                 "authors",
@@ -486,7 +602,7 @@ def read_authors(path: Path | None, report: Report) -> dict[str, Author]:
                 item_id=item_id,
             )
             continue
-        authors[item_id] = Author(author, authored_at, str(digest) if digest else None)
+        authors[item_id] = Author(author, authored_at, digest)
     return authors
 
 
@@ -500,28 +616,23 @@ def read_exposed_questions(
     the line's text; otherwise a warning.
     """
 
+    sink = report if report is not None else Report()
     exposed: list[tuple[str, str, str]] = []
     for path in paths:
-        for number, line in enumerate(
-            path.read_text(encoding="utf-8").splitlines(), start=1
-        ):
-            if not line.strip():
+        for number, row in read_jsonl(path, sink, "question_isolation", strict=strict):
+            question = row.get("question")
+            family = row.get("template_family", FREEFORM)
+            if not (isinstance(question, str) and question.strip()) or not isinstance(
+                family, (str, type(None))
+            ):
+                (sink.error if strict else sink.warn)(
+                    "question_isolation",
+                    f"{path.name}:{number}: not a JSON object with a non-empty question "
+                    "(and a string template_family, if any)",
+                    line=number,
+                )
                 continue
-            try:
-                row = json.loads(line)
-            except ValueError:
-                row = None
-            question = row.get("question") if isinstance(row, dict) else None
-            if not (isinstance(question, str) and question.strip()):
-                if report is not None:
-                    (report.error if strict else report.warn)(
-                        "question_isolation",
-                        f"{path.name}:{number}: not a JSON object with a non-empty question",
-                        line=number,
-                    )
-                continue
-            family = row.get("template_family") or FREEFORM  # type: ignore[union-attr]
-            exposed.append((path.name, question, str(family)))
+            exposed.append((path.name, question, family or FREEFORM))
     return exposed
 
 
@@ -562,6 +673,13 @@ def check_items(
     if mode not in MODES:
         raise ValueError(f"unknown mode {mode!r}")
     near_duplicate = threshold(near_duplicate)
+    for problem in item_contract_problems(items):
+        report.error("json", problem)
+    malformed = _registry_problems(authors, exposed_questions)
+    for problem in malformed:
+        report.error("inputs", problem)
+    if malformed:
+        return  # nothing else can be judged on inputs of the wrong shape
     final = mode == "final"
     strict = mode != "dev"  # pilot and final: an unsealable condition is an error
     registry = {item_id: _as_author(value) for item_id, value in authors.items()}
@@ -682,6 +800,34 @@ def check_items(
     _near_duplicates(items, exposed_questions, report, near_duplicate)
     _families(items, exposed_questions, report)
     _strata(items, report, plan, mode)
+
+
+def _registry_problems(authors: Mapping[str, Any], exposed: Sequence[Any]) -> list[str]:
+    """API callers pass the same shapes the readers produce, with no coercion."""
+
+    problems = []
+    for item_id, value in authors.items():
+        author = value.author_id if isinstance(value, Author) else value
+        if (
+            not isinstance(item_id, str)
+            or not isinstance(author, str)
+            or not author.strip()
+        ):
+            problems.append(
+                "author registry entries must map string ids to string authors"
+            )
+            break
+    for entry in exposed:
+        if not (
+            isinstance(entry, tuple)
+            and len(entry) == 3
+            and all(isinstance(part, str) for part in entry)
+        ):
+            problems.append(
+                "exposed questions must be (source, question, family) strings"
+            )
+            break
+    return problems
 
 
 def _authoring_record(item: BenchmarkItem, record: Author, report: Report) -> None:
@@ -880,6 +1026,7 @@ def item_digest(item: BenchmarkItem, salt: str) -> str:
         item.model_dump(mode="json", exclude_none=True),
         ensure_ascii=False,
         sort_keys=True,
+        allow_nan=False,
     )
     return hashlib.sha256(f"{salt}\n{canonical}".encode()).hexdigest()
 
@@ -924,13 +1071,14 @@ def commitment(
     digest kept independently of the file (the evaluation record).
     """
 
-    if tier not in TIERS:
-        raise ValueError(f"unknown tier {tier!r}")
-    if "near_duplicate" in bindings:
-        threshold(bindings["near_duplicate"])
-    unknown = set(bindings) - BINDING_FIELDS
-    if unknown:
-        raise ValueError(f"undeclared bindings {sorted(unknown)}")
+    if not isinstance(tier, str) or tier not in TIERS:
+        raise ValueError("unknown tier")
+    if not isinstance(bindings, Mapping):
+        raise ValueError("bindings must be a mapping")
+    early = item_contract_problems(items) + _salt_problems(salts)
+    early += [f"binding: {p}" for p in [json_problem(dict(bindings))] if p]
+    if early:
+        raise ValueError(f"commitment refused: {early}")
     rows = _rows(items, salts)
     types, behaviors = _counts(items)
     published: dict[str, Any] = {
@@ -948,10 +1096,17 @@ def commitment(
         "item_sha256": dict(rows),
     }
     published["commitment_sha256"] = commitment_sha256(published)
+    problems = published_problems(published)
+    if problems:
+        # Nothing that verify would reject is ever returned as a publishable object.
+        raise ValueError(f"commitment refused: {problems}")
     return published
 
 
 def seal(items: Sequence[BenchmarkItem]) -> tuple[list[BenchmarkItem], dict[str, str]]:
+    problems = item_contract_problems(items)
+    if problems:
+        raise ValueError(f"items are not standard JSON: {problems[:3]}")
     sealed = [item.model_copy(update={"split": Split.TEST}) for item in items]
     # Re-validate: moving to test triggers the promotion rules of the schema.
     sealed = [BenchmarkItem.model_validate(item.model_dump()) for item in sealed]
@@ -984,8 +1139,8 @@ def _metadata_problems(published: Mapping[str, Any]) -> list[str]:
     """Tier, mode, acceptance flag, plan and required bindings must agree with each other."""
 
     tier = published.get("tier")
-    if tier not in TIERS:
-        return [f"unknown tier {tier!r}"]
+    if not isinstance(tier, str) or tier not in TIERS:
+        return ["unknown tier"]
     mode = TIERS[tier]
     bindings = published.get("bindings")
     if not isinstance(bindings, dict):
@@ -1064,7 +1219,8 @@ def _quota_problems(
 ) -> list[str]:
     problems = size_problems(published.get("items"), plan, mode)  # type: ignore[arg-type]
     for dimension in ("question_type", "expected_behavior"):
-        counts = published.get(dimension) or {}
+        counts = published.get(dimension)
+        counts = counts if isinstance(counts, dict) else {}
         for name, wanted in plan[dimension].items():
             if counts.get(name, 0) < wanted:
                 problems.append(
@@ -1108,7 +1264,8 @@ def _item_problems(
         problems.append("expected_behavior counts differ from the commitment")
     if any(item.split is not Split.TEST for item in items):
         problems.append("sealed items must all be in the test split")
-    expected: dict[str, str] = published.get("item_sha256") or {}
+    committed = published.get("item_sha256")
+    expected: dict[str, str] = committed if isinstance(committed, dict) else {}
     keys: set[str] = set()
     for item in items:
         salt = salts.get(item.item_id)
@@ -1170,6 +1327,24 @@ def _salt_problems(salts: Any) -> list[str]:
     return []
 
 
+def published_problems(published: Any) -> list[str]:
+    """The one contract for a public commitment, used when it is built and when verified:
+    schema, declared fields and formats, strict JSON, metadata, bindings, plan and counts.
+    """
+
+    if not isinstance(published, dict) or published.get("schema") != SCHEMA:
+        schema = published.get("schema") if isinstance(published, dict) else None
+        return [f"unknown commitment schema {schema!r}"[:120]]
+    if found := json_problem(published):
+        return [f"commitment is not standard JSON ({found})"]
+    problems = _published_field_problems(published)
+    if commitment_sha256(published) != published.get("commitment_sha256"):
+        problems.append(
+            "commitment fields were changed after sealing (commitment_sha256)"
+        )
+    return problems + _metadata_problems(published)
+
+
 def verify(
     items: Sequence[BenchmarkItem],
     published: dict[str, Any],
@@ -1178,28 +1353,20 @@ def verify(
     files: Mapping[str, Sequence[Path]] | None = None,
     expected_commitment: str | None = None,
 ) -> list[str]:
-    if not isinstance(published, dict) or published.get("schema") != SCHEMA:
-        schema = published.get("schema") if isinstance(published, dict) else None
-        return [f"unknown commitment schema {schema!r}"]
-    problems = _published_field_problems(published) + _salt_problems(salts)
-    try:
-        digest_ok = commitment_sha256(published) == published.get("commitment_sha256")
-    except ValueError:
-        digest_ok = False
-        problems.append("commitment holds non-finite numbers (not standard JSON)")
-    if not digest_ok:
-        problems.append(
-            "commitment fields were changed after sealing (commitment_sha256)"
-        )
+    problems = published_problems(published)
+    if problems and problems[0].startswith(
+        ("unknown commitment schema", "commitment is not")
+    ):
+        return problems
+    problems += _salt_problems(salts) + item_contract_problems(items)
     recorded = published.get("commitment_sha256")
     if expected_commitment is not None and recorded != expected_commitment:
         problems.append("commitment is not the independently recorded one")
-    problems += _metadata_problems(published)
     bindings = published.get("bindings")
     problems += _bound_file_problems(
         bindings if isinstance(bindings, dict) else {}, files or {}
     )
-    if not _salt_problems(salts):
+    if not _salt_problems(salts) and not item_contract_problems(items):
         problems += _item_problems(items, published, salts)
     if not problems and _set_digest(_rows(items, salts)) != published.get("set_sha256"):
         problems.append("set digest differs")
@@ -1415,7 +1582,11 @@ def _add_check_arguments(parser: argparse.ArgumentParser) -> None:
         type=Path,
         help="document families seen in development, one per line",
     )
-    parser.add_argument("--cutoff", help="YYYY-MM-DD: earliest allowed published_on")
+    parser.add_argument(
+        "--cutoff",
+        type=_date_argument,
+        help="YYYY-MM-DD: earliest allowed published_on",
+    )
     parser.add_argument(
         "--protocol", type=Path, help="evaluation protocol file bound by its SHA-256"
     )
@@ -1496,10 +1667,18 @@ def _seal_command(args: argparse.Namespace) -> int:
     plan = load_plan(args.plan, mode, report)
     assert plan is not None  # validated by _run_check
     plan = public_plan(plan)
-    sealed, salts = seal(items)
-    published = commitment(
-        sealed, salts, tier=args.tier, bindings=_bindings(args, mode, plan), plan=plan
-    )
+    try:
+        sealed, salts = seal(items)
+        published = commitment(
+            sealed,
+            salts,
+            tier=args.tier,
+            bindings=_bindings(args, mode, plan),
+            plan=plan,
+        )
+    except ValueError as exc:
+        print(f"sealing refused, nothing written: {exc}"[:2000], file=sys.stderr)
+        return 1
     try:
         write_outputs(
             [

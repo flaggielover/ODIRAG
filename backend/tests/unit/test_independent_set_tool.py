@@ -1247,3 +1247,267 @@ def test_verify_checks_the_salts_file(tmp_path: Path, pilot_items: list[Benchmar
     assert ihs.main(_verify_argv(tmp_path, "pilot")) == 1
     out["salts"].write_text("[]", "utf-8")
     assert ihs.main(_verify_argv(tmp_path, "pilot")) == 1
+
+
+# Round 5 (Codex 7861166787) P1-A: one strict contract for every JSON / JSONL input --------
+
+PRIVATE = "PRIVATE-MARKER"
+
+
+@pytest.fixture(scope="module")
+def sized100() -> tuple[dict[str, Any], list[BenchmarkItem]]:
+    plan = _sized_plan(100)
+    return plan, _plan_set(plan, prefix=PRIVATE, seed=968)
+
+
+def _rewrite_first(path: Path, change: Any) -> None:
+    lines = path.read_text("utf-8").splitlines()
+    lines[0] = change(lines[0])
+    path.write_text("\n".join(lines) + "\n", "utf-8")
+
+
+def _check_final_argv(files: dict[str, Path], plan: Path) -> list[str]:
+    argv = ["check", "--final", "--cutoff", "2026-09-01", "--plan", str(plan)]
+    for flag in ("items", "authors", "exposed-documents", "exposed-families", "protocol"):
+        argv += [f"--{flag}", str(files[flag])]
+    return [*argv, "--exposed-questions", str(files["exposed-questions"])]
+
+
+def _replace_value(key: str, token: str) -> Any:
+    def change(line: str) -> str:
+        row = json.loads(line)
+        row[key] = "@@TOKEN@@"
+        return json.dumps(row, ensure_ascii=False).replace('"@@TOKEN@@"', token)
+
+    return change
+
+
+INPUT_CASES = [
+    *[("authors", _replace_value("author_id", t)) for t in ("NaN", "Infinity", "1e309")],
+    ("authors", _replace_value("author_id", "123")),  # no implicit str()
+    ("authors", _replace_value("author_id", "true")),
+    ("authors", _replace_value("item_id", "42")),
+    ("authors", _replace_value("phone", '"13800000000"')),  # undeclared field
+    ("authors", _replace_value("question_sha256", '"not-a-digest"')),
+    *[
+        ("exposed-questions", _replace_value("diagnostic", t))
+        for t in ("NaN", "-Infinity", "1e309", "9007199254740993")
+    ],
+    ("exposed-questions", _replace_value("template_family", "7")),
+    *[
+        ("items", _replace_value("legacy", t))
+        for t in ('{"num": NaN}', '{"deep": [{"x": Infinity}]}', '{"n": 1e309}')
+    ],
+]
+
+
+@pytest.mark.parametrize(("name", "change"), INPUT_CASES)
+def test_non_standard_or_mistyped_input_never_reaches_a_formal_seal(
+    tmp_path: Path, sized100: tuple[dict[str, Any], list[BenchmarkItem]], name: str, change: Any
+) -> None:
+    plan, items = sized100
+    files = _formal_inputs(tmp_path, items)
+    plan_path = _write_plan(tmp_path, plan)
+    _rewrite_first(files[name], change)
+    assert ihs.main(_check_final_argv(files, plan_path)) == 1
+    assert _cli_seal(tmp_path, files, "formal", plan_path) == 1
+    assert not any(path.exists() for path in _outputs(tmp_path, "formal").values())
+    assert not [p for p in tmp_path.iterdir() if p.name.startswith(".ihs-")]
+
+
+def test_the_untouched_100_item_control_seals(
+    tmp_path: Path, sized100: tuple[dict[str, Any], list[BenchmarkItem]]
+) -> None:
+    plan, items = sized100
+    files = _formal_inputs(tmp_path, items)
+    plan_path = _write_plan(tmp_path, plan)
+    assert ihs.main(_check_final_argv(files, plan_path)) == 0
+    assert _cli_seal(tmp_path, files, "formal", plan_path) == 0
+
+
+@pytest.mark.parametrize("token", ["NaN", "Infinity", "1e309"])
+def test_verify_refuses_a_sealed_file_edited_to_hold_non_finite_values(
+    tmp_path: Path, sized100: tuple[dict[str, Any], list[BenchmarkItem]], token: str
+) -> None:
+    plan, items = sized100
+    files = _formal_inputs(tmp_path, items)
+    plan_path = _write_plan(tmp_path, plan)
+    assert _cli_seal(tmp_path, files, "formal", plan_path) == 0
+    out = _outputs(tmp_path, "formal")
+    digest = json.loads(out["commitment"].read_text("utf-8"))["commitment_sha256"]
+    _rewrite_first(out["out"], _replace_value("legacy", '{"num": ' + token + "}"))
+    argv = [*_verify_argv(tmp_path, "formal"), "--expect-commitment-sha256", digest]
+    assert ihs.main(argv) == 1
+
+
+def test_dev_mode_warns_on_a_non_standard_exposed_line(tmp_path: Path) -> None:
+    files = _formal_inputs(tmp_path, ITEMS)
+    with files["exposed-questions"].open("a", encoding="utf-8") as handle:
+        handle.write('{"question": "第二个开发问题", "x": NaN}\n')
+    report = ihs.Report()
+    rows = ihs.read_exposed_questions([files["exposed-questions"]], report)
+    assert len(rows) == 1 and report.warnings and not report.errors
+    assert "第二个" not in json.dumps(report.warnings, ensure_ascii=False)
+
+
+def _nan_item() -> BenchmarkItem:
+    item = _item("ihs-4001", "这份新办法规定的有效期是几年？")
+    return item.model_copy(update={"legacy": {"num": float("nan")}})
+
+
+def test_python_api_applies_the_same_numeric_contract(tmp_path: Path) -> None:
+    item = _nan_item()
+    report = _check([item])
+    assert "json" in _checks(report)
+    with pytest.raises(ValueError):
+        ihs.seal([item])
+    report = ihs.Report()
+    ihs.check_items(
+        ITEMS,
+        report,
+        authors={ITEMS[0].item_id: 123},  # type: ignore[dict-item]
+        exposed_documents=set(),
+        exposed_questions=[("dev", 5, "f")],  # type: ignore[list-item]
+        cutoff=None,
+        near_duplicate=0.6,
+        plan=None,
+    )
+    assert "inputs" in _checks(report)
+
+
+# Round 5 P1-B: the commitment constructor returns nothing verify would reject ------------
+
+
+@pytest.fixture(scope="module")
+def formal_parts(
+    tmp_path_factory: pytest.TempPathFactory, formal_items: list[BenchmarkItem]
+) -> dict[str, Any]:
+    published = _sealed(tmp_path_factory.mktemp("parts"), formal_items, "formal")["published"]
+    sealed, salts = ihs.seal(formal_items)
+    return {"bindings": published["bindings"], "sealed": sealed, "salts": salts}
+
+
+def _build(parts: dict[str, Any], **changes: Any) -> dict[str, Any]:
+    bindings = {**parts["bindings"], **changes.pop("bindings", {})}
+    for name in changes.pop("drop", ()):
+        bindings.pop(name)
+    return ihs.commitment(
+        changes.pop("items", parts["sealed"]),
+        parts["salts"],
+        tier=changes.pop("tier", "formal"),
+        bindings=bindings,
+        plan=changes.pop("plan", ihs.DEFAULT_PLAN),
+    )
+
+
+def test_a_valid_api_commitment_is_returned_and_verifies(formal_parts: dict[str, Any]) -> None:
+    published = _build(formal_parts)
+    assert published["formal_acceptance"] is True
+    assert ihs.verify(formal_parts["sealed"], published, formal_parts["salts"]) == []
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"bindings": {"authors": [f"{PRIVATE}-0000"]}},
+        {"bindings": {"exposed_documents": ["张三 13800000000"]}},
+        {"bindings": {"protocol": ["a" * 64, "b" * 64]}},
+        {"bindings": {"tool_sha256": "author: 张三"}},
+        {"bindings": {"near_duplicate": 0.8}},
+        {"bindings": {"near_duplicate": 10**320}},
+        {"bindings": {"near_duplicate": float("nan")}},
+        {"bindings": {"cutoff": "someday"}},
+        {"bindings": {"mode": "pilot"}},
+        {"bindings": {"reviewer": "张三"}},
+        {"drop": ("protocol",)},
+        {"drop": ("exposed_families",)},
+        {"plan": {**ihs.DEFAULT_PLAN, "reviewer_note": PRIVATE}},
+        {"plan": json.loads(json.dumps(ihs.PILOT_PLAN))},
+        {"tier": "pilot"},
+        {"tier": ["formal"]},
+    ],
+)
+def test_the_api_constructor_refuses_what_verify_would_reject(
+    formal_parts: dict[str, Any], changes: dict[str, Any]
+) -> None:
+    with pytest.raises(ValueError) as refused:
+        _build(formal_parts, **dict(changes))
+    assert PRIVATE not in str(refused.value) and "13800000000" not in str(refused.value)
+
+
+def test_the_api_constructor_refuses_an_out_of_range_set(
+    formal_parts: dict[str, Any],
+) -> None:
+    with pytest.raises(ValueError):
+        _build(formal_parts, items=formal_parts["sealed"][:99])
+
+
+def test_the_api_constructor_refuses_non_finite_items(formal_parts: dict[str, Any]) -> None:
+    sealed = list(formal_parts["sealed"])
+    sealed[0] = sealed[0].model_copy(update={"legacy": {"num": float("inf")}})
+    with pytest.raises(ValueError):
+        _build(formal_parts, items=sealed)
+
+
+# Round 5 P2: malformed field types are reported, never raised -----------------------------
+
+WRONG = [[], {}, "x", 10**320, None, True, -1, 1.5]
+
+
+@pytest.mark.parametrize("value", WRONG, ids=[repr(v)[:12] for v in WRONG])
+@pytest.mark.parametrize(
+    "field",
+    [
+        "tier",
+        "mode",
+        "formal_acceptance",
+        "items",
+        "plan",
+        "bindings",
+        "question_type",
+        "expected_behavior",
+        "item_sha256",
+        "set_sha256",
+        "limitations",
+        "bindings.near_duplicate",
+        "bindings.cutoff",
+        "bindings.mode",
+        "bindings.protocol",
+        "bindings.exposed_questions",
+        "plan.total",
+        "plan.question_type",
+    ],
+)
+def test_verify_reports_malformed_types_without_a_traceback(
+    tmp_path: Path, pilot_items: list[BenchmarkItem], field: str, value: Any
+) -> None:
+    _sealed(tmp_path, pilot_items, "pilot")
+
+    def change(published: dict[str, Any]) -> None:
+        target = published
+        *parents, leaf = field.split(".")
+        for parent in parents:
+            target = target[parent]
+        target[leaf] = value
+
+    problems = _tampered(tmp_path, "pilot", change, rehash=True)
+    assert all(isinstance(p, str) for p in problems)
+    # A pilot may leave the cut-off unset and bind no protocol; every other value is wrong.
+    legitimate = (field, value) in [("bindings.cutoff", None), ("bindings.protocol", [])]
+    assert bool(problems) is not legitimate, problems
+
+
+@pytest.mark.parametrize("cutoff", ["someday", "2026-13-01", "张三", ""])
+def test_cli_refuses_a_cutoff_that_is_not_a_date(
+    tmp_path: Path, pilot_items: list[BenchmarkItem], cutoff: str
+) -> None:
+    files = _formal_inputs(tmp_path, pilot_items)
+    argv = ["seal", "--tier", "pilot", "--cutoff", cutoff]
+    for flag in ("items", "authors", "exposed-documents", "exposed-questions"):
+        argv += [f"--{flag}", str(files[flag])]
+    for flag, path in _outputs(tmp_path, "pilot").items():
+        argv += [f"--{flag}", str(path)]
+    with pytest.raises(SystemExit) as raised:
+        ihs.main(argv)
+    assert raised.value.code == 2
+    assert not any(path.exists() for path in _outputs(tmp_path, "pilot").values())
