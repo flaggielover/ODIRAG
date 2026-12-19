@@ -302,11 +302,15 @@ def _attributed(answer: str, name: str, subjects: set[str]) -> str:
 def _bind_owner(req: Requirement, text: str) -> Requirement | None:
     """All named owners must resolve to one cited source before any fact is matched."""
     question = predicate(req.question)
+    # A legal-basis summary can cite several other acts. Bind the owner of a
+    # concrete event, qualification or amount, not every title in a summary.
     if not (
-        req.subject
-        or asks_effective_date(question)
+        asks_effective_date(question)
         or scope_requested(question)
         or quantity_patterns(question)
+        or _DATE.search(text)
+        or _MONEY.search(text)
+        or _PERCENT.search(text)
     ):
         return req
     hits = req.hits
