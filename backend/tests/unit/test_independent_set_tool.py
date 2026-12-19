@@ -1511,3 +1511,253 @@ def test_cli_refuses_a_cutoff_that_is_not_a_date(
         ihs.main(argv)
     assert raised.value.code == 2
     assert not any(path.exists() for path in _outputs(tmp_path, "pilot").values())
+
+
+# Round 6 P1-A: a repeated key cannot hide an invalid first value --------------------------
+
+
+def _prepend(fields: str) -> Any:
+    """Insert raw ``"key": value`` pairs right after the opening brace of a JSONL row."""
+
+    def change(line: str) -> str:
+        assert line.startswith("{")
+        return "{" + fields + "," + line[1:]
+
+    return change
+
+
+DUPLICATE_CASES = [
+    # Codex: invalid first value, then the row's own legal value under the same key
+    *[("authors", _prepend(f'"author_id": {t}')) for t in ("1e309", "9007199254740992", "NaN")],
+    *[
+        ("exposed-questions", _prepend(f'"diagnostic": {t}, "diagnostic": 1'))
+        for t in ("1e309", "9007199254740992", "-Infinity")
+    ],
+    *[
+        ("items", _prepend(f'"legacy": {{"n": {t}}}, "legacy": {{}}'))
+        for t in ("1e309", "9007199254740992", "NaN")
+    ],
+    # a repeated key is refused even when every value is legal, and at any depth
+    ("authors", _prepend('"author_id": "author-y"')),
+    ("authors", _prepend('"phone": "13800000000", "phone": "x"')),
+    ("items", _prepend('"legacy": {"k": 1e309, "k": 1}')),
+    ("items", _prepend('"legacy": {"a": [{"k": 1, "k": 2}]}')),
+]
+
+
+@pytest.mark.parametrize(("name", "change"), DUPLICATE_CASES)
+def test_a_repeated_key_never_reaches_a_formal_seal(
+    tmp_path: Path, sized100: tuple[dict[str, Any], list[BenchmarkItem]], name: str, change: Any
+) -> None:
+    plan, items = sized100
+    files = _formal_inputs(tmp_path, items)
+    plan_path = _write_plan(tmp_path, plan)
+    _rewrite_first(files[name], change)
+    assert ihs.main(_check_final_argv(files, plan_path)) == 1
+    assert _cli_seal(tmp_path, files, "formal", plan_path) == 1
+    assert not any(path.exists() for path in _outputs(tmp_path, "formal").values())
+    assert not [p for p in tmp_path.iterdir() if p.name.startswith(".ihs-")]
+
+
+def test_a_repeated_key_in_the_plan_file_is_refused(
+    tmp_path: Path, sized100: tuple[dict[str, Any], list[BenchmarkItem]]
+) -> None:
+    plan, items = sized100
+    files = _formal_inputs(tmp_path, items)
+    plan_path = _write_plan(tmp_path, plan)
+    text = plan_path.read_text("utf-8")
+    plan_path.write_text('{"total": 1e309, ' + text[1:], "utf-8")
+    assert _cli_seal(tmp_path, files, "formal", plan_path) == 1
+    assert not any(path.exists() for path in _outputs(tmp_path, "formal").values())
+
+
+@pytest.mark.parametrize("target", ["out", "commitment", "salts"])
+def test_verify_refuses_a_sealed_file_with_a_repeated_key(
+    tmp_path: Path, sized100: tuple[dict[str, Any], list[BenchmarkItem]], target: str
+) -> None:
+    plan, items = sized100
+    files = _formal_inputs(tmp_path, items)
+    plan_path = _write_plan(tmp_path, plan)
+    assert _cli_seal(tmp_path, files, "formal", plan_path) == 0
+    out = _outputs(tmp_path, "formal")
+    digest = json.loads(out["commitment"].read_text("utf-8"))["commitment_sha256"]
+    argv = [*_verify_argv(tmp_path, "formal"), "--expect-commitment-sha256", digest]
+    assert ihs.main(argv) == 0
+    first = {"out": '"legacy": {"n": 1e309}', "commitment": '"items": 1e309'}
+    pair = first.get(target, '"x": 1, "x": 2')
+    text = out[target].read_text("utf-8")
+    out[target].write_text("{" + pair + "," + text.lstrip()[1:], "utf-8")
+    assert ihs.main(argv) == 1
+
+
+def test_strict_json_refuses_repeated_keys_without_naming_them() -> None:
+    for text in ('{"a": 1, "a": 1}', '{"x": {"SYNTHETIC-NAME": 1, "SYNTHETIC-NAME": 2}}'):
+        with pytest.raises(ValueError) as refused:
+            ihs.load_strict_json(text)
+        assert str(refused.value) == "duplicate key"
+    assert ihs.load_strict_json('{"a": {"b": 1}, "c": [{"b": 2}]}') == {
+        "a": {"b": 1},
+        "c": [{"b": 2}],
+    }
+
+
+# Round 6 P1-B: the constructor runs verify on the items it commits ------------------------
+
+
+def _item_mutations(parts: dict[str, Any], dev: BenchmarkItem) -> dict[str, list[Any]]:
+    sealed = list(parts["sealed"])
+    other = sealed[0].model_copy(update={"item_id": f"{PRIVATE}-unsalted"})
+    return {
+        "dev_first": [dev, *sealed[1:]],  # Codex
+        "duplicate_id": [sealed[0], sealed[0], *sealed[2:]],  # Codex
+        "duplicate_appended": [*sealed, sealed[0]],
+        "unsalted_item": [*sealed[:-1], other],
+        "dev_all": [item.model_copy(update={"split": dev.split}) for item in sealed],
+    }
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    ["dev_first", "duplicate_id", "duplicate_appended", "unsalted_item", "dev_all"],
+)
+def test_the_api_constructor_refuses_items_verify_would_reject(
+    formal_parts: dict[str, Any], formal_items: list[BenchmarkItem], mutation: str
+) -> None:
+    items = _item_mutations(formal_parts, formal_items[0])[mutation]
+    with pytest.raises(ValueError) as refused:
+        _build(formal_parts, items=items)
+    assert PRIVATE not in str(refused.value)
+    for item in items:
+        assert item.item_id not in str(refused.value)
+
+
+def test_whatever_the_constructor_returns_verifies(
+    formal_parts: dict[str, Any], formal_items: list[BenchmarkItem]
+) -> None:
+    """Property over item lists: either the constructor refuses, or verify accepts."""
+
+    sealed = list(formal_parts["sealed"])
+    candidates = [
+        sealed,
+        list(reversed(sealed)),
+        sealed[:-1],
+        [*sealed[1:], sealed[0]],
+        *_item_mutations(formal_parts, formal_items[0]).values(),
+    ]
+    for items in candidates:
+        try:
+            published = _build(formal_parts, items=items)
+        except ValueError:
+            continue
+        assert ihs.verify(items, published, formal_parts["salts"]) == []
+
+
+def test_a_commitment_whose_counts_disagree_with_its_entries_is_refused(
+    formal_parts: dict[str, Any],
+) -> None:
+    published = _build(formal_parts)
+    assert ihs.published_problems(published) == []
+    variants = []
+    fewer = json.loads(json.dumps(published))
+    fewer["item_sha256"].pop(next(iter(fewer["item_sha256"])))
+    variants.append(fewer)
+    shifted = json.loads(json.dumps(published))
+    name = next(iter(shifted["question_type"]))
+    shifted["question_type"][name] += 1
+    variants.append(shifted)
+    behaviour = json.loads(json.dumps(published))
+    name = next(iter(behaviour["expected_behavior"]))
+    behaviour["expected_behavior"][name] -= 1
+    variants.append(behaviour)
+    for variant in variants:
+        variant["commitment_sha256"] = ihs.commitment_sha256(variant)
+        assert ihs.published_problems(variant), variant["items"]
+
+
+# Round 6 P2: wrong count types and diagnostics ---------------------------------------------
+
+COUNT_WRONG = [[], {}, "x", None]
+
+
+@pytest.mark.parametrize("value", COUNT_WRONG, ids=[repr(v) for v in COUNT_WRONG])
+@pytest.mark.parametrize("field", ["question_type.comparison", "expected_behavior.answer"])
+def test_a_wrongly_typed_count_is_reported_not_raised(
+    tmp_path: Path, formal_items: list[BenchmarkItem], field: str, value: Any
+) -> None:
+    _sealed(tmp_path, formal_items, "formal")
+
+    def change(published: dict[str, Any]) -> None:
+        dimension, name = field.split(".")
+        published[dimension][name] = value
+
+    problems = _tampered(tmp_path, "formal", change, rehash=True)
+    assert problems and all(isinstance(p, str) for p in problems)
+
+
+def test_a_wrongly_typed_count_fails_the_cli_without_a_traceback(
+    tmp_path: Path,
+    formal_items: list[BenchmarkItem],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _sealed(tmp_path, formal_items, "formal")
+    path = _outputs(tmp_path, "formal")["commitment"]
+    published = json.loads(path.read_text("utf-8"))
+    published["question_type"]["comparison"] = []
+    published["commitment_sha256"] = ihs.commitment_sha256(published)
+    path.write_text(json.dumps(published), "utf-8")
+    assert ihs.main(_verify_argv(tmp_path, "formal")) == 1
+    assert "Traceback" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "legacy",
+    [
+        '{"SYNTHETIC-KEY-张三": 1e309}',
+        '{"ok": [{"SYNTHETIC-KEY-张三": NaN}]}',
+        '{"SYNTHETIC-KEY-张三": 1, "SYNTHETIC-KEY-张三": 2}',
+    ],
+)
+def test_diagnostics_never_echo_an_undeclared_input_key(
+    tmp_path: Path,
+    sized100: tuple[dict[str, Any], list[BenchmarkItem]],
+    capsys: pytest.CaptureFixture[str],
+    legacy: str,
+) -> None:
+    plan, items = sized100
+    files = _formal_inputs(tmp_path, items)
+    plan_path = _write_plan(tmp_path, plan)
+    _rewrite_first(files["items"], _replace_value("legacy", legacy))
+    capsys.readouterr()
+    assert ihs.main(_check_final_argv(files, plan_path)) == 1
+    assert _cli_seal(tmp_path, files, "formal", plan_path) == 1
+    captured = capsys.readouterr()
+    assert "SYNTHETIC-KEY" not in captured.out + captured.err
+    assert "张三" not in captured.out + captured.err
+    report = ihs.Report()
+    list(ihs.read_jsonl(files["items"], report, "schema"))
+    assert report.errors and "SYNTHETIC-KEY" not in json.dumps(report.errors)
+
+
+def test_diagnostics_still_name_declared_fields() -> None:
+    assert ihs.json_problem({"legacy": {"n": float("inf")}}) == "$.legacy.<key>: non-finite number"
+    assert ihs.json_problem({"evidence_spans": [{"start": 10**20}]}) == (
+        "$.evidence_spans[0].start: integer out of range"
+    )
+
+
+def test_the_constructor_never_echoes_item_ids(formal_parts: dict[str, Any]) -> None:
+    sealed = list(formal_parts["sealed"])
+    named = sealed[0].model_copy(
+        update={"item_id": f"{PRIVATE}-张三", "legacy": {"n": float("nan")}}
+    )
+    salts = {**formal_parts["salts"], named.item_id: "0" * 32}
+    for items in ([named, *sealed[1:]], [*sealed[1:], named, named]):
+        with pytest.raises(ValueError) as refused:
+            ihs.commitment(
+                items,
+                salts,
+                tier="formal",
+                bindings=formal_parts["bindings"],
+                plan=ihs.DEFAULT_PLAN,
+            )
+        assert PRIVATE not in str(refused.value) and "张三" not in str(refused.value)

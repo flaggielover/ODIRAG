@@ -69,7 +69,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from itertools import combinations
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 from app.benchmark.schema import (
     BenchmarkItem,
@@ -244,6 +244,13 @@ def _refuse_constant(token: str) -> Any:
 MAX_JSON_INTEGER = 2**53 - 1
 
 
+def _child(path: str, key: str) -> str:
+    """A diagnostic path names declared fields only: an arbitrary input key may itself carry
+    a name or other identifying text, so it is shown as ``<key>``."""
+
+    return f"{path}.{key}" if key in _KNOWN_KEYS else f"{path}.<key>"
+
+
 def number_problem(value: Any, path: str = "$") -> str | None:
     """The first non-finite float or out-of-range integer anywhere in ``value``.
 
@@ -263,7 +270,7 @@ def number_problem(value: Any, path: str = "$") -> str | None:
         for key, item in value.items():
             if not isinstance(key, str):
                 return f"{path}: non-string key"
-            if found := number_problem(item, f"{path}.{key}"):
+            if found := number_problem(item, _child(path, key)):
                 return found
     if isinstance(value, (list, tuple)):
         for index, item in enumerate(value):
@@ -281,7 +288,7 @@ def json_problem(value: Any, path: str = "$") -> str | None:
         for key, item in value.items():
             if not isinstance(key, str):
                 return f"{path}: non-string key"
-            if found := json_problem(item, f"{path}.{key}"):
+            if found := json_problem(item, _child(path, key)):
                 return found
         return None
     if isinstance(value, list):
@@ -292,11 +299,27 @@ def json_problem(value: Any, path: str = "$") -> str | None:
     return f"{path}: {type(value).__name__} is not a JSON value"
 
 
-def load_strict_json(text: str) -> Any:
-    """Standard JSON only: NaN, Infinity, overflowing numbers (``1e309``) and integers past
-    2**53 are errors. Messages name the position, never the content."""
+def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """``json.loads`` keeps the last of repeated keys, so an invalid first value would vanish
+    before any check: a repeated key, at any depth, is an error (the key is not shown).
+    """
 
-    value = json.loads(text, parse_constant=_refuse_constant)
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate key")
+        result[key] = value
+    return result
+
+
+def load_strict_json(text: str) -> Any:
+    """Standard JSON only: repeated keys, NaN, Infinity, overflowing numbers (``1e309``) and
+    integers past 2**53 are errors, at every depth. Messages name the position, never the
+    content."""
+
+    value = json.loads(
+        text, parse_constant=_refuse_constant, object_pairs_hook=_unique_keys
+    )
     if found := json_problem(value):
         raise ValueError(found)
     return value
@@ -320,7 +343,9 @@ def read_jsonl(
             row = load_strict_json(line)
         except ValueError as exc:
             reason = (
-                str(exc) if str(exc).startswith(("$", "non-standard")) else "syntax"
+                str(exc)
+                if str(exc).startswith(("$", "non-standard", "duplicate key"))
+                else "syntax"
             )
             (report.error if strict else report.warn)(
                 check,
@@ -553,6 +578,36 @@ def read_items(path: Path, report: Report) -> list[BenchmarkItem]:
 
 
 AUTHOR_FIELDS = frozenset({"item_id", "author_id", "authored_at", "question_sha256"})
+
+
+def _model_keys(model: Any) -> set[str]:
+    """Field names of a pydantic model and of the models nested in its annotations."""
+
+    keys: set[str] = set()
+    pending = [info.annotation for info in model.model_fields.values()]
+    keys.update(model.model_fields)
+    while pending:
+        annotation = pending.pop()
+        if isinstance(annotation, type) and hasattr(annotation, "model_fields"):
+            keys |= _model_keys(annotation)
+        pending.extend(getattr(annotation, "__args__", ()))
+    return keys
+
+
+# Field names a diagnostic path may show; any other key is printed as ``<key>``.
+_KNOWN_KEYS = frozenset(
+    {
+        *_model_keys(BenchmarkItem),
+        *AUTHOR_FIELDS,
+        *PLAN_FIELDS,
+        *COMMITMENT_FIELDS,
+        *BINDING_FIELDS,
+        *STRATA["question_type"],
+        *STRATA["expected_behavior"],
+        "question",
+        "template_family",
+    }
+)
 
 
 def author_row_problem(row: Mapping[str, Any]) -> str | None:
@@ -1077,8 +1132,11 @@ def commitment(
         raise ValueError("bindings must be a mapping")
     early = item_contract_problems(items) + _salt_problems(salts)
     early += [f"binding: {p}" for p in [json_problem(dict(bindings))] if p]
+    if not early:
+        unsalted = sum(item.item_id not in salts for item in items)
+        early += [f"{unsalted} items have no salt"] if unsalted else []
     if early:
-        raise ValueError(f"commitment refused: {early}")
+        _refuse(early, items)
     rows = _rows(items, salts)
     types, behaviors = _counts(items)
     published: dict[str, Any] = {
@@ -1096,11 +1154,25 @@ def commitment(
         "item_sha256": dict(rows),
     }
     published["commitment_sha256"] = commitment_sha256(published)
-    problems = published_problems(published)
+    # The same check verify runs on the sealed items (test split, unique ids, one salt and
+    # one entry per item, counts, digests, plan and bindings): nothing verify would reject
+    # is ever returned as a publishable object. Item ids are not echoed.
+    problems = verify(items, published, salts)
     if problems:
-        # Nothing that verify would reject is ever returned as a publishable object.
-        raise ValueError(f"commitment refused: {problems}")
+        _refuse(problems, items)
     return published
+
+
+def _refuse(problems: list[str], items: Sequence[BenchmarkItem]) -> NoReturn:
+    """Raise for ``commitment``; an item id may be free text, so none is echoed."""
+
+    ids = sorted({str(item.item_id) for item in items}, key=len, reverse=True)
+    shown = []
+    for problem in problems:
+        for item_id in ids:
+            problem = problem.replace(item_id, "<item>")
+        shown.append(problem)
+    raise ValueError(f"commitment refused: {shown}")
 
 
 def seal(items: Sequence[BenchmarkItem]) -> tuple[list[BenchmarkItem], dict[str, str]]:
@@ -1222,10 +1294,11 @@ def _quota_problems(
         counts = published.get(dimension)
         counts = counts if isinstance(counts, dict) else {}
         for name, wanted in plan[dimension].items():
-            if counts.get(name, 0) < wanted:
-                problems.append(
-                    f"{dimension}={name}: {counts.get(name, 0)} < plan {wanted}"
-                )
+            # A count of the wrong type is reported by _published_field_problems.
+            have = counts.get(name, 0)
+            have = have if _int(have) else 0
+            if have < wanted:
+                problems.append(f"{dimension}={name}: {have} < plan {wanted}")
     return problems
 
 
@@ -1312,9 +1385,23 @@ def _published_field_problems(published: Mapping[str, Any]) -> list[str]:
         for k, v in entries.items()
     ):
         problems.append("item_sha256 must map 32-hex keys to SHA-256 digests")
+    declared = published.get("items")
+    if not _int(declared):
+        problems.append("items must be a non-negative integer")
+    elif isinstance(entries, dict) and len(entries) != declared:
+        problems.append(
+            f"item_sha256 holds {len(entries)} entries, items says {declared}"
+        )
     for dimension in STRATA:
-        if not _counts_ok(published.get(dimension), dimension):
+        counts = published.get(dimension)
+        if not _counts_ok(counts, dimension):
             problems.append(f"{dimension} counts must use schema names and integers")
+        elif (
+            isinstance(counts, dict)
+            and _int(declared)
+            and sum(counts.values()) != declared
+        ):
+            problems.append(f"{dimension} counts do not add up to items")
     return problems
 
 
