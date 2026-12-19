@@ -802,12 +802,39 @@ def read_exposed_questions(
     return exposed
 
 
-def read_lines(path: Path | None) -> set[str]:
+# Line breaks other than LF: VT, FF, FS, GS, RS, U+0085, U+2028, U+2029. (``read_text``
+# already turns CR and CRLF into LF.)
+_OTHER_BREAKS = re.compile("[\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029]")
+
+
+def _list_lines(text: str) -> list[str]:
+    """Plain-text identifier lists split at every line break ``str.splitlines`` knows.
+
+    Unlike JSONL, nothing here is quoted: an identifier never holds a line break, so the
+    wider split can only find more identifiers, never hide an exposed one."""
+
+    return text.splitlines()
+
+
+def read_lines(
+    path: Path | None, report: Report | None = None, check: str = "input"
+) -> set[str]:
+    """One identifier per line. A break other than LF/CRLF makes the file ambiguous: it is
+    still split there (so an exposed identifier is still found), and reported as an
+    error, so a list written that way cannot seal."""
+
     if path is None:
         return set()
+    text = path.read_text(encoding="utf-8")
+    if report is not None and (found := len(_OTHER_BREAKS.findall(text))):
+        report.error(
+            check,
+            f"{path.name}: {found} line break(s) other than LF; write one identifier "
+            "per LF-terminated line",
+        )
     return {
         line.strip()
-        for line in text_lines(path.read_text(encoding="utf-8"))
+        for line in _list_lines(text)
         if line.strip() and not line.startswith("#")
     }
 
@@ -1739,7 +1766,7 @@ def _nonempty(path: Path | None) -> bool:
         and path.is_file()
         and any(
             line.strip() and not line.startswith("#")
-            for line in text_lines(path.read_text(encoding="utf-8"))
+            for line in _list_lines(path.read_text(encoding="utf-8"))
         )
     )
 
@@ -1877,8 +1904,10 @@ def _run_check(
         items,
         report,
         authors=read_authors(args.authors, report),
-        exposed_documents=read_lines(args.exposed_documents),
-        exposed_families=read_lines(args.exposed_families),
+        exposed_documents=read_lines(
+            args.exposed_documents, report, "document_isolation"
+        ),
+        exposed_families=read_lines(args.exposed_families, report, "family_isolation"),
         exposed_questions=exposed_questions,
         cutoff=date.fromisoformat(args.cutoff) if args.cutoff else None,
         near_duplicate=args.near_duplicate,

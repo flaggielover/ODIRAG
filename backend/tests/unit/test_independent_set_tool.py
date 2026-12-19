@@ -2263,3 +2263,75 @@ def test_redaction_labels_use_the_same_line_numbers_as_reading(tmp_path: Path) -
     assert [lines[item.item_id] for item in loaded] == [f"item@items.jsonl:{n}" for n in (1, 2, 3)]
     redact = ihs.redactor_for(path)
     assert redact(f"{items[2].item_id} differs") == "item@items.jsonl:3 differs"
+
+
+# Round 10 (Codex 7876108971): plain-text isolation lists keep every exposure -------------
+
+# Path.read_text turns a lone CR into LF (universal newlines), so CR is a control here.
+OTHER_BREAKS = ["\u2028", "\u2029", "\x85", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e"]
+LIST_KEYS = {
+    "exposed-documents": ("document_isolation", lambda row: row.source_document_ids[0]),
+    "exposed-families": ("family_isolation", lambda row: row.document_family),
+}
+
+
+def _list_case(tmp_path: Path, key: str, text: Any) -> tuple[dict[str, Path], dict[str, Path]]:
+    plan = _sized_plan(100)
+    rows = _plan_set(plan, prefix="DOC10", seed=60025)
+    rows = [row.model_copy(update={"item_id": f"SYNTHETIC10-{i}"}) for i, row in enumerate(rows)]
+    files = _formal_inputs(tmp_path, rows)
+    files["plan"] = _write_plan(tmp_path, plan)
+    known = LIST_KEYS[key][1](rows[0])
+    assert known
+    files[key].write_bytes(text(known).encode("utf-8"))
+    return files, _outputs(tmp_path / "out", "formal")
+
+
+def _check_and_seal(
+    files: dict[str, Path], out: dict[str, Path], capsys: pytest.CaptureFixture[str]
+) -> tuple[int, int, str]:
+    out["out"].parent.mkdir(exist_ok=True)
+    common = ["--cutoff", "2026-09-01", *_flags(files)]
+    capsys.readouterr()
+    checked = ihs.main(["check", "--final", *common])
+    sealed = ihs.main(["seal", "--tier", "formal", *common, *_flags(out)])
+    captured = capsys.readouterr()
+    return checked, sealed, captured.out + captured.err
+
+
+@pytest.mark.parametrize("char", OTHER_BREAKS, ids=[f"U+{ord(c):04X}" for c in OTHER_BREAKS])
+@pytest.mark.parametrize("key", sorted(LIST_KEYS))
+def test_an_exposed_identifier_after_another_line_break_still_blocks_sealing(
+    tmp_path: Path, key: str, char: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    check, _ = LIST_KEYS[key]
+    files, out = _list_case(tmp_path, key, lambda known: f"previous{char}{known}\n")
+    checked, sealed, text = _check_and_seal(files, out, capsys)
+    assert checked == 1 and sealed != 0
+    assert not any(path.exists() for path in out.values())
+    # the exposure itself is still found, and the ambiguous file is reported as such
+    assert ihs.read_lines(files[key]) >= {"previous"} and check in text
+    assert "line break(s) other than LF" in text
+
+
+@pytest.mark.parametrize("ending", ["\n", "\r\n", "\r"], ids=["LF", "CRLF", "CR"])
+@pytest.mark.parametrize("key", sorted(LIST_KEYS))
+def test_an_exposed_identifier_on_its_own_line_blocks_sealing(
+    tmp_path: Path, key: str, ending: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    check, _ = LIST_KEYS[key]
+    files, out = _list_case(tmp_path, key, lambda known: f"previous{ending}{known}{ending}")
+    checked, sealed, text = _check_and_seal(files, out, capsys)
+    assert checked == 1 and sealed != 0 and check in text
+    assert "line break(s) other than LF" not in text
+    assert not any(path.exists() for path in out.values())
+
+
+@pytest.mark.parametrize("char", OTHER_BREAKS[:3], ids=["U+2028", "U+2029", "U+0085"])
+def test_an_ambiguous_list_fails_closed_even_without_an_exposure(
+    tmp_path: Path, char: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    files, out = _list_case(tmp_path, "exposed-documents", lambda _: f"a{char}b\nc\n")
+    checked, sealed, text = _check_and_seal(files, out, capsys)
+    assert checked == 1 and sealed != 0 and "line break(s) other than LF" in text
+    assert not any(path.exists() for path in out.values())
