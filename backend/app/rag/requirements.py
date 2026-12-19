@@ -6,7 +6,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 
-from app.rag.policy_names import matches, mentions, normalize_owner
+from app.rag.policy_names import Identity, matches, mentions, normalize_owner
 from app.rag.timing import (
     asks_effective_date,
     introductory_subject,
@@ -133,12 +133,57 @@ def _comparison(aspect: str, names: list[str], hits: Sequence[RetrievalHit]) -> 
     return result
 
 
+def _factual(question: str) -> bool:
+    return bool(
+        asks_effective_date(question) or scope_requested(question) or quantity_patterns(question)
+    )
+
+
+def _interpretation(name: str, question: str, titles: set[str]) -> bool:
+    """A scope section may be in an interpretation of the named policy."""
+    return scope_requested(question) and any(
+        t.startswith(name) and t.endswith("解读") for t in titles
+    )
+
+
+def _policy_question(aspect: str, hits: Sequence[RetrievalHit]) -> str | None:
+    """Resolve a single named policy before scoring a factual query.
+
+    A foreign title must not fall through to lexical overlap with a similar
+    document. Do not expand an ambiguous short name or reparse a comparison.
+    """
+    question = predicate(aspect)
+    if not _factual(question):
+        return aspect
+    titles = {h.title.strip() for h in hits}
+    refs = [r for r in mentions(aspect, titles) if r.identity is not Identity.GENERIC]
+    if len(refs) != 1 or _COMPARE.search(question):
+        return aspect
+    ref = refs[0]
+    if ref.name in titles or _interpretation(ref.name, question, titles):
+        return aspect
+    owners = {title for title in titles if matches(ref.name, title)}
+    if len(owners) == 1:
+        return aspect.replace(ref.name, owners.pop(), 1)
+    if ref.identity is Identity.UNCERTAIN:
+        # A suffix at the end of the question can be the verb of the
+        # question itself. Require a separate factual predicate.
+        tail = aspect.partition(ref.name)[2]
+        if not (_METRIC.search(tail) or _factual(tail)):
+            return aspect
+    return None
+
+
 def requirements(aspect: str, hits: Sequence[RetrievalHit]) -> list[Requirement]:
     """Resolve a document constraint before expanding any comparison inside it."""
     comparison = bool(_COMPARE.search(predicate(aspect)))
     if comparison and (prefix := re.match(r"^(?:请问)?《([^》]+)》中(?:的)?[，,]?", aspect)):
         hits = _pool(prefix[1], hits, exact_title=True)
         aspect = aspect[prefix.end() :]
+    resolved = _policy_question(aspect, hits)
+    if resolved is None:
+        return [Requirement(aspect, ())]
+    aspect = resolved
     names = _subjects(aspect, hits)
     if len(names) >= 2 and (comparison or _METRIC.search(aspect)):
         return _comparison(aspect, names, hits)
@@ -305,17 +350,16 @@ def _bind_owner(req: Requirement, text: str) -> Requirement | None:
     # A legal-basis summary can cite several other acts. Bind the owner of a
     # concrete event, qualification or amount, not every title in a summary.
     if not (
-        asks_effective_date(question)
-        or scope_requested(question)
-        or quantity_patterns(question)
-        or _DATE.search(text)
-        or _MONEY.search(text)
-        or _PERCENT.search(text)
+        _factual(question) or _DATE.search(text) or _MONEY.search(text) or _PERCENT.search(text)
     ):
         return req
     hits = req.hits
-    for name in mentions(text):
-        hits = tuple(h for h in hits if matches(name, h.title))
+    for ref in mentions(text, {h.title for h in hits}):
+        if ref.identity is Identity.GENERIC:
+            continue
+        if ref.identity is Identity.UNCERTAIN:
+            return None
+        hits = tuple(h for h in hits if matches(ref.name, h.title))
         if len({(h.document_id, h.metadata.get("document_version")) for h in hits}) != 1:
             return None
     return replace(req, hits=hits)

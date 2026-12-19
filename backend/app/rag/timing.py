@@ -13,7 +13,7 @@ from app.policy_intelligence.extraction import (
     parse_calendar_date,
 )
 from app.policy_intelligence.identity import document_number_key, document_number_mentions
-from app.rag.policy_names import matches, mentions
+from app.rag.policy_names import Identity, matches, mentions
 from app.retrieval import RetrievalHit
 
 
@@ -159,20 +159,6 @@ def policy_timing(hit: RetrievalHit) -> Timing:
     return found[0]
 
 
-def _references(part: str, target: RetrievalHit) -> bool:
-    """Compare the cited number, never the notice's own document number."""
-    number = document_number_key(target.metadata.get("document_number"))
-    keys = {m.key for m in document_number_mentions(part) if m.key}
-    if number and keys:
-        return number in keys
-    names = list(mentions(part))
-    if re.search(re.escape(target.title) + r"(?:实施细则|配套办法|指南|附件)", part):
-        return False
-    if names:
-        return any(matches(name, target.title) for name in names)
-    return target.title in part
-
-
 def _changes_event(part: str, timing: Timing) -> bool:
     if _INCIDENTAL.search(part) and not re.search(r"施行|生效", part):
         return False
@@ -230,31 +216,63 @@ def _parts(content: str) -> Iterator[str]:
             yield _ITEM.sub("", raw)
 
 
-def _binding(part: str, target: RetrievalHit) -> bool | None:
-    """None preserves the current topic. A different named policy resets it."""
-    if list(mentions(part)) or document_number_mentions(part) or target.title in part:
-        return _references(part, target)
-    if _SELF.match(part):
-        return False
-    return None
+class _Binding(StrEnum):
+    TARGET = "target"
+    OTHER = "other"
+    UNCERTAIN = "uncertain"
+    NEUTRAL = "neutral"
+
+    @property
+    def confirmed(self) -> bool:
+        return self in {_Binding.TARGET, _Binding.OTHER}
 
 
-def _last_intro(hit: RetrievalHit, target: RetrievalHit) -> bool | None:
+@dataclass(frozen=True)
+class _NoticeScope:
+    target: RetrievalHit
+    titles: frozenset[str]
+
+    def binding(self, part: str) -> _Binding:
+        """Resolve a subject once. Only confirmed bindings may replace a topic."""
+        number = document_number_key(self.target.metadata.get("document_number"))
+        keys = {m.key for m in document_number_mentions(part) if m.key}
+        if number and keys:
+            return _Binding.TARGET if number in keys else _Binding.OTHER
+        return self._by_title(part)
+
+    def _by_title(self, part: str) -> _Binding:
+        refs = list(mentions(part, self.titles))
+        names = [r.name for r in refs if r.identity is Identity.ENTITY and not r.incidental]
+        if names:
+            owns = any(matches(name, self.target.title) for name in names)
+            return _Binding.TARGET if owns else _Binding.OTHER
+        if self.target.title in part and not any(r.incidental for r in refs):
+            derivative = re.search(
+                re.escape(self.target.title) + r"(?:实施细则|配套办法|指南|附件)", part
+            )
+            return _Binding.OTHER if derivative else _Binding.TARGET
+        if any(r.identity is Identity.UNCERTAIN for r in refs):
+            return _Binding.UNCERTAIN
+        return _Binding.NEUTRAL
+
+
+def _last_intro(hit: RetrievalHit, scope: _NoticeScope) -> bool | None:
     last = None
     for sentence in _parts(hit.content):
         for part in re.split(r"[，,]", sentence):
-            if (owner := _binding(part, target)) is not None:
-                last = owner and bool(_INTRO.search(sentence))
+            owner = scope.binding(part)
+            if owner.confirmed and (owner is _Binding.OTHER or _INTRO.search(sentence)):
+                last = owner is _Binding.TARGET
     return last
 
 
 def _prior_subject(
-    notice: RetrievalHit, target: RetrievalHit, context: Sequence[RetrievalHit]
+    notice: RetrievalHit, scope: _NoticeScope, context: Sequence[RetrievalHit]
 ) -> bool | None:
     """Read the most recent introduction in source order, independent of retrieval rank.
 
-    Legacy snapshots may lack offsets. Only an unambiguous list introduction can
-    then veto a date. No inferred link can establish a replacement date.
+    Legacy snapshots may lack offsets. A possible association can only veto
+    a date. No inferred link can establish a replacement date.
     """
     index = _position(notice)
     topics: list[tuple[int, bool]] = []
@@ -262,31 +280,39 @@ def _prior_subject(
         if other.chunk_id == notice.chunk_id or _notice_group(other) != _notice_group(notice):
             continue
         pos = _position(other)
-        if index is not None and (pos is None or pos >= index):
+        if index is not None and pos is not None and pos >= index:
             continue
-        if not _compatible_target(other, target):
+        if not _compatible_target(other, scope.target):
             continue
-        if (owner := _last_intro(other, target)) is not None:
-            topics.append((pos or 0, owner))
+        if (owner := _last_intro(other, scope)) is not None:
+            topics.append((pos if pos is not None else -1, owner))
+    return _latest_topic(topics, index)
+
+
+def _latest_topic(topics: list[tuple[int, bool]], index: int | None) -> bool | None:
+    """Ties or absent offsets cannot prove a switch away from the target."""
     if not topics:
         return None
-    if index is None:
-        return all(bound for _, bound in topics)
-    return max(topics, key=lambda item: item[0])[1]
+    if index is None or any(pos < 0 for pos, _ in topics):
+        return any(bound for _, bound in topics)
+    latest = max(pos for pos, _ in topics)
+    return any(bound for pos, bound in topics if pos == latest)
 
 
-def _notice_parts(content: str, target: RetrievalHit, named: bool, topic: bool) -> Iterator[str]:
+def _notice_parts(content: str, scope: _NoticeScope, named: bool, topic: bool) -> Iterator[str]:
     """Distinguish a standing topic from the subject of an individual assertion."""
     for sentence in _parts(content):
         bound = named or (
             topic and bool(_CONTINUATION.match(sentence) or _EVENT_FIELD.match(sentence))
         )
         for part in re.split(r"[，,]", sentence):
-            owner = _binding(part, target)
-            if owner is not None:
-                bound = topic = owner
+            owner = scope.binding(part)
+            if owner.confirmed:
+                bound = topic = owner is _Binding.TARGET
                 named = False
-            elif _CONTINUATION.match(part):
+            elif _SELF.match(part):
+                bound = False
+            elif _CONTINUATION.match(part) or (owner is _Binding.UNCERTAIN and _EVENT.search(part)):
                 bound = topic
             if _INCIDENTAL.search(part) and not _EVENT.search(part):
                 bound = False
@@ -301,14 +327,15 @@ def _notice_conflicts(
     if not _compatible_target(notice, target):
         return False
     title = notice.title
-    named = bool(_RELATED_TITLE.search(title) and _references(title, target))
+    scope = _NoticeScope(target, frozenset(h.title for h in context))
+    named = bool(_RELATED_TITLE.search(title) and scope.binding(title) is _Binding.TARGET)
     if named and _changes_event(title.replace(target.title, ""), timing):
         return True
-    prior = _prior_subject(notice, target, context)
+    prior = _prior_subject(notice, scope, context)
     topic = named if prior is None else prior
     return any(
         _changes_event(part.replace(target.title, ""), timing)
-        for part in _notice_parts(notice.content, target, named and prior is None, topic)
+        for part in _notice_parts(notice.content, scope, named and prior is None, topic)
     )
 
 

@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from app.rag.policy_names import matches, mentions
+from app.rag.policy_names import Identity, matches, mentions
 from app.rag.requirements import (
     Requirement,
     answer_complete,
@@ -1323,7 +1323,11 @@ def _normalize_value(value: str) -> str:
 
 def _expand_aliases(answer: str, hits: Sequence[RetrievalHit]) -> str:
     """Score a verified, unambiguous abbreviation against its full cited title."""
-    for name in set(mentions(answer)):
+    known = {h.title for h in hits}
+    for ref in set(mentions(answer, known)):
+        if ref.identity is not Identity.ENTITY:
+            continue
+        name = ref.name
         titles = {h.title for h in hits if matches(name, h.title)}
         if len(titles) == 1 and name not in titles:
             answer = answer.replace(name, titles.pop())
