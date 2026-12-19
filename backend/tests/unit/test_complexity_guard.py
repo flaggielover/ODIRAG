@@ -262,7 +262,7 @@ def test_review_cli_against_a_git_ref(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """A hand-raised entry (Codex: 20 -> 90 with the code at 90) fails unless approved."""
+    """A hand-raised entry (Codex: 20 -> 90 with the code at 90) fails; nothing approves it."""
 
     repo = tmp_path / "repo"
     (repo / "backend").mkdir(parents=True)
@@ -279,7 +279,9 @@ def test_review_cli_against_a_git_ref(
     assert guard.main(["review", "--base", "HEAD"]) == 1
     report = capsys.readouterr().out
     assert A + "f: 20 -> 90" in report
-    assert guard.main(["review", "--base", "HEAD", "--approved"]) == 0
+    with pytest.raises(SystemExit) as refused:  # the approval switch no longer exists
+        guard.main(["review", "--base", "HEAD", "--approved"])
+    assert refused.value.code == 2
     capsys.readouterr()
 
     baseline.write_text(guard.baseline_document({A + "f": 20}), encoding="utf-8")
@@ -296,3 +298,161 @@ def test_review_cli_against_a_git_ref(
     monkeypatch.setattr(guard, "REPO", empty)
     monkeypatch.setattr(guard, "BASELINE", empty / "backend/complexity_baseline.json")
     assert guard.trusted_baseline("HEAD", empty) is None
+
+
+# --- strict default: no approval path until a trusted one exists (Codex 7697946406) --------
+
+WORKFLOW = REPO / ".github/workflows/complexity-baseline.yml"
+
+
+@pytest.fixture
+def pr_repo(
+    guard: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Path, Path]:
+    """A target branch holding a baseline, the guard and its workflow; the working tree
+    is the pull request."""
+
+    repo = tmp_path / "pr"
+    for relative in guard.PROTECTED:
+        target = repo / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes((REPO / relative).read_bytes())
+    baseline = repo / "backend/complexity_baseline.json"
+    baseline.parent.mkdir(parents=True, exist_ok=True)
+    baseline.write_text(guard.baseline_document({A + "f": 20, A + "g": 30}), encoding="utf-8")
+    _git(repo, "init", "-q")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "target branch")
+    monkeypatch.setattr(guard, "REPO", repo)
+    monkeypatch.setattr(guard, "BASELINE", baseline)
+    monkeypatch.setattr(guard, "measure", lambda: {A + "f": 20, A + "g": 30, A + "h": 3})
+    return repo, baseline
+
+
+def _review(guard: ModuleType, capsys: pytest.CaptureFixture[str]) -> tuple[int, str]:
+    code = guard.main(["review", "--base", "HEAD"])
+    return code, capsys.readouterr().out
+
+
+def test_raising_a_baseline_entry_fails_without_any_bypass(
+    guard: ModuleType,
+    pr_repo: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _, baseline = pr_repo
+    baseline.write_text(guard.baseline_document({A + "f": 40, A + "g": 30}), encoding="utf-8")
+    monkeypatch.setattr(guard, "measure", lambda: {A + "f": 40, A + "g": 30})
+    code, out = _review(guard, capsys)
+    assert code == 1 and A + "f: 20 -> 40" in out and "No label, flag or variable" in out
+
+
+def test_adding_an_entry_above_the_limit_fails(
+    guard: ModuleType,
+    pr_repo: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _, baseline = pr_repo
+    functions = {A + "f": 20, A + "g": 30, A + "new": 22}
+    baseline.write_text(guard.baseline_document(functions), encoding="utf-8")
+    monkeypatch.setattr(guard, "measure", lambda: dict(functions))
+    code, out = _review(guard, capsys)
+    assert code == 1 and A + "new: 22" in out
+
+
+@pytest.mark.parametrize("relative", ["scripts/dev/complexity_guard.py", "workflow"])
+def test_a_change_to_the_review_logic_fails(
+    guard: ModuleType,
+    pr_repo: tuple[Path, Path],
+    capsys: pytest.CaptureFixture[str],
+    relative: str,
+) -> None:
+    repo, _ = pr_repo
+    path = repo / (
+        ".github/workflows/complexity-baseline.yml" if relative == "workflow" else relative
+    )
+    path.write_text(path.read_text(encoding="utf-8") + "\n# weakened\n", encoding="utf-8")
+    code, out = _review(guard, capsys)
+    assert code == 1
+    assert json.loads(out[: out.rindex("}") + 1])["protected"] == [
+        path.relative_to(repo).as_posix()
+    ]
+
+
+@pytest.mark.parametrize(
+    "attempt",
+    [
+        ["--approved"],
+        ["--approve"],
+        ["--exception", "owner"],
+    ],
+)
+def test_an_unauthenticated_exception_request_is_refused(
+    guard: ModuleType,
+    pr_repo: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    attempt: list[str],
+) -> None:
+    _, baseline = pr_repo
+    baseline.write_text(guard.baseline_document({A + "f": 90, A + "g": 30}), encoding="utf-8")
+    monkeypatch.setattr(guard, "measure", lambda: {A + "f": 90, A + "g": 30})
+    for variable in ("APPROVED", "COMPLEXITY_BASELINE_APPROVED"):
+        monkeypatch.setenv(variable, "true")
+    assert _review(guard, capsys)[0] == 1
+    with pytest.raises(SystemExit) as refused:
+        guard.main(["review", "--base", "HEAD", *attempt])
+    assert refused.value.code == 2
+
+
+def test_the_workflow_never_reads_labels_or_runs_privileged() -> None:
+    """A label is not an approval: anyone with triage access can add it, it names no commit
+    and it survives new pushes. The workflow must not read it, must not re-run on label
+    events and must not use pull_request_target or write permissions."""
+
+    text = WORKFLOW.read_text(encoding="utf-8")
+    code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+    for forbidden in (
+        "labels",
+        "labeled",
+        "--approved",
+        "APPROVED",
+        "pull_request_target",
+        "write",
+        "secrets.",
+    ):
+        assert forbidden not in code, forbidden
+    assert "types: [opened, synchronize, reopened]" in code
+    assert "permissions:\n  contents: read" in code
+    assert 'review --base "origin/${BASE_REF}"' in code
+
+
+def test_lowering_and_dropping_entries_pass(
+    guard: ModuleType,
+    pr_repo: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _, baseline = pr_repo
+    baseline.write_text(guard.baseline_document({A + "g": 24}), encoding="utf-8")
+    monkeypatch.setattr(guard, "measure", lambda: {A + "f": 12, A + "g": 24, A + "h": 3})
+    code, out = _review(guard, capsys)
+    outcome = json.loads(out)
+    assert code == 0
+    assert outcome["removed"] == [A + "f"] and outcome["lowered"] == [A + "g: 30 -> 24"]
+    assert outcome["protected"] == []
+
+
+def test_an_ordinary_code_change_passes(
+    guard: ModuleType,
+    pr_repo: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    repo, _ = pr_repo
+    (repo / "backend/app").mkdir(parents=True)
+    (repo / "backend/app/new_module.py").write_text("def small():\n    return 1\n", "utf-8")
+    monkeypatch.setattr(guard, "measure", lambda: {A + "f": 20, A + "g": 29, A + "small": 1})
+    code, out = _review(guard, capsys)
+    assert code == 0 and not guard.needs_approval(json.loads(out))

@@ -1,6 +1,6 @@
 # CX-0 复杂度基线与防回归检查
 
-> 状态：**待独立验收**。基线来自 master `8e633ae`；第三轮复验后补充：`update` 删除 ≤ 15 项、基线格式校验、可信基线审查工作流、冻结源码样例与 radon 差异说明。
+> 状态：**待独立验收**。基线来自 master `8e633ae`；第三轮复验后补充：`update` 删除 ≤ 15 项、基线格式校验、可信基线审查工作流、冻结源码样例与 radon 差异说明；第四轮改为严格默认策略：去掉标签审批和 `--approved`，审查逻辑本身被修改时失败，例外审批只保留契约（§1.2、§1.3）。
 
 ## 1. 机制
 
@@ -22,9 +22,32 @@
   - `added`：可信基线中没有的新项；
   - `over_trusted`：按**可信基线**重新检查代码的违规项，防止"同时改代码和基线"掩盖增长；
   - `lowered`、`removed`：降低和删除的项，不需要审批，但会列出供审阅。
-- 前三类任一非空，工作流失败；只有代码所有者给 PR 加上 `complexity-baseline-approved` 标签（需要仓库写入或分级权限）后才通过。标签增删会重新触发该工作流。
+  - `protected`：PR 修改了审查逻辑本身（`scripts/dev/complexity_guard.py` 或 `.github/workflows/complexity-baseline.yml`）。
+- `raised`、`added`、`over_trusted`、`protected` 任一非空，工作流失败。**CI 中没有任何审批通道**：不读取 PR 标签，没有 `--approved` 参数，环境变量也不起作用。标签至多用来请求人工复核，不能作为豁免凭证。理由：有分级（triage）权限的人就能加标签，标签既不说明是谁加的，也不绑定某一次提交，新提交推送后旧标签依然存在。
 - 目标分支已有守护脚本时，工作流运行**目标分支的脚本副本**，PR 无法通过修改脚本削弱对自身的审查。
 - 目标分支还没有基线时（即本 PR 首次引入），整份基线在本 PR 中审查。
+- 工作流只用无特权的 `pull_request` 事件和 `contents: read` 权限，不使用 `pull_request_target`，也不在带敏感权限的上下文中执行 PR 代码。
+
+### 1.2 例外审批：维护契约（尚未启用）
+
+当前复杂度违规为 0（#15 的 13 项已全部清零），本轮没有必须豁免的增长，因此采用严格默认策略：禁止提高已有基线项，禁止新增超限项，不能凭标签通过。确需例外时，由项目负责人人工审阅后**手动合并**，并在 PR 中写明理由；不能把它变成一次绿色检查。
+
+以后如果要实现可执行的审批，必须同时满足以下条件，缺一不可：
+
+1. 审查者有明确授权（例如 CODEOWNERS 中列出、且在仓库保护规则中被要求的代码所有者审查），不能只看是否有加标签的权限。
+2. 审批绑定具体 PR 和当前 HEAD SHA；任何新提交都使旧审批失效（GitHub 的 “Dismiss stale pull request approvals when new commits are pushed”）。
+3. 审查者不能批准自己的变更（PR 作者之外的审查者；“Require approval of the most recent reviewable push”）。
+4. 审批逻辑和可信基线不能被待审 PR 自身修改后绕过：由目标分支的受保护副本、组织级规则集要求的工作流（required workflow）或仓库保护规则执行，而不是 PR 中的 YAML。
+5. 不得用带写权限或机密的工作流（如 `pull_request_target`）检出并执行 PR 代码。
+
+### 1.3 需要项目负责人配置的仓库保护规则
+
+2026-12-19 通过 GitHub API 核实：`master` **没有**分支保护（`branches/master/protection` 返回 404），仓库**没有**规则集（`rulesets` 为空）。本文不假设存在任何外部 required workflow。在配置以下规则之前，PR 仍然可以修改本工作流本身；`protected` 检查只在工作流未被删改时生效，所以它只是提示，不构成强制门禁：
+
+- 为 `master` 启用分支保护或规则集：要求状态检查 “Baseline raised or extended only with approval” 与 CI 主检查通过；要求 PR 合并；禁止强制推送。
+- 新增 `.github/CODEOWNERS`，覆盖 `backend/complexity_baseline.json`、`scripts/dev/complexity_guard.py`、`.github/workflows/`，并开启 “Require review from Code Owners”。
+- 开启 “Dismiss stale approvals when new commits are pushed” 和 “Require approval of the most recent reviewable push”。
+- 如果组织支持，可以把该检查设为规则集中的 required workflow，从受保护的位置运行。
 
 函数移动或改名会表现为一个 `removed` 键和一个 `added` 键。路径和限定名不是行为身份：合法迁移须审阅新旧映射和行为测试，不能只凭 CC 数值放行。拆分到 ≤ 15 的函数不会出现在 `added` 中，无需审批。
 
@@ -111,7 +134,7 @@ PR #15 中复杂度上升的函数：
 | 对象 | 适用规则 |
 |---|---|
 | PI-1 之后的 `PolicyFactExtractor.extract` | ≤ 25（PI-1 的重构目标），且不得高于其基线值 123（CX-0 规则一） |
-| PI-1 拆分出的新函数，以及任何新函数 | ≤ 15（CX-0 规则二）；超过 15 须走 §1.1 的审批 |
+| PI-1 拆分出的新函数，以及任何新函数 | ≤ 15（CX-0 规则二）；超过 15 时 CI 失败，见 §1.1–§1.2 |
 | 其他已在基线中的函数 | 不得高于基线值 |
 
 PI-1 计划与 PI-0 文档中的"新函数 ≤ 25"应按此改为 ≤ 15。

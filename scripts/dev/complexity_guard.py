@@ -11,8 +11,11 @@ this tool is never below radon: see docs/v2/CX0_COMPLEXITY_BASELINE.md). Two rul
 
 The baseline only ever shrinks by itself. ``update`` lowers improved entries and
 drops entries that are gone or no longer above ``LIMIT``. Raising or adding an
-entry is a manual edit, and ``review`` lists every such edit against a trusted
-baseline (the target branch's file) so that an owner approves it explicitly.
+entry is a manual edit, and ``review`` fails on every such edit against a trusted
+baseline (the target branch's file), on code above that baseline, and on a change
+to this guard or its workflow. There is no approval switch: until a trusted
+approval mechanism exists (docs/v2/CX0_COMPLEXITY_BASELINE.md §1.2), an exception
+is a reviewed manual merge by the project owner, never a green check.
 
     python scripts/dev/complexity_guard.py check
     python scripts/dev/complexity_guard.py report --top 20
@@ -34,6 +37,11 @@ REPO = Path(__file__).resolve().parents[2]
 ROOT = REPO / "backend" / "app"
 BASELINE = REPO / "backend" / "complexity_baseline.json"
 LIMIT = 15
+# The review cannot be weakened by the change under review: the guard and its workflow.
+PROTECTED = (
+    "scripts/dev/complexity_guard.py",
+    ".github/workflows/complexity-baseline.yml",
+)
 
 _Function = ast.FunctionDef | ast.AsyncFunctionDef
 _KEY = re.compile(r"^backend/app/[\w/]+\.py::[\w.]+'*$")
@@ -185,8 +193,24 @@ def review(
     }
 
 
+def protected_changes(ref: str, repo: Path | None = None) -> list[str]:
+    """Files of the review logic (``PROTECTED``) that differ from ``ref``."""
+
+    repo = REPO if repo is None else repo
+    changed = subprocess.run(
+        ["git", "diff", "--name-only", ref, "--", *PROTECTED],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+    )
+    if changed.returncode != 0:
+        raise SystemExit(f"cannot compare the review logic with {ref!r}")
+    return sorted(line for line in changed.stdout.splitlines() if line)
+
+
 def needs_approval(outcome: dict[str, list[str]]) -> bool:
-    return bool(outcome["raised"] or outcome["added"] or outcome["over_trusted"])
+    blocking = ("raised", "added", "over_trusted", "protected")
+    return any(outcome.get(name) for name in blocking)
 
 
 def updated(baseline: dict[str, int], measured: dict[str, int]) -> dict[str, int]:
@@ -233,11 +257,6 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("update", help="lower improved entries; drop removed and low ones")
     reviewing = sub.add_parser("review", help="list baseline edits against a trusted ref")
     reviewing.add_argument("--base", required=True, help="git ref of the target branch")
-    reviewing.add_argument(
-        "--approved",
-        action="store_true",
-        help="an owner approved the listed edits (CI passes it only for a labelled PR)",
-    )
     init = sub.add_parser("init", help="write a baseline of every function above the limit")
     init.add_argument("--force", action="store_true")
     args = parser.parse_args(argv)
@@ -268,15 +287,15 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{args.base} has no baseline: this change introduces it, review it whole")
             return 0
         changes = review(trusted, baseline, measured)
+        changes["protected"] = protected_changes(args.base)
         print(json.dumps(changes, ensure_ascii=False, indent=1))
         if not needs_approval(changes):
             return 0
-        if args.approved:
-            print("the edits above were approved by an owner")
-            return 0
         print(
-            "the baseline was raised or extended, or code exceeds the trusted baseline: "
-            "simplify the code, or have an owner approve the listed edits"
+            "the baseline was raised or extended, code exceeds the trusted baseline, or the "
+            "review logic itself changed: simplify the code. No label, flag or variable "
+            "approves this check; an exception is a reviewed manual merge by the project "
+            "owner (docs/v2/CX0_COMPLEXITY_BASELINE.md §1.2)"
         )
         return 1
     outcome = check(measured, baseline)
