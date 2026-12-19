@@ -72,6 +72,7 @@ server-side and are not returned verbatim. Rate-limited responses include `Retry
 | Retrieval | `POST /api/search` | Run BM25, vector, hybrid, or hybrid-rerank search |
 | Retrieval | `POST /api/search/debug` | Return analysis, every retrieval stage, timings, and config |
 | Chat | `POST /api/chat` | Route SQL/RAG/composite, validate evidence, answer or refuse |
+| Chat | `GET /api/chat/starters` | [Verified question drafts](docs/design-2.0/question-starters.md) for document administrators, with pending status and source excerpts |
 | Chat | `GET /api/chat/traces` | List persisted query traces |
 | Chat | `GET /api/chat/traces/{id}` | Inspect one trace |
 | Chat | `GET /api/chat/traces/{id}/lineage` | Traverse citation-to-source lineage |

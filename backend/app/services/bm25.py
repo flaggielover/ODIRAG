@@ -63,6 +63,8 @@ class BM25RebuildService:
             "document_number": record.document_number,
             "publish_date": (record.publish_date.isoformat() if record.publish_date else None),
             "document_version": record.document_version,
+            "chunk_index": record.chunk_index,
+            "attachment_id": record.attachment_id,
             "section_path": record.section_path,
             "section_title": record.section_title,
             "page_number": record.page_number,

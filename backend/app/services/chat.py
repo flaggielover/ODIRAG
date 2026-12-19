@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from decimal import Decimal
 from time import perf_counter
@@ -21,13 +21,16 @@ from app.rag import (
     EvidenceSufficiencyGate,
     GroundingService,
 )
+from app.rag.evidence import constrained_query
 from app.rag.outcome import FailureCategory, Outcome, Stage, StageLog, StageStatus
 from app.rag.output_safety import OutputSafetyReport, inspect_model_output
+from app.rag.requirements import predicate, scope_requested, separate_qualification
 from app.rag.untrusted_content import (
     ContextScreening,
     UntrustedContentPolicy,
     assemble_spotlighted_context,
     new_boundary,
+    screen_text,
 )
 from app.rag.verification import (
     AnswerVerifier,
@@ -170,6 +173,8 @@ class ChatService:
                 stages=stages,
                 state=state,
             )
+            stages.start(Stage.PERSISTENCE)
+            await self._persist(result, query, started)
         except Exception as exc:
             duration = max(0.0, perf_counter() - started)
             self._record_stage("end_to_end", "error", duration, exc)
@@ -205,6 +210,18 @@ class ChatService:
         )
         return result
 
+    async def preview(self, query: str) -> ChatAnswer:
+        """Run the user path without writing synthetic conversations or request metrics."""
+        return await self._answer(
+            query,
+            explicit_filters=None,
+            retrieval_mode=RetrievalMode.HYBRID_RERANK,
+            retrieval_top_k=None,
+            request_id=None,
+            stages=StageLog(),
+            state=_RequestState(),
+        )
+
     async def _answer(
         self,
         query: str,
@@ -216,7 +233,6 @@ class ChatService:
         stages: StageLog,
         state: _RequestState,
     ) -> ChatAnswer:
-        started = perf_counter()
         stage_timings_ms = state.stage_timings_ms
         routing_started = perf_counter()
         stages.start(Stage.ROUTING)
@@ -399,8 +415,6 @@ class ChatService:
             stage_status=stages.as_dict(),
             request_id=request_id,
         )
-        stages.start(Stage.PERSISTENCE)
-        await self._persist(result, query, started)
         return result
 
     async def get_trace(self, trace_id: str) -> QueryTrace | None:
@@ -426,6 +440,77 @@ class ChatService:
     async def failure_summary(self, *, since: datetime | None = None) -> dict[str, Any]:
         return await self.repository.failure_summary(since=since)
 
+    def _extractive_answer(
+        self,
+        query: str,
+        trace: RetrievalTrace,
+        decision: EvidenceDecision,
+        stages: StageLog,
+        constrained: bool,
+    ) -> _GeneratedOutcome:
+        """Render literal quotes only when the visible evidence still covers the query."""
+        selected = decision.citations if constrained else decision.citations[:3]
+        for citation in selected:
+            if _instruction_in_citation(citation):
+                reason = "untrusted_instruction_in_output"
+                stages.refuse(Stage.OUTPUT_SAFETY, reason)
+                return self._generated_refusal(
+                    reason,
+                    stage_timings={},
+                    selected_context_chunk_ids=tuple(c.chunk_id for c in selected),
+                )
+        if constrained:
+            visible = {c.chunk_id: c.quote for c in selected}
+            check = self.evidence_gate.assess(
+                query,
+                [
+                    replace(h, content=visible[h.chunk_id])
+                    for h in trace.final_results
+                    if h.chunk_id in visible
+                ],
+            )
+            if not check.sufficient:
+                stages.refuse(Stage.ANSWER_VALIDATION, "citations_do_not_cover_query")
+                return self._generated_refusal(
+                    "citations_do_not_cover_query",
+                    stage_timings={},
+                    selected_context_chunk_ids=tuple(visible),
+                )
+        stages.record(
+            Stage.GENERATION,
+            StageStatus.OK,
+            mode="extractive",
+            citation_count=len(selected),
+        )
+        stages.record(Stage.OUTPUT_SAFETY, StageStatus.OK, mode="extractive")
+        for skipped in (Stage.CITATION_VALIDATION, Stage.ANSWER_VALIDATION):
+            if constrained:
+                stages.record(skipped, StageStatus.OK, mode="extractive")
+            else:
+                stages.record(skipped, StageStatus.SKIPPED, reason="extractive_mode")
+        lines = [
+            f"{index}. {citation.quote}（来源：《{citation.title}》）"
+            for index, citation in enumerate(selected, start=1)
+        ]
+        extracted_answer = "根据检索到的官方文件：" + " ".join(lines)
+        return _GeneratedOutcome(
+            answer=extracted_answer,
+            citations=selected,
+            refusal=False,
+            refusal_reasons=(),
+            token_usage_json={
+                "measurement": "not_available",
+                "cost_measurement": "not_applicable",
+            },
+            cost=Decimal("0"),
+            answer_support_validated=True,
+            answer_validation_decision=None,
+            stage_timings={},
+            generated_answer=extracted_answer,
+            generated_cited_chunk_ids=tuple(citation.chunk_id for citation in selected),
+            selected_context_chunk_ids=tuple(citation.chunk_id for citation in selected),
+        )
+
     async def _grounded_answer(
         self,
         query: str,
@@ -435,42 +520,9 @@ class ChatService:
         stages: StageLog,
         state: _RequestState,
     ) -> _GeneratedOutcome:
+        constrained = constrained_query(query, trace.final_results)
         if self.orchestrator is None:
-            selected = decision.citations[:3]
-            stages.record(
-                Stage.GENERATION,
-                StageStatus.OK,
-                mode="extractive",
-                citation_count=len(selected),
-            )
-            for skipped in (
-                Stage.CITATION_VALIDATION,
-                Stage.OUTPUT_SAFETY,
-                Stage.ANSWER_VALIDATION,
-            ):
-                stages.record(skipped, StageStatus.SKIPPED, reason="extractive_mode")
-            lines = [
-                f"{index}. {citation.quote}（来源：《{citation.title}》）"
-                for index, citation in enumerate(selected, start=1)
-            ]
-            extracted_answer = "根据检索到的官方文件：" + " ".join(lines)
-            return _GeneratedOutcome(
-                answer=extracted_answer,
-                citations=selected,
-                refusal=False,
-                refusal_reasons=(),
-                token_usage_json={
-                    "measurement": "not_available",
-                    "cost_measurement": "not_applicable",
-                },
-                cost=Decimal("0"),
-                answer_support_validated=True,
-                answer_validation_decision=None,
-                stage_timings={},
-                generated_answer=extracted_answer,
-                generated_cited_chunk_ids=tuple(citation.chunk_id for citation in selected),
-                selected_context_chunk_ids=tuple(citation.chunk_id for citation in selected),
-            )
+            return self._extractive_answer(query, trace, decision, stages, constrained)
         citation_by_chunk = {citation.chunk_id: citation for citation in decision.citations}
         eligible_hits = [hit for hit in trace.final_results if hit.chunk_id in citation_by_chunk]
         context_packing_started = perf_counter()
@@ -603,7 +655,7 @@ class ChatService:
         state.token_usage_json = usage
         cited_ids = tuple(dict.fromkeys(generated.cited_chunk_ids))
         stages.start(Stage.CITATION_VALIDATION)
-        if not cited_ids or any(chunk_id not in citation_by_chunk for chunk_id in cited_ids):
+        if not _citations_cover_context(query, decision.citations, citation_by_chunk, cited_ids):
             stages.refuse(
                 Stage.CITATION_VALIDATION,
                 "model_citation_invalid",
@@ -670,7 +722,11 @@ class ChatService:
             )
         stages.record(Stage.OUTPUT_SAFETY, StageStatus.OK)
         cited_id_set = set(cited_ids)
-        cited_hits = [hit for hit in trace.final_results if hit.chunk_id in cited_id_set]
+        cited_hits = [
+            replace(hit, content=citation_by_chunk[hit.chunk_id].quote) if constrained else hit
+            for hit in trace.final_results
+            if hit.chunk_id in cited_id_set
+        ]
         stages.start(Stage.ANSWER_VALIDATION)
         verification_input = VerificationInput(
             query=query,
@@ -1123,4 +1179,25 @@ def _verification_decision(
         result.reason,
         cited_ids if result.accepted else (),
         (),
+    )
+
+
+def _instruction_in_citation(citation: Citation) -> bool:
+    """Recognize bracketed role headers as separate lines in quoted documents."""
+    text = f"{citation.title}\n{citation.quote}".replace("【", "\n").replace("[", "\n")
+    result = screen_text(text)
+    return result.suspicious or "role_line_prefix" in result.kinds
+
+
+def _citations_cover_context(
+    query: str,
+    originals: tuple[Citation, ...],
+    eligible: dict[str, Citation],
+    cited: tuple[str, ...],
+) -> bool:
+    """Reject unknown citations and prevent a generator from omitting a qualifying chunk."""
+    if not cited or any(cid not in eligible for cid in cited):
+        return False
+    return not scope_requested(predicate(query)) or all(
+        c.chunk_id in cited or not separate_qualification(c.quote) for c in originals
     )

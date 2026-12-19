@@ -88,6 +88,7 @@ async def test_indexed_chunk_read_selects_no_document_bodies(app: FastAPI) -> No
             document_number=None,
             publish_date=None,
             document_version=3,
+            chunk_index=index,
             section_path=None,
             section_title="第一章",
             page_number=index + 1,

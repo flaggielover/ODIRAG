@@ -10,6 +10,7 @@ from pydantic import BaseModel, ValidationError
 
 from app.llm.protocols import AnswerResult, EvidenceCheck, QueryPlan, ReviewResult
 from app.providers import ProviderResponseError, ProviderUnavailableError
+from app.starter_metrics import record_attempt, record_usage
 
 ResultT = TypeVar("ResultT", bound=BaseModel)
 _COST_QUANTUM = Decimal("0.00000001")
@@ -60,6 +61,7 @@ class DirectLLMAdapter:
         owns_client = self._client is None
         client = self._client or httpx.AsyncClient(timeout=self.timeout_seconds)
         try:
+            record_attempt("llm")
             response = await client.post(
                 f"{self.base_url}/chat/completions",
                 headers={"Authorization": f"Bearer {self.api_key}"},
@@ -80,6 +82,7 @@ class DirectLLMAdapter:
             )
             response.raise_for_status()
             response_payload = response.json()
+            record_usage("llm", response_payload)
         except (httpx.HTTPError, ValueError) as exc:
             raise ProviderUnavailableError("direct_llm", str(exc)) from exc
         finally:
@@ -158,6 +161,7 @@ class CozeAdapter:
         owns_client = self._client is None
         client = self._client or httpx.AsyncClient(timeout=self.timeout_seconds)
         try:
+            record_attempt("llm")
             response = await client.post(
                 f"{self.base_url}/v3/chat",
                 headers={"Authorization": f"Bearer {self.api_token}"},
@@ -178,6 +182,7 @@ class CozeAdapter:
             )
             response.raise_for_status()
             response_payload = response.json()
+            record_usage("llm", response_payload)
         except (httpx.HTTPError, ValueError) as exc:
             raise ProviderUnavailableError("coze", str(exc)) from exc
         finally:

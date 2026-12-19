@@ -7,6 +7,7 @@ from typing import Protocol
 import httpx
 
 from app.providers import ProviderResponseError, ProviderUnavailableError
+from app.starter_metrics import record_attempt, record_usage
 
 
 class EmbeddingProvider(Protocol):
@@ -81,6 +82,7 @@ class RemoteEmbeddingProvider:
             }
             if self.dimensions is not None:
                 request_payload["dimensions"] = self.dimensions
+            record_attempt("embedding")
             response = await client.post(
                 f"{self.base_url}/embeddings",
                 headers={"Authorization": f"Bearer {self.api_key}"},
@@ -88,6 +90,7 @@ class RemoteEmbeddingProvider:
             )
             response.raise_for_status()
             payload = response.json()
+            record_usage("embedding", payload)
         except (httpx.HTTPError, ValueError) as exc:
             raise ProviderUnavailableError("remote_embedding", str(exc)) from exc
         finally:
