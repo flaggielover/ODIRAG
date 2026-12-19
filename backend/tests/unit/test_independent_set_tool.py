@@ -2195,3 +2195,71 @@ def test_an_item_the_api_accepts_survives_the_file_round_trip(
     assert not report.errors
     salts = {bad.item_id: formal_parts["salts"][bad.item_id]}
     assert ihs.item_digest(loaded, salts[bad.item_id]) == ihs.item_digest(bad, salts[bad.item_id])
+
+
+# Round 9 (Codex 7875263778): a sealed file verifies as written -------------------------
+
+# U+2028, U+2029 and U+0085 stay raw in a JSON string written with ensure_ascii=False;
+# str.splitlines breaks there. LF and CR are always escaped; U+3000 is not a line break.
+LINE_LIKE = ["\u2028", "\u2029", "\x85", "\n", "\r", "\u3000", "\x0b\x0c\x1c\x1d\x1e"]
+
+
+def _flags(files: dict[str, Path]) -> list[str]:
+    return [x for name, path in files.items() for x in (f"--{name}", str(path))]
+
+
+@pytest.mark.parametrize("char", LINE_LIKE, ids=[f"U+{ord(c[0]):04X}" for c in LINE_LIKE])
+def test_a_formal_cli_seal_verifies_its_own_files_whatever_the_text_holds(
+    tmp_path: Path, char: str
+) -> None:
+    """Codex's reproduction: one escaped line separator in an optional note made the
+    sealed file read as 101 lines, 99 items."""
+
+    plan = _sized_plan(100)
+    items = _plan_set(plan, prefix="SYNTHETIC9", seed=60019)
+    files = _formal_inputs(tmp_path, items)
+    files["plan"] = _write_plan(tmp_path, plan)
+    out = _outputs(tmp_path, "formal")
+    lines = files["items"].read_bytes().split(b"\n")
+    row = json.loads(lines[0])
+    row["notes"] = f"A{char}B"
+    lines[0] = json.dumps(row, ensure_ascii=True).encode()
+    files["items"].write_bytes(b"\n".join(lines))
+    common = ["--cutoff", "2026-09-01", *_flags(files)]
+    assert ihs.main(["check", "--final", *common]) == 0
+    assert ihs.main(["seal", "--tier", "formal", *common, *_flags(out)]) == 0
+    published = json.loads(out["commitment"].read_text(encoding="utf-8"))
+    assert published["formal_acceptance"] is True and published["items"] == 100
+    verify = [
+        *_verify_argv(tmp_path, "formal"),
+        *_flags({k: v for k, v in files.items() if k != "items"}),
+        "--expect-commitment-sha256",
+        published["commitment_sha256"],
+    ]
+    assert ihs.main(verify) == 0
+    # the written file holds the character raw where JSON allows it, and still reads whole
+    report = ihs.Report()
+    assert len(ihs.read_items(out["out"], report)) == 100 and not report.errors
+
+
+def test_line_boundaries_are_lf_only() -> None:
+    assert ihs.text_lines("a\u2028b\nc\u2029d\x85e\r\nf\n") == ["a\u2028b", "c\u2029d\x85e", "f"]
+    assert ihs.text_lines("") == [] and ihs.text_lines("x") == ["x"]
+    assert ihs.text_lines("x\n\n") == ["x", ""]
+
+
+def test_redaction_labels_use_the_same_line_numbers_as_reading(tmp_path: Path) -> None:
+    items = _plan_set(_sized_plan(100), prefix=PRIVATE, seed=60021)[:3]
+    text = ihs.items_to_jsonl(items)
+    first, rest = text.split("\n", 1)
+    row = json.loads(first)
+    row["notes"] = "甲\u2028乙\u2029丙\x85丁"
+    path = tmp_path / "items.jsonl"
+    path.write_text(json.dumps(row, ensure_ascii=False) + "\n" + rest, encoding="utf-8")
+    lines: dict[str, str] = {}
+    report = ihs.Report()
+    loaded = ihs.read_items(path, report, lines)
+    assert len(loaded) == 3 and not report.errors
+    assert [lines[item.item_id] for item in loaded] == [f"item@items.jsonl:{n}" for n in (1, 2, 3)]
+    redact = ihs.redactor_for(path)
+    assert redact(f"{items[2].item_id} differs") == "item@items.jsonl:3 differs"

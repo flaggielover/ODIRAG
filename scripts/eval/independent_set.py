@@ -330,6 +330,21 @@ def load_strict_json(text: str) -> Any:
     return value
 
 
+def text_lines(text: str) -> list[str]:
+    """Line boundaries for every input file: LF only, with a CRLF's CR dropped.
+
+    ``str.splitlines`` also breaks at U+2028, U+2029, U+0085, VT, FF and FS/GS/RS. JSON
+    writers (``ensure_ascii=False``, as ``items_to_jsonl`` uses) leave the first three raw
+    inside strings, so one JSONL record would be read as two broken ones and a file the
+    tool had just sealed would no longer verify.
+    """
+
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    return [line[:-1] if line.endswith("\r") else line for line in lines]
+
+
 def read_jsonl(
     path: Path, report: Report, check: str, *, strict: bool = True
 ) -> Iterator[tuple[int, dict[str, Any]]]:
@@ -340,7 +355,7 @@ def read_jsonl(
     """
 
     for number, line in enumerate(
-        path.read_text(encoding="utf-8").splitlines(), start=1
+        text_lines(path.read_text(encoding="utf-8")), start=1
     ):
         if not line.strip():
             continue
@@ -792,7 +807,7 @@ def read_lines(path: Path | None) -> set[str]:
         return set()
     return {
         line.strip()
-        for line in path.read_text(encoding="utf-8").splitlines()
+        for line in text_lines(path.read_text(encoding="utf-8"))
         if line.strip() and not line.startswith("#")
     }
 
@@ -1724,7 +1739,7 @@ def _nonempty(path: Path | None) -> bool:
         and path.is_file()
         and any(
             line.strip() and not line.startswith("#")
-            for line in path.read_text(encoding="utf-8").splitlines()
+            for line in text_lines(path.read_text(encoding="utf-8"))
         )
     )
 
@@ -1802,7 +1817,7 @@ def _lenient_rows(path: Path | None) -> Iterator[tuple[int, dict[str, Any]]]:
     if path is None:
         return
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
+        lines = text_lines(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError):
         return
     for number, line in enumerate(lines, start=1):
