@@ -1,6 +1,6 @@
 # CX-0 复杂度基线与防回归检查
 
-> 状态：**待独立验收**。基线来自 master `8e633ae`；第三轮复验后补充：`update` 删除 ≤ 15 项、基线格式校验、可信基线审查工作流、冻结源码样例与 radon 差异说明；第四轮改为严格默认策略：去掉标签审批和 `--approved`，审查逻辑本身被修改时失败，例外审批只保留契约（§1.2、§1.3）；第五轮：守护脚本以 `python3 -I -B` 隔离运行、拒绝符号链接目录，并给出仓库所有者操作清单（§1.3）。**代码治理工具已交付，强制执行尚未生效。**
+> 状态：**待独立验收**。基线来自 master `8e633ae`；第三轮复验后补充：`update` 删除 ≤ 15 项、基线格式校验、可信基线审查工作流、冻结源码样例与 radon 差异说明；第四轮改为严格默认策略：去掉标签审批和 `--approved`，审查逻辑本身被修改时失败，例外审批只保留契约（§1.2、§1.3）；第五轮：守护脚本以 `python3 -I -B` 隔离运行、拒绝符号链接目录，并给出仓库所有者操作清单（§1.3）；第六轮：被审计源码树中出现任何符号链接或缺失、不可读目录时失败，清单补充规则集 Active 状态、审批账号要求和首次引入的人工审查。**代码治理工具已交付，强制执行尚未生效。**
 
 ## 1. 机制
 
@@ -11,6 +11,7 @@
 - 规则二：其他函数（新函数，或原来 ≤ 15 的函数）不得超过 15。
 - `update` 只会降低记录值，删除已不存在的函数，并删除已降到 ≤ 15 的函数（此后按规则二约束）；**基线不会自动上调或新增**。存在违规时 `update` 拒绝写入。
 - `backend/complexity_baseline.json` 的格式在加载时校验：`limit` 必须等于工具的 15；每一项的键必须是 `backend/app/…py::名称`，值必须是大于 15 的整数。
+- 被审计的源码树必须完整可核验：`backend/app` 缺失、是符号链接，或其中任何位置有符号链接（目录或文件），或有目录不可读，工具都直接失败（第六轮：`Path.rglob` 不进入链接目录，经链接目录引入的代码曾被漏计）。
 - `backend/tests/unit/test_complexity_guard.py` 在每次 CI 中执行检查。
 
 ### 1.1 提高或新增基线项须经审批
@@ -47,7 +48,7 @@
 
 **A. 必需状态检查**（Settings → Rules → Rulesets → New branch ruleset，目标 `master`；或 Settings → Branches → Add rule）
 
-1. 勾选 “Require a pull request before merging”，禁止直接推送。
+1. 规则集的 “Enforcement status” 设为 **Active**（“Evaluate” 只记录不拦截，“Disabled” 不生效）。勾选 “Require a pull request before merging”，禁止直接推送。
 2. 勾选 “Require status checks to pass”，并要求 “Require branches to be up to date before merging”。逐项添加（名称与检查页面一致）：
    - `Baseline raised or extended only with approval`（本工作流）；
    - `Backend quality and tests`、`Frontend lint and build`、`Container build`（`ci.yml`）；
@@ -66,7 +67,7 @@
    /.github/CODEOWNERS                 @<所有者账号>
    ```
    最后一行保护 CODEOWNERS 本身，否则 PR 可以先删掉所有者条目再改受保护文件。个人账户仓库只能写用户名，不能写团队。
-6. 在规则中勾选 “Require review from Code Owners”，并设 “Required approvals” 至少为 1。
+6. 在规则中勾选 “Require review from Code Owners”，并设 “Required approvals” 至少为 1。CODEOWNERS 中的账号必须对仓库有写权限，否则其批准不计入。个人仓库只有所有者一人时，第 8 项会使所有者自己推送的 PR 无人可批：需要再有一个有写权限、能独立审查的账号，或者明确接受第 11 项的留痕紧急通道。
 
 **C. 新提交使旧批准失效**
 
@@ -87,6 +88,8 @@
 15. 来自外部贡献者的 PR 选 “Require approval for all outside collaborators” 后才运行工作流（公开仓库）。
 16. 本工作流已满足：只用 `pull_request` 事件和 `contents: read`；运行目标分支的守护脚本副本；用 `python3 -I -B` 运行，PR 放入 `scripts/dev/json.py`、`ast.py` 等同名模块不会被加载（第五轮发现：旧写法下这类文件能让检查直接通过，已有测试固定）；`scripts`、`scripts/dev`、`backend` 为符号链接时拒绝。仍然存在的缺口：PR 可以修改工作流本身，只有第 2、5、6 项生效后才能关闭。若以后迁移到组织账户，可改用组织规则集的 required workflow，从受保护的仓库运行。
 
+**首次引入**：目标分支还没有基线和守护脚本时，`review` 直接返回 0 并提示整份审查（本 PR 即是）。因此本 PR 的基线、守护脚本和工作流须由所有者人工完整审阅后合并，不能只凭绿色检查。
+
 **F. 配置后的验证（建议所有者执行，均为负例，预期被阻止）**
 
 17. 用测试分支开 PR：把基线中某一项调高 1 → 检查失败、无法合并。
@@ -94,7 +97,8 @@
 19. 开 PR 修改 `.github/CODEOWNERS` → 同上。
 20. 获得批准后再推送一个新提交 → 旧批准被撤销。
 21. 以管理员身份尝试直接推送 `master` → 被拒绝（第 10 项）。
-22. 验证完成后关闭测试 PR、删除测试分支，并在整改台账中把 CX0 标为“实际生效”。
+22. 开 PR 在 `backend/app` 下加入指向其他目录的符号链接 → 检查失败（源码树规则）。
+23. 验证完成后关闭测试 PR、删除测试分支，并在整改台账中把 CX0 标为“实际生效”。
 
 在这些步骤完成之前，整改台账中 CX0 的状态只能写“代码完成，强制执行尚未生效”。
 

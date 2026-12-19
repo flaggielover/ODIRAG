@@ -28,6 +28,7 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import os
 import re
 import subprocess
 import sys
@@ -102,11 +103,38 @@ def _walk(node: ast.AST, prefix: str, relative: str, result: dict[str, int]) -> 
             _walk(child, prefix, relative, result)
 
 
+def sources(root: Path) -> list[Path]:
+    """Every ``.py`` file under ``root``, or SystemExit when the tree cannot be audited.
+
+    ``Path.rglob`` does not descend into a symlinked directory, so code reached through one
+    was silently left out. Any symbolic link under the root (directory or file), a missing
+    root or an unreadable directory now fails: the guard audits real files only.
+    """
+
+    if root.is_symlink() or not root.is_dir():
+        raise SystemExit(f"{root}: source root is missing or a symbolic link")
+
+    def unreadable(error: OSError) -> None:
+        raise SystemExit(f"{error.filename}: cannot be read: {error.strerror}")
+
+    found: list[Path] = []
+    for directory, dirs, files in os.walk(root, onerror=unreadable, followlinks=False):
+        for name in (*dirs, *files):
+            path = Path(directory) / name
+            if path.is_symlink():
+                raise SystemExit(
+                    f"{path.relative_to(root.parent).as_posix()}: symbolic link in the "
+                    "audited source tree; the complexity guard audits real files only"
+                )
+        found += [Path(directory) / name for name in files if name.endswith(".py")]
+    return sorted(found)
+
+
 def measure(root: Path = ROOT, relative_to: Path = REPO) -> dict[str, int]:
     """``path::Qualified.name`` -> complexity, for every function and method under ``root``."""
 
     result: dict[str, int] = {}
-    for path in sorted(root.rglob("*.py")):
+    for path in sources(root):
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         _walk(tree, "", path.relative_to(relative_to).as_posix(), result)
     return result

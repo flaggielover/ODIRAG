@@ -509,3 +509,98 @@ def test_a_planted_standard_module_cannot_replace_the_guards_imports(
     )
     assert "PLANTED" in plain.stdout and plain.returncode == 0  # the hole being closed
     assert "PLANTED" not in isolated.stdout and isolated.returncode != 0
+
+
+# --- the audited source tree is complete (Codex 7869015793) --------------------------------
+
+CC16 = "def busy(x):\n" + "".join(f"    if x == {n}:\n        return {n}\n" for n in range(15))
+
+
+def test_cc16_fixture_has_complexity_16(guard: ModuleType, tmp_path: Path) -> None:
+    (tmp_path / "app").mkdir()
+    (tmp_path / "app/m.py").write_text(CC16, "utf-8")
+    assert guard.measure(tmp_path / "app", tmp_path) == {"app/m.py::busy": 16}
+
+
+@pytest.mark.parametrize("kind", ["directory", "file", "nested_directory"])
+def test_a_symbolic_link_in_the_source_tree_fails(
+    guard: ModuleType, tmp_path: Path, kind: str
+) -> None:
+    app, hidden = tmp_path / "app", tmp_path / "hidden"
+    (app / "pkg").mkdir(parents=True)
+    hidden.mkdir()
+    (hidden / "m.py").write_text(CC16, "utf-8")
+    if kind == "directory":
+        (app / "link").symlink_to(hidden, target_is_directory=True)
+    elif kind == "file":
+        (app / "m.py").symlink_to(hidden / "m.py")
+    else:
+        (app / "pkg/link").symlink_to(hidden, target_is_directory=True)
+    with pytest.raises(SystemExit) as refused:
+        guard.measure(app, tmp_path)
+    assert "symbolic link" in str(refused.value.code)
+
+
+def test_a_missing_or_linked_source_root_fails(guard: ModuleType, tmp_path: Path) -> None:
+    with pytest.raises(SystemExit):
+        guard.measure(tmp_path / "absent", tmp_path)
+    (tmp_path / "real").mkdir()
+    (tmp_path / "app").symlink_to(tmp_path / "real", target_is_directory=True)
+    with pytest.raises(SystemExit):
+        guard.measure(tmp_path / "app", tmp_path)
+
+
+def _target_repo(tmp_path: Path) -> Path:
+    """A target branch with the guard and an empty trusted baseline, as the workflow sees it."""
+
+    repo = tmp_path / "repo"
+    (repo / "scripts/dev").mkdir(parents=True)
+    (repo / "backend/app").mkdir(parents=True)
+    (repo / "scripts/dev/complexity_guard.py").write_bytes(GUARD.read_bytes())
+    (repo / "backend/app/__init__.py").write_text("", "utf-8")
+    document = json.loads((REPO / "backend/complexity_baseline.json").read_text("utf-8"))
+    document["functions"] = {}
+    (repo / "backend/complexity_baseline.json").write_text(json.dumps(document), "utf-8")
+    _git(repo, "init", "-q")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "target branch")
+    return repo
+
+
+def _workflow_review(repo: Path) -> subprocess.CompletedProcess[str]:
+    trusted = repo / "scripts/dev/.complexity_guard_trusted.py"
+    trusted.write_bytes(GUARD.read_bytes())
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith(("COV_CORE", "COVERAGE", "PYTHON"))
+    }
+    return subprocess.run(
+        [sys.executable, "-I", "-B", str(trusted), "review", "--base", "HEAD"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+
+
+@pytest.mark.parametrize(
+    ("layout", "code"),
+    [("plain_small", 0), ("plain_cc16", 1), ("linked_cc16", 1), ("linked_small", 1)],
+)
+def test_code_behind_a_symlinked_directory_cannot_pass_the_review(
+    tmp_path: Path, layout: str, code: int
+) -> None:
+    repo = _target_repo(tmp_path)
+    source = CC16 if layout.endswith("cc16") else "def small():\n    return 1\n"
+    if layout.startswith("plain"):
+        (repo / "backend/app/real").mkdir()
+        (repo / "backend/app/real/m.py").write_text(source, "utf-8")
+    else:
+        (repo / "backend/hidden").mkdir()
+        (repo / "backend/hidden/m.py").write_text(source, "utf-8")
+        (repo / "backend/app/link").symlink_to("../hidden", target_is_directory=True)
+    result = _workflow_review(repo)
+    assert result.returncode == code, result.stdout + result.stderr
+    if layout.startswith("linked"):
+        assert "symbolic link" in result.stderr
