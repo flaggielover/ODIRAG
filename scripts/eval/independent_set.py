@@ -67,6 +67,7 @@ from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime
+from enum import Enum
 from itertools import combinations
 from pathlib import Path
 from typing import Any, NoReturn
@@ -370,9 +371,34 @@ def item_contract_problems(items: Sequence[BenchmarkItem]) -> list[str]:
 
     problems = []
     for item in items:
-        if found := number_problem(item.model_dump(mode="python"), "item"):
+        if found := _dump_problem(item.model_dump(mode="python"), "item"):
             problems.append(f"{item.item_id}: {found}")
     return problems
+
+
+def _dump_problem(value: Any, path: str) -> str | None:
+    """``json_problem`` for a Python-mode model dump: the schema's own enums and
+    datetimes are accepted; anything else must already be a plain JSON value. A set,
+    tuple, bytes, Decimal or other object in a free-form field such as ``legacy`` would be
+    coerced (or turned into null or a string) when written, so it is an error here."""
+
+    if isinstance(value, Enum):
+        return _dump_problem(value.value, path)
+    if isinstance(value, (datetime, date)):
+        return None
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if not isinstance(key, str):
+                return f"{path}: non-string key"
+            if found := _dump_problem(item, _child(path, key)):
+                return found
+        return None
+    if isinstance(value, list):
+        for index, item in enumerate(value):
+            if found := _dump_problem(item, f"{path}[{index}]"):
+                return found
+        return None
+    return json_problem(value, path)
 
 
 def dump_strict_json(value: Any, **options: Any) -> str:
@@ -425,7 +451,7 @@ def validate_plan(plan: Any, mode: str) -> list[str]:
     if not isinstance(plan, dict):
         return ["plan must be a JSON object"]
     problems: list[str] = [
-        f"unknown plan field {key!r}" for key in sorted(set(plan) - PLAN_FIELDS)
+        "unknown plan field (name not shown)" for _ in sorted(set(plan) - PLAN_FIELDS)
     ]
     for key in ("total", "min_distinct_documents", "min_multi_document_items"):
         if not _int(plan.get(key)):
@@ -476,7 +502,7 @@ def validate_plan(plan: Any, mode: str) -> list[str]:
         if missing:
             problems.append(f"formal {dimension} lacks strata {missing}")
         if unknown:
-            problems.append(f"formal {dimension} has unknown strata {unknown}")
+            problems.append(f"formal {dimension} has unknown strata")
         if sum(quotas.values()) != total:
             problems.append(
                 f"formal {dimension} sums to {sum(quotas.values())}, not {total}"
@@ -613,9 +639,10 @@ _KNOWN_KEYS = frozenset(
 def author_row_problem(row: Mapping[str, Any]) -> str | None:
     """Identity fields are non-blank strings as written: no implicit str() conversion."""
 
-    unknown = sorted(set(row) - AUTHOR_FIELDS)
+    unknown = set(row) - AUTHOR_FIELDS
     if unknown:
-        return f"unknown fields {unknown}"
+        # A field name may itself identify someone: count it, do not print it.
+        return f"{len(unknown)} undeclared field(s)"
     for name in ("item_id", "author_id"):
         value = row.get(name)
         if not isinstance(value, str) or not value.strip():
@@ -1245,10 +1272,7 @@ def _metadata_problems(published: Mapping[str, Any]) -> list[str]:
 def _binding_value_problems(bindings: Mapping[str, Any], mode: str) -> list[str]:
     """Each binding has its declared type, count and format; nothing else is bound."""
 
-    problems = [
-        f"undeclared binding {name!r}"
-        for name in sorted(set(bindings) - BINDING_FIELDS)
-    ]
+    problems = ["undeclared binding" for _ in sorted(set(bindings) - BINDING_FIELDS)]
     for name in ("tool_sha256", "plan_sha256"):
         value = bindings.get(name)
         if not (isinstance(value, str) and _SHA256.fullmatch(value)):
@@ -1367,8 +1391,8 @@ def _published_field_problems(published: Mapping[str, Any]) -> list[str]:
     """Only declared fields, each of its declared type and format."""
 
     problems = [
-        f"undeclared commitment field {name!r}"
-        for name in sorted(set(published) - COMMITMENT_FIELDS)
+        "undeclared commitment field"
+        for _ in sorted(set(published) - COMMITMENT_FIELDS)
     ]
     if published.get("limitations") != LIMITATIONS:
         problems.append("limitations text differs from the tool's statement")
@@ -1420,8 +1444,7 @@ def published_problems(published: Any) -> list[str]:
     """
 
     if not isinstance(published, dict) or published.get("schema") != SCHEMA:
-        schema = published.get("schema") if isinstance(published, dict) else None
-        return [f"unknown commitment schema {schema!r}"[:120]]
+        return ["unknown commitment schema"]
     if found := json_problem(published):
         return [f"commitment is not standard JSON ({found})"]
     problems = _published_field_problems(published)
@@ -1553,6 +1576,96 @@ def load_plan(path: Path | None, mode: str, report: Report) -> dict[str, Any] | 
     for problem in problems:
         report.error("plan", problem)
     return None if problems else plan
+
+
+class Redactor:
+    """Replaces private identifiers in what the CLI prints.
+
+    Item ids are free text chosen by authors and may name a person or topic, and author,
+    annotator and adjudicator ids identify people. Output names an item by its file and
+    line (``item@items.jsonl:12``) and a person by a stable number (``person#3``).
+    """
+
+    def __init__(self) -> None:
+        self.labels: dict[str, str] = {}
+        self._pattern: re.Pattern[str] | None = None
+
+    def item(self, value: Any, label: str) -> None:
+        self._add(value, label)
+
+    def person(self, value: Any) -> None:
+        persons = sum(label.startswith("person#") for label in self.labels.values())
+        self._add(value, f"person#{persons + 1}")
+
+    def _add(self, value: Any, label: str) -> None:
+        if isinstance(value, str) and value.strip() and value not in self.labels:
+            self.labels[value] = label
+            self._pattern = None
+
+    def __call__(self, value: Any) -> Any:
+        if isinstance(value, dict):
+            return {self(key): self(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [self(item) for item in value]
+        if not isinstance(value, str) or not self.labels:
+            return value
+        if self._pattern is None:
+            names = sorted(self.labels, key=len, reverse=True)
+            self._pattern = re.compile(
+                "|".join(rf"(?<![\w-]){re.escape(name)}(?![\w-])" for name in names)
+            )
+        return self._pattern.sub(lambda found: self.labels[found.group(0)], value)
+
+
+def _lenient_rows(path: Path | None) -> Iterator[tuple[int, dict[str, Any]]]:
+    """Rows as far as plain ``json.loads`` reads them: only to learn what to redact."""
+
+    if path is None:
+        return
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return
+    for number, line in enumerate(lines, start=1):
+        try:
+            row = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(row, dict):
+            yield number, row
+
+
+def redactor_for(
+    items: Path | None, authors: Path | None = None, salts: Path | None = None
+) -> Redactor:
+    redact = Redactor()
+    for number, row in _lenient_rows(items):
+        redact.item(row.get("item_id"), f"item@{items.name if items else ''}:{number}")
+        annotations = row.get("annotations")
+        for annotation in annotations if isinstance(annotations, list) else []:
+            if isinstance(annotation, dict):
+                redact.person(annotation.get("annotator_id"))
+        adjudication = row.get("adjudication")
+        if isinstance(adjudication, dict):
+            redact.person(adjudication.get("adjudicator_id"))
+    for number, row in _lenient_rows(authors):
+        redact.item(
+            row.get("item_id"), f"item@{authors.name if authors else ''}:{number}"
+        )
+        redact.person(row.get("author_id"))
+    if salts is not None:
+        try:
+            keys = json.loads(salts.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError, RecursionError):
+            keys = {}
+        for index, key in enumerate(keys if isinstance(keys, dict) else {}, start=1):
+            redact.item(key, f"item@{salts.name}#{index}")
+    return redact
+
+
+def _print_report(report: Report, args: argparse.Namespace) -> None:
+    redact = redactor_for(args.items, getattr(args, "authors", None))
+    print(dump_strict_json(redact(report.as_dict()), ensure_ascii=False, indent=1))
 
 
 def _run_check(
@@ -1749,7 +1862,7 @@ def _seal_command(args: argparse.Namespace) -> int:
     for problem in output_problems(outputs, _input_paths(args)):
         report.error("outputs", problem)
     if report.errors:
-        print(dump_strict_json(report.as_dict(), ensure_ascii=False, indent=1))
+        _print_report(report, args)
         return 1
     plan = load_plan(args.plan, mode, report)
     assert plan is not None  # validated by _run_check
@@ -1764,7 +1877,10 @@ def _seal_command(args: argparse.Namespace) -> int:
             plan=plan,
         )
     except ValueError as exc:
-        print(f"sealing refused, nothing written: {exc}"[:2000], file=sys.stderr)
+        redact = redactor_for(args.items, args.authors)
+        print(
+            redact(f"sealing refused, nothing written: {exc}")[:2000], file=sys.stderr
+        )
         return 1
     try:
         write_outputs(
@@ -1828,8 +1944,9 @@ def _verify_command(args: argparse.Namespace) -> int:
     )
     if args.plan is not None:
         problems += _plan_file_problems(args.plan, published)
+    redact = redactor_for(args.items, args.authors, args.salts)
     for problem in problems:
-        print(problem)
+        print(redact(problem))
     if not problems and not published.get("formal_acceptance"):
         print("verified PILOT set: not a formal acceptance result")
     if not problems and args.expect_commitment_sha256 is None:
@@ -1893,7 +2010,7 @@ def main(argv: Iterable[str] | None = None) -> int:
         return 0
     if args.command == "check":
         report, _ = _run_check(args, mode="final" if args.final else args.mode)
-        print(dump_strict_json(report.as_dict(), ensure_ascii=False, indent=1))
+        _print_report(report, args)
         return 0 if not report.errors else 1
     if args.command == "seal":
         return _seal_command(args)

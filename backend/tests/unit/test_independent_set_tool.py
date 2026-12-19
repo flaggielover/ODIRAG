@@ -13,6 +13,7 @@ import random
 import stat
 import sys
 from datetime import date, datetime
+from decimal import Decimal
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -1761,3 +1762,160 @@ def test_the_constructor_never_echoes_item_ids(formal_parts: dict[str, Any]) -> 
                 plan=ihs.DEFAULT_PLAN,
             )
         assert PRIVATE not in str(refused.value) and "张三" not in str(refused.value)
+
+
+# Round 6 (Codex 7869010567) P1: Python values that are not JSON ---------------------------
+
+NOT_JSON = [
+    {float("inf")},
+    frozenset({"x"}),
+    Decimal("NaN"),
+    Decimal("1.5"),
+    b"hello",
+    (1, 2),
+    ("x",),
+    object(),
+]
+
+
+@pytest.mark.parametrize("value", NOT_JSON, ids=[type(v).__name__ for v in NOT_JSON])
+def test_python_values_that_are_not_json_are_refused_everywhere(
+    formal_parts: dict[str, Any], value: Any
+) -> None:
+    sealed = list(formal_parts["sealed"])
+    sealed[0] = sealed[0].model_copy(update={"legacy": {"a": [value]}})
+    assert ihs.item_contract_problems([sealed[0]])
+    assert "json" in _checks(_check([sealed[0]]))
+    with pytest.raises(ValueError):
+        ihs.seal([sealed[0]])
+    with pytest.raises(ValueError):
+        _build(formal_parts, items=sealed)
+    published = _build(formal_parts)
+    assert ihs.verify(sealed, published, formal_parts["salts"])
+
+
+def test_plain_json_legacy_values_and_schema_types_are_accepted(
+    formal_parts: dict[str, Any],
+) -> None:
+    sealed = list(formal_parts["sealed"])
+    legacy = {"a": [1, "x", None, True, 2.5, {"b": [-3, []]}], "c": {}}
+    assert ihs.item_contract_problems(sealed) == []  # enums, datetimes of the schema
+    assert ihs.item_contract_problems([sealed[0].model_copy(update={"legacy": legacy})]) == []
+
+
+# Round 6 (Codex 7869010567) P1: no private identifier in any output ----------------------
+
+
+def _all_output(capsys: pytest.CaptureFixture[str]) -> str:
+    captured = capsys.readouterr()
+    return captured.out + captured.err
+
+
+IDENTITY_CASES = [
+    ("authors", _replace_value("author_id", "true")),  # Codex
+    ("authors", _prepend('"SYNTH-张三-13800000000": 1e309')),  # Codex: key as identity
+    ("authors", _prepend('"SYNTH-张三-13800000000": "x"')),
+    ("exposed-questions", _prepend('"SYNTH-张三-13800000000": 1e309')),
+    ("items", _prepend('"SYNTH-张三-13800000000": 1')),
+    ("items", _replace_value("legacy", '{"SYNTH-张三-13800000000": NaN}')),
+    *INPUT_CASES,
+    *DUPLICATE_CASES,
+]
+
+
+@pytest.mark.parametrize(("name", "change"), IDENTITY_CASES)
+def test_check_and_seal_output_names_no_private_identifier(
+    tmp_path: Path,
+    sized100: tuple[dict[str, Any], list[BenchmarkItem]],
+    capsys: pytest.CaptureFixture[str],
+    name: str,
+    change: Any,
+) -> None:
+    plan, items = sized100
+    files = _formal_inputs(tmp_path, items)
+    plan_path = _write_plan(tmp_path, plan)
+    _rewrite_first(files[name], change)
+    capsys.readouterr()
+    assert ihs.main(_check_final_argv(files, plan_path)) == 1
+    assert _cli_seal(tmp_path, files, "formal", plan_path) == 1
+    output = _all_output(capsys)
+    for secret in (PRIVATE, "author-x", "张三", "13800000000", "SYNTH"):
+        assert secret not in output, (secret, output[:400])
+    assert not any(path.exists() for path in _outputs(tmp_path, "formal").values())
+
+
+def test_redacted_output_still_locates_the_item(
+    tmp_path: Path,
+    sized100: tuple[dict[str, Any], list[BenchmarkItem]],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    plan, items = sized100
+    files = _formal_inputs(tmp_path, items)
+    plan_path = _write_plan(tmp_path, plan)
+    _rewrite_first(files["authors"], _replace_value("author_id", "true"))
+    capsys.readouterr()
+    assert ihs.main(_check_final_argv(files, plan_path)) == 1
+    report = json.loads(capsys.readouterr().out)
+    messages = " ".join(entry["message"] for entry in report["errors"])
+    assert "authors.jsonl:1" in messages and "item@items.jsonl:1" in messages
+
+
+def test_verify_output_names_no_private_identifier(
+    tmp_path: Path,
+    sized100: tuple[dict[str, Any], list[BenchmarkItem]],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    plan, items = sized100
+    files = _formal_inputs(tmp_path, items)
+    plan_path = _write_plan(tmp_path, plan)
+    assert _cli_seal(tmp_path, files, "formal", plan_path) == 0
+    out = _outputs(tmp_path, "formal")
+    lines = out["out"].read_text("utf-8").splitlines()
+    edited = json.loads(lines[1])
+    edited["question"] += "（改）"
+    out["out"].write_text("\n".join([lines[0], lines[0], json.dumps(edited), *lines[3:]]) + "\n")
+    capsys.readouterr()
+    argv = [*_verify_argv(tmp_path, "formal"), "--authors", str(files["authors"])]
+    assert ihs.main(argv) == 1
+    output = _all_output(capsys)
+    assert PRIVATE not in output and "author-x" not in output
+    assert "item@" in output
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"bindings": {"SYNTH-张三-13800000000": "x"}},
+        {"plan": {**ihs.DEFAULT_PLAN, "SYNTH-张三-13800000000": 1}},
+    ],
+)
+def test_constructor_errors_never_echo_an_undeclared_name(
+    formal_parts: dict[str, Any], changes: dict[str, Any]
+) -> None:
+    with pytest.raises(ValueError) as refused:
+        _build(formal_parts, **dict(changes))
+    assert "SYNTH" not in str(refused.value) and "张三" not in str(refused.value)
+
+
+def test_verify_never_echoes_an_undeclared_commitment_name(
+    tmp_path: Path, pilot_items: list[BenchmarkItem]
+) -> None:
+    _sealed(tmp_path, pilot_items, "pilot")
+
+    def change(published: dict[str, Any]) -> None:
+        published["SYNTH-张三"] = 1
+        published["bindings"]["SYNTH-李四"] = 1
+        published["schema"] = "SYNTH-王五"
+
+    for rehash in (True, False):
+        problems = _tampered(tmp_path, "pilot", change, rehash=rehash)
+        assert problems and "SYNTH" not in " ".join(problems)
+
+
+def test_the_redactor_matches_whole_identifiers_only() -> None:
+    redact = ihs.Redactor()
+    redact.item("ihs-1", "item@a:1")
+    redact.item("ihs-10", "item@a:10")
+    redact.person("张三")
+    assert redact("ihs-10 and ihs-1; ihs-100 stays") == "item@a:10 and item@a:1; ihs-100 stays"
+    assert redact({"x": ["by 张三"]}) == {"x": ["by person#1"]}
