@@ -8,8 +8,9 @@ name: Complexity baseline review
 # reviewed manual merge by the project owner. Runs the target branch's copy of the
 # guard when it has one. A pull request can still edit this file; only branch
 # protection or a ruleset that requires this check and code-owner review of the
-# protected paths closes that gap (see docs/v2/CX0_COMPLEXITY_BASELINE.md §1.2).
-# Uses the unprivileged pull_request event: never pull_request_target.
+# protected paths closes that gap (see docs/v2/CX0_COMPLEXITY_BASELINE.md §1.2-§1.3).
+# The guard runs isolated from the checkout's modules (python3 -I). Uses the
+# unprivileged pull_request event: never pull_request_target.
 
 on:
   pull_request:
@@ -47,9 +48,22 @@ jobs:
         env:
           BASE_REF: ${{ github.base_ref }}
         run: |
+          # The pull request controls every file of this checkout. python3 -I keeps the
+          # guard's own directory off sys.path, so a planted scripts/dev/json.py (or
+          # ast.py, re.py ...) cannot replace the standard library it imports; -B writes
+          # no bytecode. A symlinked directory would move the trusted copy or the
+          # repository root the guard derives from its own path, so it is refused.
+          for dir in scripts scripts/dev backend; do
+            if [ -L "${dir}" ]; then
+              echo "${dir} is a symlink: refused"
+              exit 1
+            fi
+          done
           guard=scripts/dev/complexity_guard.py
           if git cat-file -e "origin/${BASE_REF}:${guard}" 2>/dev/null; then
-            git show "origin/${BASE_REF}:${guard}" > scripts/dev/.complexity_guard_trusted.py
-            guard=scripts/dev/.complexity_guard_trusted.py
+            trusted=scripts/dev/.complexity_guard_trusted.py
+            rm -f "${trusted}"
+            git show "origin/${BASE_REF}:${guard}" > "${trusted}"
+            guard="${trusted}"
           fi
-          python3 "${guard}" review --base "origin/${BASE_REF}"
+          python3 -I -B "${guard}" review --base "origin/${BASE_REF}"

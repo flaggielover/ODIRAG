@@ -15,6 +15,7 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[3]
 SAMPLE = REPO / "backend/tests/fixtures/complexity_sample"
+GUARD = REPO / "scripts/dev/complexity_guard.py"
 
 
 @pytest.fixture(scope="module")
@@ -456,3 +457,42 @@ def test_an_ordinary_code_change_passes(
     monkeypatch.setattr(guard, "measure", lambda: {A + "f": 20, A + "g": 29, A + "small": 1})
     code, out = _review(guard, capsys)
     assert code == 0 and not guard.needs_approval(json.loads(out))
+
+
+def test_the_workflow_runs_the_guard_isolated_from_the_checkout() -> None:
+    """Every file of the checkout belongs to the pull request. The guard must run with
+    ``python3 -I`` (its directory off ``sys.path``) and refuse symlinked directories."""
+
+    text = WORKFLOW.read_text(encoding="utf-8")
+    code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+    assert 'python3 -I -B "${guard}" review' in code
+    assert 'rm -f "${trusted}"' in code
+    assert 'if [ -L "${dir}" ]' in code
+    assert 'python3 "${guard}"' not in code
+
+
+@pytest.mark.parametrize("planted", ["json", "ast", "re", "argparse"])
+def test_a_planted_standard_module_cannot_replace_the_guards_imports(
+    tmp_path: Path, planted: str
+) -> None:
+    """A pull request adding scripts/dev/<module>.py next to the trusted copy took over
+    the check when the copy ran as ``python3 script``; under ``-I`` it is never loaded."""
+
+    dev = tmp_path / "scripts/dev"
+    dev.mkdir(parents=True)
+    trusted = dev / ".complexity_guard_trusted.py"
+    trusted.write_text(GUARD.read_text(encoding="utf-8"), encoding="utf-8")
+    (dev / f"{planted}.py").write_text(
+        "import sys\nprint('PLANTED')\nsys.exit(0)\n", encoding="utf-8"
+    )
+    plain = subprocess.run(
+        [sys.executable, str(trusted), "check"], cwd=tmp_path, capture_output=True, text=True
+    )
+    isolated = subprocess.run(
+        [sys.executable, "-I", "-B", str(trusted), "check"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+    assert "PLANTED" in plain.stdout and plain.returncode == 0  # the hole being closed
+    assert "PLANTED" not in isolated.stdout and isolated.returncode != 0

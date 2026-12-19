@@ -1,6 +1,6 @@
 # CX-0 复杂度基线与防回归检查
 
-> 状态：**待独立验收**。基线来自 master `8e633ae`；第三轮复验后补充：`update` 删除 ≤ 15 项、基线格式校验、可信基线审查工作流、冻结源码样例与 radon 差异说明；第四轮改为严格默认策略：去掉标签审批和 `--approved`，审查逻辑本身被修改时失败，例外审批只保留契约（§1.2、§1.3）。
+> 状态：**待独立验收**。基线来自 master `8e633ae`；第三轮复验后补充：`update` 删除 ≤ 15 项、基线格式校验、可信基线审查工作流、冻结源码样例与 radon 差异说明；第四轮改为严格默认策略：去掉标签审批和 `--approved`，审查逻辑本身被修改时失败，例外审批只保留契约（§1.2、§1.3）；第五轮：守护脚本以 `python3 -I -B` 隔离运行、拒绝符号链接目录，并给出仓库所有者操作清单（§1.3）。**代码治理工具已交付，强制执行尚未生效。**
 
 ## 1. 机制
 
@@ -27,6 +27,7 @@
 - 目标分支已有守护脚本时，工作流运行**目标分支的脚本副本**，PR 无法通过修改脚本削弱对自身的审查。
 - 目标分支还没有基线时（即本 PR 首次引入），整份基线在本 PR 中审查。
 - 工作流只用无特权的 `pull_request` 事件和 `contents: read` 权限，不使用 `pull_request_target`，也不在带敏感权限的上下文中执行 PR 代码。
+- 守护脚本以 `python3 -I -B` 运行：PR 检出目录中的任何文件都不在 `sys.path` 上，放入 `scripts/dev/json.py` 之类的同名模块无法替换标准库；`scripts`、`scripts/dev`、`backend` 是符号链接时直接失败。
 
 ### 1.2 例外审批：维护契约（尚未启用）
 
@@ -40,14 +41,62 @@
 4. 审批逻辑和可信基线不能被待审 PR 自身修改后绕过：由目标分支的受保护副本、组织级规则集要求的工作流（required workflow）或仓库保护规则执行，而不是 PR 中的 YAML。
 5. 不得用带写权限或机密的工作流（如 `pull_request_target`）检出并执行 PR 代码。
 
-### 1.3 需要项目负责人配置的仓库保护规则
+### 1.3 需要项目负责人配置的仓库保护规则（操作清单）
 
-2026-12-19 通过 GitHub API 核实：`master` **没有**分支保护（`branches/master/protection` 返回 404），仓库**没有**规则集（`rulesets` 为空）。本文不假设存在任何外部 required workflow。在配置以下规则之前，PR 仍然可以修改本工作流本身；`protected` 检查只在工作流未被删改时生效，所以它只是提示，不构成强制门禁：
+**现状：代码治理工具已交付，强制执行尚未生效。** 2026-12-19 通过 GitHub API 只读核实：仓库归个人账户所有（公开仓库）；`master` **没有**分支保护（`branches/master/protection` 返回 404），**没有**规则集（`rulesets` 为空），**没有** `CODEOWNERS`。在完成下列配置之前，PR 可以修改或删除本工作流，`protected` 检查只是提示，不构成门禁。以下设置只能由仓库所有者在 GitHub 网页中完成，开发和审查代理不修改仓库权限。
 
-- 为 `master` 启用分支保护或规则集：要求状态检查 “Baseline raised or extended only with approval” 与 CI 主检查通过；要求 PR 合并；禁止强制推送。
-- 新增 `.github/CODEOWNERS`，覆盖 `backend/complexity_baseline.json`、`scripts/dev/complexity_guard.py`、`.github/workflows/`，并开启 “Require review from Code Owners”。
-- 开启 “Dismiss stale approvals when new commits are pushed” 和 “Require approval of the most recent reviewable push”。
-- 如果组织支持，可以把该检查设为规则集中的 required workflow，从受保护的位置运行。
+**A. 必需状态检查**（Settings → Rules → Rulesets → New branch ruleset，目标 `master`；或 Settings → Branches → Add rule）
+
+1. 勾选 “Require a pull request before merging”，禁止直接推送。
+2. 勾选 “Require status checks to pass”，并要求 “Require branches to be up to date before merging”。逐项添加（名称与检查页面一致）：
+   - `Baseline raised or extended only with approval`（本工作流）；
+   - `Backend quality and tests`、`Frontend lint and build`、`Container build`（`ci.yml`）；
+   - `Tracked files and documentation links`（`repository-hygiene.yml`）。
+   - `Backend on PostgreSQL 16` 只在 PR 修改后端路径时运行；若设为必需，未修改后端的 PR 会一直等待该检查。要么去掉该工作流的路径过滤后再设为必需，要么不设为必需并在审查中人工确认。
+3. 选择检查来源时指定 GitHub Actions 应用（“Require status checks from: GitHub Actions”），防止其他应用上报同名状态。
+4. 勾选 “Block force pushes” 和 “Restrict deletions”。
+
+**B. 守护脚本、基线、工作流和 CODEOWNERS 本身的保护**
+
+5. 新增 `.github/CODEOWNERS`（单独 PR，由所有者合并），至少包含：
+   ```
+   /backend/complexity_baseline.json   @<所有者账号>
+   /scripts/dev/complexity_guard.py    @<所有者账号>
+   /.github/workflows/                 @<所有者账号>
+   /.github/CODEOWNERS                 @<所有者账号>
+   ```
+   最后一行保护 CODEOWNERS 本身，否则 PR 可以先删掉所有者条目再改受保护文件。个人账户仓库只能写用户名，不能写团队。
+6. 在规则中勾选 “Require review from Code Owners”，并设 “Required approvals” 至少为 1。
+
+**C. 新提交使旧批准失效**
+
+7. 勾选 “Dismiss stale pull request approvals when new commits are pushed”。
+8. 勾选 “Require approval of the most recent reviewable push”（最后一次推送者不能自己批准）。
+9. 勾选 “Require conversation resolution before merging”，使未关闭的审查意见阻止合并。
+
+**D. 管理员和其他绕过权限**
+
+10. 规则集的 “Bypass list” 保持为空；使用经典分支保护时勾选 “Do not allow bypassing the above settings”（即对管理员同样生效）。
+11. 个人账户仓库中所有者始终是管理员；若所有者需要保留紧急通道，只在 Bypass list 中加入 “Repository admin” 且选 “For pull requests only”，并约定每次使用都在 PR 中写明理由，事后复核。
+12. 检查 Settings → Collaborators：只给需要的人 Write 权限；Triage 角色可以加标签，但标签在本仓库不构成审批。
+13. 不安装能代为批准或合并的第三方应用；GitHub Apps 的仓库权限中不授予 `administration`。
+
+**E. 可信工作流及脚本执行环境**
+
+14. Settings → Actions → General：“Workflow permissions” 选 “Read repository contents and packages permissions”，不勾选 “Allow GitHub Actions to create and approve pull requests”。
+15. 来自外部贡献者的 PR 选 “Require approval for all outside collaborators” 后才运行工作流（公开仓库）。
+16. 本工作流已满足：只用 `pull_request` 事件和 `contents: read`；运行目标分支的守护脚本副本；用 `python3 -I -B` 运行，PR 放入 `scripts/dev/json.py`、`ast.py` 等同名模块不会被加载（第五轮发现：旧写法下这类文件能让检查直接通过，已有测试固定）；`scripts`、`scripts/dev`、`backend` 为符号链接时拒绝。仍然存在的缺口：PR 可以修改工作流本身，只有第 2、5、6 项生效后才能关闭。若以后迁移到组织账户，可改用组织规则集的 required workflow，从受保护的仓库运行。
+
+**F. 配置后的验证（建议所有者执行，均为负例，预期被阻止）**
+
+17. 用测试分支开 PR：把基线中某一项调高 1 → 检查失败、无法合并。
+18. 开 PR 删除或修改 `.github/workflows/complexity-baseline.yml` → 需要代码所有者审查，未批准前无法合并。
+19. 开 PR 修改 `.github/CODEOWNERS` → 同上。
+20. 获得批准后再推送一个新提交 → 旧批准被撤销。
+21. 以管理员身份尝试直接推送 `master` → 被拒绝（第 10 项）。
+22. 验证完成后关闭测试 PR、删除测试分支，并在整改台账中把 CX0 标为“实际生效”。
+
+在这些步骤完成之前，整改台账中 CX0 的状态只能写“代码完成，强制执行尚未生效”。
 
 函数移动或改名会表现为一个 `removed` 键和一个 `added` 键。路径和限定名不是行为身份：合法迁移须审阅新旧映射和行为测试，不能只凭 CC 数值放行。拆分到 ≤ 15 的函数不会出现在 `added` 中，无需审批。
 
