@@ -6,6 +6,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 
+from app.rag.policy_names import matches, mentions, normalize_owner
 from app.rag.timing import (
     asks_effective_date,
     introductory_subject,
@@ -221,6 +222,19 @@ def values(question: str, content: str, pattern: re.Pattern[str]) -> set[str]:
     return result
 
 
+def deadline_quote(question: str, hit: RetrievalHit, visible: str) -> str:
+    """Separate an independent deadline from a preceding commencement provision."""
+    if quantity_patterns(question) != [_DATE] or scope_requested(question):
+        return visible
+    first, sep, rest = visible.partition("。")
+    if sep and not _DEADLINE.search(first) and values(question, rest, _DATE):
+        timing = policy_timing(replace(hit, content=first))
+        subject = introductory_subject(hit) or ""
+        if timing.supported and re.sub(r"\s+", "", first) == subject + timing.quote:
+            return rest.lstrip()
+    return visible
+
+
 def fact_in_body(question: str, hit: RetrievalHit) -> bool:
     if asks_effective_date(question) and not policy_timing(hit).supported:
         return False
@@ -265,7 +279,7 @@ def _scope_complete(req: Requirement, answer: str) -> bool:
         compact = re.sub(r"\s+", "", answer)
         # Expand only a document's own introductory self-reference.
         if subject := introductory_subject(h):
-            compact = compact.replace(f"《{h.title}》", subject, 1)
+            compact = normalize_owner(compact, h.title, subject)
         if re.sub(r"\s+", "", h.content) in compact:
             continue
         cursor = 0
@@ -285,12 +299,22 @@ def _attributed(answer: str, name: str, subjects: set[str]) -> str:
     return " ".join(clauses)
 
 
-def _owner_supported(req: Requirement, text: str) -> bool:
-    """Validate named policies before predicate() removes titles from factual claims."""
+def _bind_owner(req: Requirement, text: str) -> Requirement | None:
+    """All named owners must resolve to one cited source before any fact is matched."""
     question = predicate(req.question)
-    if not (asks_effective_date(question) or scope_requested(question)):
-        return True
-    return set(_TITLE.findall(text)).issubset({h.title.strip() for h in req.hits})
+    if not (
+        req.subject
+        or asks_effective_date(question)
+        or scope_requested(question)
+        or quantity_patterns(question)
+    ):
+        return req
+    hits = req.hits
+    for name in mentions(text):
+        hits = tuple(h for h in hits if matches(name, h.title))
+        if len({(h.document_id, h.metadata.get("document_version")) for h in hits}) != 1:
+            return None
+    return replace(req, hits=hits)
 
 
 def _facts_complete(req: Requirement, text: str, compared: bool) -> bool:
@@ -301,12 +325,20 @@ def _facts_complete(req: Requirement, text: str, compared: bool) -> bool:
             return False
     if scope_requested(question) and not _scope_complete(req, text):
         return False
-    if compared:
-        for pattern in quantity_patterns(question):
-            expected = set().union(*(values(question, h.content, pattern) for h in req.hits))
-            actual = set(pattern.findall(re.sub(r"\s+", "", text)))
-            if len(expected) != 1 or expected != actual:
-                return False
+    if compared or (req.subject and quantity_patterns(question)):
+        return _quantities_complete(req, text, compared)
+    return True
+
+
+def _quantities_complete(req: Requirement, text: str, compared: bool) -> bool:
+    question = predicate(req.question)
+    for pattern in quantity_patterns(question):
+        expected = set().union(*(values(question, h.content, pattern) for h in req.hits))
+        actual = set(pattern.findall(re.sub(r"\s+", "", predicate(text))))
+        if compared and len(expected) != 1:
+            return False
+        if not actual or actual != expected:
+            return False
     return True
 
 
@@ -315,6 +347,7 @@ def answer_complete(reqs: Sequence[Requirement], answer: str, *, subjects: set[s
     compared = len(subjects) > 1
     for req in reqs:
         text = _attributed(answer, req.subject, subjects) if compared and req.subject else answer
-        if not text or not _owner_supported(req, text) or not _facts_complete(req, text, compared):
+        bound = _bind_owner(req, text)
+        if not text or bound is None or not _facts_complete(bound, text, compared):
             return False
     return True

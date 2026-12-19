@@ -315,3 +315,29 @@ async def test_boundary_notice(app, client, auth_headers, text, block):
         assert not result["refusal"] and day in result["answer"]
         assert [c["title"] for c in result["citations"]] == [A]
         assert day in result["citations"][0]["quote"]
+
+
+@pytest.mark.parametrize("split", [False, True])
+@pytest.mark.parametrize("owner", [A, B])
+async def test_notice_with_intervening_text(app, client, auth_headers, split, owner):
+    intro = f"现对《{owner}》作如下调整："
+    neutral = "各有关单位应当认真做好政策宣传解读和材料审核工作，确保资金使用规范。"
+    gap = "\n\n".join([neutral * 6] * 4) if split else "经研究决定，各地要加强组织领导。"
+    change = "一、该办法施行日期延期至2026年9月1日。"
+    title = "关于调整政策施行日期的通知"
+    corpus = [(A, "本办法自2026年1月1日起施行。"), (title, "\n\n".join([intro, gap, change]))]
+    result, trace, _, _ = await replay(
+        app, client, auth_headers, "gap", cases={"gap": (corpus, EFFECT, None)}
+    )
+    chunks = [h for h in trace["final_context_json"] if h["title"] == title]
+    if split:
+        first = next(h for h in chunks if intro in h["content"])
+        last = next(h for h in chunks if change in h["content"])
+        assert first["metadata"]["chunk_index"] < last["metadata"]["chunk_index"]
+    if owner == A:
+        assert result["refusal"] and not result["citations"]
+        assert "conflicting_evidence" in result["refusal_reasons"]
+        assert "无法" in result["answer"] and "2026年1月1日" not in result["answer"]
+    else:
+        assert not result["refusal"] and "2026年1月1日" in result["answer"]
+        assert [c["title"] for c in result["citations"]] == [A]

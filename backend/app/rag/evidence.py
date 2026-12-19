@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from app.rag.policy_names import matches, mentions
 from app.rag.requirements import (
     Requirement,
     answer_complete,
@@ -403,6 +404,7 @@ class EvidenceSufficiencyGate:
                 (),
                 unsupported_values,
             )
+        answer = _expand_aliases(answer, cited_hits)
         if decision := self._unsupported_claim(query, answer, evidence_text):
             return decision
         terms = _weighted_terms(_clean_for_matching(answer))
@@ -1319,11 +1321,22 @@ def _normalize_value(value: str) -> str:
     return re.sub(r"[\s,，]", "", value).lower()
 
 
+def _expand_aliases(answer: str, hits: Sequence[RetrievalHit]) -> str:
+    """Score a verified, unambiguous abbreviation against its full cited title."""
+    for name in set(mentions(answer)):
+        titles = {h.title for h in hits if matches(name, h.title)}
+        if len(titles) == 1 and name not in titles:
+            answer = answer.replace(name, titles.pop())
+    return answer
+
+
 def _searchable_text(hit: RetrievalHit) -> str:
     metadata_values = [
         str(value)
-        for value in hit.metadata.values()
-        if isinstance(value, (str, int, float)) and not isinstance(value, bool)
+        for key, value in hit.metadata.items()
+        if key not in {"chunk_index", "attachment_id"}
+        and isinstance(value, (str, int, float))
+        and not isinstance(value, bool)
     ]
     return "\n".join((hit.title, hit.content, *metadata_values))
 

@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from datetime import date
 
 from app.rag.requirements import (
+    deadline_quote,
     generic_scope,
     predicate,
     scope_requested,
@@ -66,7 +67,7 @@ class GroundingService:
             reasons.append("conflicting_evidence")
         outdated, outdated_ids = self._detect_outdated(eligible)
         citations = tuple(
-            self._citation(hit, commencement)
+            self._citation(hit, commencement, predicate(query))
             for hit in eligible
             if hit.chunk_id not in outdated_ids
         )
@@ -97,7 +98,9 @@ class GroundingService:
             eligible = official_eligible
         return eligible, reasons
 
-    def _citation(self, hit: RetrievalHit, commencement: bool = False) -> Citation:
+    def _citation(
+        self, hit: RetrievalHit, commencement: bool = False, question: str = ""
+    ) -> Citation:
         quote = re.sub(r"\s+", " ", hit.content).strip()[: self.quote_chars]
         if commencement and (timing := policy_timing(hit)).supported:
             # Preserve the exact normalized source span (including spaces).
@@ -107,6 +110,8 @@ class GroundingService:
             quote = normalized[offsets[start] : offsets[start + len(timing.quote) - 1] + 1][
                 : self.quote_chars
             ]
+        elif not commencement:
+            quote = deadline_quote(question, hit, quote)
         metadata = hit.metadata
         return Citation(
             document_id=hit.document_id,

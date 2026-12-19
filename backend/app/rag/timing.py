@@ -13,6 +13,7 @@ from app.policy_intelligence.extraction import (
     parse_calendar_date,
 )
 from app.policy_intelligence.identity import document_number_key, document_number_mentions
+from app.rag.policy_names import matches, mentions
 from app.retrieval import RetrievalHit
 
 
@@ -84,7 +85,9 @@ def _subject_clause(sentence: str, title: str) -> str | None:
 _ARTICLE = re.compile(r"^第[一二三四五六七八九十百零〇0-9]+条")
 _NAMED = re.compile(r"《([^》]+)》")
 _CESSATION = re.compile(r"废止|失效|作废|撤销|暂缓|延期|延后|推迟|暂停|中止|延至|顺延")
-_INCIDENTAL = re.compile(r"受理|补贴资格|申请资格|申报|项目|活动|处罚|期限届满|期满")
+_INCIDENTAL = re.compile(
+    r"截止|截至|申请期限|受理|补贴资格|申请资格|申报|项目|活动|处罚|期限届满|期满"
+)
 _CHANGE = re.compile(r"改为|调整|变更|修改|修订|顺延|改至|更正")
 _RELATED_TITLE = re.compile(r"关于|通知|解释|修订|延期|废止|决定|解读")
 
@@ -122,7 +125,9 @@ def _restricted(parts: list[str]) -> bool:
     for part in parts:
         if _CESSATION.search(part) or (_STOP.search(part) and _EVENT.search(part)):
             return True
-        if event and _CONDITION.search(part):
+        if event and (
+            _CONDITION.search(part) or (_EVENT_FIELD.search(part) and _CHANGE.search(part))
+        ):
             return True
     return False
 
@@ -160,12 +165,12 @@ def _references(part: str, target: RetrievalHit) -> bool:
     keys = {m.key for m in document_number_mentions(part) if m.key}
     if number and keys:
         return number in keys
-    names = _NAMED.findall(part)
+    names = list(mentions(part))
+    if re.search(re.escape(target.title) + r"(?:实施细则|配套办法|指南|附件)", part):
+        return False
     if names:
-        return target.title in names
-    return target.title in part and not re.search(
-        re.escape(target.title) + r"(?:实施细则|配套办法|指南|附件)", part
-    )
+        return any(matches(name, target.title) for name in names)
+    return target.title in part
 
 
 def _changes_event(part: str, timing: Timing) -> bool:
@@ -195,46 +200,98 @@ def _compatible_target(notice: RetrievalHit, target: RetrievalHit) -> bool:
     return True
 
 
-_CONTINUATION = re.compile(
-    r"^(?:[一二三四五六七八九十\d]+、|[（(][一二三四五六七八九十\d]+[）)])?"
-    r"(?:该|上述|前述)(?:办法|规定|政策|文件|细则|条例|方案|通知)"
+_ITEM = re.compile(
+    r"^(?:第?[一二三四五六七八九十\d]+[、.项条]|[（(][一二三四五六七八九十\d]+[）)])"
 )
+_CONTINUATION = re.compile(
+    r"^(?:该|上述|前述|此)(?:实施)?(?:办法|规定|政策|文件|细则|条例|方案|通知|措施|决定)"
+)
+_INTRO = re.compile(r"如下|调整|修订|变更|修改|更正|有关事项|[:：]$")
+_EVENT_FIELD = re.compile(r"(?:施行|实施|生效|执行|实行)(?:日期|时间|期限)")
 
 
-def _has_intro(notice: RetrievalHit, target: RetrievalHit, context: Sequence[RetrievalHit]) -> bool:
-    """A matching list introduction can veto, never establish, a date across chunks."""
-    if not _CONTINUATION.match(notice.content.lstrip()):
+def _notice_group(hit: RetrievalHit) -> tuple[object, ...]:
+    return (
+        hit.document_id,
+        hit.title,
+        hit.metadata.get("document_version"),
+        hit.metadata.get("attachment_id"),
+    )
+
+
+def _position(hit: RetrievalHit) -> int | None:
+    index = hit.metadata.get("chunk_index")
+    return index if type(index) is int and index >= 0 else None
+
+
+def _parts(content: str) -> Iterator[str]:
+    for raw in re.split(r"[。；;！？\n]", re.sub(r"[ \t\r]+", "", content)):
+        if raw:
+            yield _ITEM.sub("", raw)
+
+
+def _binding(part: str, target: RetrievalHit) -> bool | None:
+    """None preserves the current topic. A different named policy resets it."""
+    if list(mentions(part)) or document_number_mentions(part) or target.title in part:
+        return _references(part, target)
+    if _SELF.match(part):
         return False
-    for other in context:
-        if (
-            other.document_id != notice.document_id
-            or other.title != notice.title
-            or other.chunk_id == notice.chunk_id
-            or other.metadata.get("document_version") != notice.metadata.get("document_version")
-            or not _compatible_target(other, target)
-        ):
-            continue
-        intro = re.split(r"[。；;！？\n]", other.content.strip())[-1]
-        if intro.endswith(("：", ":")) and _references(intro, target):
-            return True
-    return False
+    return None
 
 
-def _notice_parts(content: str, target: RetrievalHit, named: bool, previous: bool) -> Iterator[str]:
-    """Resolve explicit back-references against the preceding local policy subject."""
-    for raw in re.split(r"[。；;！？\n]", content):
-        sentence = re.sub(r"\s+", "", raw)
-        if not sentence:
-            continue
-        bound = previous if _CONTINUATION.match(sentence) else named
+def _last_intro(hit: RetrievalHit, target: RetrievalHit) -> bool | None:
+    last = None
+    for sentence in _parts(hit.content):
         for part in re.split(r"[，,]", sentence):
-            if _NAMED.search(part) or document_number_mentions(part) or target.title in part:
-                bound = _references(part, target)
-            elif part.startswith("本通知") or (_SELF.match(part) and not named):
+            if (owner := _binding(part, target)) is not None:
+                last = owner and bool(_INTRO.search(sentence))
+    return last
+
+
+def _prior_subject(
+    notice: RetrievalHit, target: RetrievalHit, context: Sequence[RetrievalHit]
+) -> bool | None:
+    """Read the most recent introduction in source order, independent of retrieval rank.
+
+    Legacy snapshots may lack offsets. Only an unambiguous list introduction can
+    then veto a date. No inferred link can establish a replacement date.
+    """
+    index = _position(notice)
+    topics: list[tuple[int, bool]] = []
+    for other in context:
+        if other.chunk_id == notice.chunk_id or _notice_group(other) != _notice_group(notice):
+            continue
+        pos = _position(other)
+        if index is not None and (pos is None or pos >= index):
+            continue
+        if not _compatible_target(other, target):
+            continue
+        if (owner := _last_intro(other, target)) is not None:
+            topics.append((pos or 0, owner))
+    if not topics:
+        return None
+    if index is None:
+        return all(bound for _, bound in topics)
+    return max(topics, key=lambda item: item[0])[1]
+
+
+def _notice_parts(content: str, target: RetrievalHit, named: bool, topic: bool) -> Iterator[str]:
+    """Distinguish a standing topic from the subject of an individual assertion."""
+    for sentence in _parts(content):
+        bound = named or (
+            topic and bool(_CONTINUATION.match(sentence) or _EVENT_FIELD.match(sentence))
+        )
+        for part in re.split(r"[，,]", sentence):
+            owner = _binding(part, target)
+            if owner is not None:
+                bound = topic = owner
+                named = False
+            elif _CONTINUATION.match(part):
+                bound = topic
+            if _INCIDENTAL.search(part) and not _EVENT.search(part):
                 bound = False
             if bound:
                 yield part
-        previous = bound
 
 
 def _notice_conflicts(
@@ -247,10 +304,11 @@ def _notice_conflicts(
     named = bool(_RELATED_TITLE.search(title) and _references(title, target))
     if named and _changes_event(title.replace(target.title, ""), timing):
         return True
-    previous = named or _has_intro(notice, target, context)
+    prior = _prior_subject(notice, target, context)
+    topic = named if prior is None else prior
     return any(
         _changes_event(part.replace(target.title, ""), timing)
-        for part in _notice_parts(notice.content, target, named, previous)
+        for part in _notice_parts(notice.content, target, named and prior is None, topic)
     )
 
 
