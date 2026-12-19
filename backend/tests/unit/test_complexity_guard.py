@@ -6,6 +6,7 @@ import ast
 import hashlib
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -485,14 +486,26 @@ def test_a_planted_standard_module_cannot_replace_the_guards_imports(
     (dev / f"{planted}.py").write_text(
         "import sys\nprint('PLANTED')\nsys.exit(0)\n", encoding="utf-8"
     )
+    # A clean environment, as on the runner: pytest-cov's subprocess hook would
+    # otherwise start coverage in the child, and it imports json too.
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith(("COV_CORE", "COVERAGE", "PYTHON"))
+    }
     plain = subprocess.run(
-        [sys.executable, str(trusted), "check"], cwd=tmp_path, capture_output=True, text=True
+        [sys.executable, str(trusted), "check"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        env=env,
     )
     isolated = subprocess.run(
         [sys.executable, "-I", "-B", str(trusted), "check"],
         cwd=tmp_path,
         capture_output=True,
         text=True,
+        env=env,
     )
     assert "PLANTED" in plain.stdout and plain.returncode == 0  # the hole being closed
     assert "PLANTED" not in isolated.stdout and isolated.returncode != 0
