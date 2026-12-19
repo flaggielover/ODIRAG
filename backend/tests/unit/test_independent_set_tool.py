@@ -2072,3 +2072,126 @@ def test_python_api_outputs_carry_no_private_id(
     )
     text = json.dumps(report.as_dict(), ensure_ascii=False)
     assert report.errors and PRIVATE not in text and "item[" in text
+
+
+# Round 8 (Codex 7874382946): the object read is the object written ---------------------
+
+
+def _first(parts: dict[str, Any], field_name: str) -> int:
+    return next(
+        i for i, item in enumerate(parts["sealed"]) if getattr(item, field_name) is not None
+    )
+
+
+def _coerced_item(parts: dict[str, Any], name: str, make: Any) -> list[BenchmarkItem]:
+    sealed = list(parts["sealed"])
+    index = _first(parts, name)
+    sealed[index] = sealed[index].model_copy(update={name: make(getattr(sealed[index], name))})
+    return sealed
+
+
+def _coerced_note(parts: dict[str, Any], make: Any) -> list[BenchmarkItem]:
+    sealed = list(parts["sealed"])
+    index = next(i for i, item in enumerate(sealed) if item.annotations)
+    row = sealed[index]
+    sealed[index] = row.model_copy(
+        update={"annotations": [make(row.annotations[0]), *row.annotations[1:]]}
+    )
+    return sealed
+
+
+def _note_field(name: str, make: Any) -> Any:
+    return lambda note: note.model_copy(update={name: make(getattr(note, name))})
+
+
+# Values that validation would quietly coerce into the declared type.
+COERCED = {
+    "should_refuse_str": lambda p: _coerced_item(p, "should_refuse", lambda v: str(v).lower()),
+    "should_refuse_int": lambda p: _coerced_item(p, "should_refuse", int),
+    "question_type_value": lambda p: _coerced_item(p, "question_type", lambda v: v.value),
+    "split_value": lambda p: _coerced_item(p, "split", lambda v: v.value),
+    "provenance_value": lambda p: _coerced_item(p, "provenance", lambda v: v.value),
+    "status_value": lambda p: _coerced_item(p, "status", lambda v: v.value),
+    "behavior_value": lambda p: _coerced_item(p, "expected_behavior", lambda v: v.value),
+    "phenomena_value": lambda p: _coerced_item(
+        p, "phenomena", lambda v: [x.value for x in v] or ["multi_hop"]
+    ),
+    "note_as_dict": lambda p: _coerced_note(p, lambda note: note.model_dump()),
+    "note_refuse_int": lambda p: _coerced_note(p, _note_field("should_refuse", int)),
+    "note_time_str": lambda p: _coerced_note(
+        p, _note_field("annotated_at", lambda v: (v or datetime(2026, 8, 1)).isoformat())
+    ),
+}
+
+
+@pytest.mark.parametrize("name", sorted(COERCED))
+def test_a_value_validation_would_coerce_is_refused_before_any_formal_flag(
+    tmp_path: Path, formal_parts: dict[str, Any], name: str
+) -> None:
+    items = COERCED[name](formal_parts)
+    # identity: a StrEnum compares equal to its .value, so == would not find it
+    bad = next(a for a, b in zip(items, formal_parts["sealed"], strict=True) if a is not b)
+    found = ihs.item_contract_problems([bad])
+    assert found and "not of the type the schema declares" in found[0]
+    assert PRIVATE not in " ".join(found)
+    with pytest.raises(ValueError):
+        ihs.seal([bad])
+    with pytest.raises(ValueError):
+        _build(formal_parts, items=items)
+    report = ihs.Report()
+    ihs.check_items(
+        items,
+        report,
+        authors={},
+        exposed_documents=set(),
+        exposed_questions=[],
+        cutoff=None,
+        near_duplicate=0.6,
+        plan=None,
+    )
+    assert "json" in _checks(report)
+    published = _build(formal_parts)
+    assert ihs.verify(items, published, formal_parts["salts"])
+    # Read back, the coerced value is the original one again: the file verifies. Only the
+    # schema's writer warns here; every tool entry above is silent (run with -W error).
+    path = tmp_path / "items.jsonl"
+    with pytest.warns(UserWarning, match="serializer"):
+        path.write_text(ihs.items_to_jsonl(items), encoding="utf-8")
+    loaded = ihs.read_items(path, ihs.Report())
+    assert ihs.verify(loaded, published, formal_parts["salts"]) == []
+
+
+def test_whatever_the_api_accepts_verifies_again_after_a_file_round_trip(
+    tmp_path: Path, formal_parts: dict[str, Any]
+) -> None:
+    """The property behind Round 8: a commitment the API grants must hold for the file
+    the project's own writer produces from the same items."""
+
+    published = _build(formal_parts)
+    assert published["formal_acceptance"] is True
+    path = tmp_path / "items.jsonl"
+    path.write_text(ihs.items_to_jsonl(formal_parts["sealed"]), encoding="utf-8")
+    report = ihs.Report()
+    loaded = ihs.read_items(path, report)
+    assert not report.errors and len(loaded) == len(formal_parts["sealed"])
+    assert ihs.verify(loaded, published, formal_parts["salts"]) == []
+
+
+@pytest.mark.parametrize("value", ITEM_FIELD_WRONG, ids=[repr(v) for v in ITEM_FIELD_WRONG])
+@pytest.mark.parametrize(
+    "name", ["should_refuse", "question_type", "split", "status", "annotations"]
+)
+def test_an_item_the_api_accepts_survives_the_file_round_trip(
+    tmp_path: Path, formal_parts: dict[str, Any], name: str, value: Any
+) -> None:
+    sealed = list(formal_parts["sealed"])
+    bad = sealed[0].model_copy(update={name: value})
+    if ihs.item_contract_problems([bad]):
+        return
+    path = tmp_path / "one.jsonl"
+    path.write_text(ihs.items_to_jsonl([bad]), encoding="utf-8")
+    report = ihs.Report()
+    (loaded,) = ihs.read_items(path, report)
+    assert not report.errors
+    salts = {bad.item_id: formal_parts["salts"][bad.item_id]}
+    assert ihs.item_digest(loaded, salts[bad.item_id]) == ihs.item_digest(bad, salts[bad.item_id])

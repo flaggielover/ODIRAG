@@ -73,7 +73,7 @@ from itertools import combinations
 from pathlib import Path
 from typing import Any, NoReturn
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from app.benchmark.schema import (
     BenchmarkItem,
@@ -392,10 +392,51 @@ def _item_problem(item: BenchmarkItem) -> str | None:
     if found := _dump_problem(dump, "item"):
         return found
     try:
-        BenchmarkItem.model_validate(item.model_dump(mode="python", warnings=False))
+        valid = BenchmarkItem.model_validate(
+            item.model_dump(mode="python", warnings=False)
+        )
     except ValidationError as exc:
         return f"does not satisfy the item schema ({exc.error_count()} errors)"
+    if where := _drift(item, valid, "item"):
+        # Validation would coerce the value ("false" or 0 to False, an enum's .value to
+        # the enum, a dict to an Annotation). The tool reads the object it was given,
+        # while a written file holds the coerced one, so the two must already agree.
+        return f"{where} is not of the type the schema declares"
     return None
+
+
+def _drift(given: Any, valid: Any, path: str) -> str | None:
+    """The first place where ``given`` differs in type or value from its validated copy.
+
+    Only schema field names and list positions are shown: a dict key may be private, so
+    it is never echoed."""
+
+    if type(given) is not type(valid):
+        return path
+    if isinstance(given, BaseModel):
+        if set(vars(given)) != set(vars(valid)):
+            return path
+        for name in type(given).model_fields:
+            if where := _drift(
+                getattr(given, name), getattr(valid, name), f"{path}.{name}"
+            ):
+                return where
+        return None
+    if isinstance(given, dict):
+        if list(given) != list(valid):
+            return path
+        for key in given:
+            if where := _drift(given[key], valid[key], f"{path}.<key>"):
+                return where
+        return None
+    if isinstance(given, (list, tuple)):
+        if len(given) != len(valid):
+            return path
+        for index, (one, other) in enumerate(zip(given, valid, strict=True)):
+            if where := _drift(one, other, f"{path}[{index}]"):
+                return where
+        return None
+    return None if given == valid else path
 
 
 def _dump_problem(value: Any, path: str) -> str | None:
