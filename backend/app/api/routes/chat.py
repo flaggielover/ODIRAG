@@ -3,10 +3,11 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Query, Request, Response
 
 from app.config import Settings
 from app.dependencies import (
+    AdminUser,
     CurrentUser,
     DatabaseSession,
     get_app_settings,
@@ -30,6 +31,7 @@ from app.schemas.chat import (
 from app.schemas.observability import AnswerLineageResponse
 from app.services.chat import ChatAnswer, ChatService
 from app.services.observability import LineageService
+from app.services.starters import StarterCache, StarterPage
 
 router = APIRouter(prefix="/chat", tags=["chat"])
 
@@ -87,6 +89,15 @@ async def chat(
     except ValueError as exc:
         raise AppError("INVALID_CHAT_REQUEST", str(exc), status_code=422) from exc
     return _response(result)
+
+
+@router.get("/starters")
+async def chat_starters(
+    request: Request, response: Response, _admin: AdminUser, session: DatabaseSession
+) -> StarterPage:
+    response.headers["Cache-Control"] = "private, no-store"
+    cache: StarterCache = request.app.state.starters
+    return await cache.read(session)
 
 
 @router.get("/traces", response_model=list[QueryTraceResponse])

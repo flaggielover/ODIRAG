@@ -9,6 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.router import api_router
 from app.api.routes import health, prometheus
+from app.api.routes.chat import get_chat_service
 from app.config import Settings, get_settings
 from app.database.session import DatabaseManager
 from app.errors import register_error_handlers
@@ -23,6 +24,7 @@ from app.rate_limit import (
 from app.repositories.users import UserRepository
 from app.runtime import build_application_runtime
 from app.services.auth import AuthService
+from app.services.starters import StarterCache
 
 
 def create_app(
@@ -48,6 +50,14 @@ def create_app(
     )
     metrics_registry.attach_database_engine(database_manager.async_engine.sync_engine)
 
+    starters = StarterCache(
+        database_manager,
+        application_runtime,
+        app_settings,
+        lambda session: get_chat_service(session, app_settings, application_runtime),
+        metrics_registry.prometheus_registry,
+    )
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         logger = structlog.get_logger(__name__)
@@ -69,6 +79,7 @@ def create_app(
             )
             yield
         finally:
+            await starters.close()
             await application_runtime.close()
             try:
                 await rate_limiter.close()
@@ -90,6 +101,7 @@ def create_app(
     app.state.metrics = metrics_registry
     app.state.rate_limiter = rate_limiter
     app.state.runtime = application_runtime
+    app.state.starters = starters
 
     app.add_middleware(
         CORSMiddleware,

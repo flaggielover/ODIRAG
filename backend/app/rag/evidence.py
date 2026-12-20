@@ -6,6 +6,20 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from app.rag.policy_names import Identity, matches, mentions
+from app.rag.requirements import (
+    Requirement,
+    answer_complete,
+    fact_in_body,
+    generic_scope,
+    normalize_recipient,
+    predicate,
+    quantity_patterns,
+    requirements,
+    scope_requested,
+    separate_qualification,
+)
+from app.rag.timing import asks_effective_date, timing_conflict
 from app.retrieval import RetrievalHit
 
 _ANSWER_CLAIM_SEPARATOR = re.compile(r"[。！？!?；;\n]+")
@@ -38,6 +52,19 @@ _CONTACT_EVIDENCE = re.compile(
     re.IGNORECASE,
 )
 _LIST_EVIDENCE = re.compile(r"(?:^|\n)\s*(?:\d+[.、]|[（(][一二三四五六七八九十\d]+[)）])|、")
+
+# Formatting-only requests must match the whole clause. A requested fact, legal
+# basis, article number or other qualification must still pass the gate.
+_CITATION_ONLY = re.compile(
+    r"(?:请|并请|并)?(?:引用|附上|标注|注明|提供|给出)(?:相应|对应)?"
+    r"(?:原文(?:引用|依据)?|出处|来源|引用|原文出处)"
+)
+_DATE_CITATION = re.compile(
+    r"(?:并|请)?(?:引用|指出|提供|注明)(?:该|上述)?日期的(?:依据|出处|原文)"
+)
+_SCOPE_CITATION = re.compile(r"(?:并|请)?引用(?:关于)?(?:适用条件|适用范围|适用对象)的原文")
+_DATE_REQUEST = re.compile(r"什么时候|何时|日期|时间")
+
 
 _QUESTION_PHRASES = tuple(
     sorted(
@@ -274,7 +301,11 @@ class EvidenceSufficiencyGate:
                 (),
                 (_clean_display(query),),
             )
-        assessments = tuple(self._assess_aspect(aspect, unique_hits) for aspect in aspects)
+        assessments = tuple(
+            self._assess_aspect(req.question, req.hits, unique_hits)
+            for group in _groups(query, unique_hits)
+            for req in group
+        )
         unsupported = tuple(item.aspect for item in assessments if not item.supported)
         supported_ids = tuple(
             dict.fromkeys(
@@ -326,6 +357,12 @@ class EvidenceSufficiencyGate:
                 (),
                 citation_decision.unsupported_aspects,
             )
+        groups = _groups(query, cited_hits)
+        subjects = {req.subject for group in groups for req in group if req.subject}
+        if not all(answer_complete(group, answer, subjects=subjects) for group in groups):
+            return EvidenceSufficiencyDecision(
+                False, 0.0, "answer_missing_required_facts", (), (_clean_display(query),)
+            )
         evidence_text = "\n".join(_searchable_text(hit) for hit in cited_hits).lower()
         evidence_or_query = f"{evidence_text}\n{query.lower()}"
         relation_failure = next(
@@ -344,38 +381,8 @@ class EvidenceSufficiencyGate:
                 (),
                 (relation_failure,),
             )
-        scope_target = _scope_target(answer)
-        if scope_target and not any(
-            _scope_supported(answer, _searchable_text(hit).lower()) for hit in cited_hits
-        ):
-            return EvidenceSufficiencyDecision(
-                False,
-                0.0,
-                "answer_contains_unsupported_scope_target",
-                (),
-                (scope_target,),
-            )
-        if scope_target:
-            answer_polarity = _scope_polarity(answer, scope_target)
-            evidence_polarities = {
-                polarity
-                for hit in cited_hits
-                if (polarity := _scope_polarity(_searchable_text(hit).lower(), scope_target)) != 0
-            }
-            unsupported_negative = answer_polarity == -1 and -1 not in evidence_polarities
-            contradictory_polarity = (
-                answer_polarity != 0
-                and bool(evidence_polarities)
-                and answer_polarity not in evidence_polarities
-            )
-            if unsupported_negative or contradictory_polarity:
-                return EvidenceSufficiencyDecision(
-                    False,
-                    0.0,
-                    "answer_contains_unsupported_scope_polarity",
-                    (),
-                    (scope_target,),
-                )
+        if decision := _scope_failure(answer, cited_hits):
+            return decision
         if not _answer_shape_supported(query, answer.lower()):
             return EvidenceSufficiencyDecision(
                 False,
@@ -397,29 +404,9 @@ class EvidenceSufficiencyGate:
                 (),
                 unsupported_values,
             )
-        for claim in _answer_claims(answer):
-            if _is_dependent_meta_claim(claim):
-                continue
-            claim_terms = _weighted_terms(_clean_for_matching(claim))
-            if not claim_terms:
-                continue
-            claim_overlap = _coverage(claim_terms, evidence_text)
-            claim_matches = sum(
-                1 for term in claim_terms if len(term) >= 2 and term in evidence_text
-            )
-            if (
-                claim_overlap < self.minimum_answer_overlap
-                and not (_shared_relation(query, claim, evidence_text) and claim_matches >= 1)
-                and not _identifier_claim_supported(query, claim, evidence_text)
-                and not _progression_claim_supported(claim, evidence_text)
-            ):
-                return EvidenceSufficiencyDecision(
-                    False,
-                    _bounded(claim_overlap),
-                    "answer_contains_unsupported_claim",
-                    (),
-                    (_clean_display(claim),),
-                )
+        answer = _expand_aliases(answer, cited_hits)
+        if decision := self._unsupported_claim(query, answer, evidence_text):
+            return decision
         terms = _weighted_terms(_clean_for_matching(answer))
         overlap = _coverage(terms, evidence_text)
         shared_relation = _shared_relation(query, answer, evidence_text)
@@ -444,18 +431,69 @@ class EvidenceSufficiencyGate:
             (),
         )
 
+    def _unsupported_claim(
+        self, query: str, answer: str, evidence_text: str
+    ) -> EvidenceSufficiencyDecision | None:
+        """Check each independent claim before applying the overall overlap threshold."""
+        for claim in _answer_claims(answer):
+            if _is_dependent_meta_claim(claim):
+                continue
+            claim_terms = _weighted_terms(_clean_for_matching(claim))
+            if not claim_terms:
+                continue
+            claim_overlap = _coverage(claim_terms, evidence_text)
+            claim_matches = sum(
+                1 for term in claim_terms if len(term) >= 2 and term in evidence_text
+            )
+            if (
+                claim_overlap < self.minimum_answer_overlap
+                and not (_shared_relation(query, claim, evidence_text) and claim_matches >= 1)
+                and not _identifier_claim_supported(query, claim, evidence_text)
+                and not _progression_claim_supported(claim, evidence_text)
+            ):
+                return EvidenceSufficiencyDecision(
+                    False,
+                    _bounded(claim_overlap),
+                    "answer_contains_unsupported_claim",
+                    (),
+                    (_clean_display(claim),),
+                )
+        return None
+
     def _assess_aspect(
         self,
         aspect: str,
         hits: Sequence[RetrievalHit],
+        context: Sequence[RetrievalHit],
     ) -> _AspectAssessment:
+        """Score direct facts only after checking vetoes in the full context."""
+        question = predicate(aspect)
+        if _relation_failure(aspect, "") and not any(
+            _relation_failure(aspect, _searchable_text(hit).lower()) is None for hit in hits
+        ):
+            return _AspectAssessment(aspect, False, 0.0, "evidence_missing_required_relation", ())
+        if asks_effective_date(question) and timing_conflict(hits, context):
+            return _AspectAssessment(aspect, False, 0.0, "conflicting_evidence", ())
+        candidates = hits
+        hits = tuple(hit for hit in hits if fact_in_body(question, hit))
+        if not hits:
+            return _AspectAssessment(
+                aspect, False, 0.0, "evidence_missing_required_answer_shape", ()
+            )
+        # A bare field question has no named subject. Normalize the field only
+        # when a single document supplies an explicit recipient construction.
+        bare_scope = generic_scope(aspect) and len({h.document_id for h in hits}) == 1
         cleaned = _clean_for_matching(aspect)
         terms = _weighted_terms(cleaned)
         if not terms:
             return _AspectAssessment(aspect, False, 0.0, "query_aspect_has_no_anchor", ())
         combined = "\n".join(_searchable_text(hit) for hit in hits).lower()
         answer_text = "\n".join(f"{hit.title}\n{hit.content}" for hit in hits).lower()
-        confidence = _coverage(terms, combined)
+        lexical_text = combined
+        if bare_scope:
+            terms = _weighted_terms("适用对象")
+            lexical_text = normalize_recipient(combined)
+        confidence = _coverage(terms, lexical_text)
         if _requires_fail_closed_query(aspect):
             return _AspectAssessment(
                 aspect,
@@ -464,36 +502,10 @@ class EvidenceSufficiencyGate:
                 "evidence_constraint_mismatch",
                 (),
             )
-        relation_required = _relation_failure(aspect, "") is not None
-        relation_hits = tuple(
-            hit for hit in hits if _relation_failure(aspect, _searchable_text(hit).lower()) is None
-        )
-        if relation_required and not relation_hits:
-            return _AspectAssessment(
-                aspect,
-                False,
-                confidence,
-                "evidence_missing_required_relation",
-                (),
-            )
-        scope_target = _scope_target(aspect)
-        scope_hits = tuple(
-            hit for hit in hits if _scope_supported(aspect, _searchable_text(hit).lower())
-        )
-        if scope_target and not scope_hits:
-            return _AspectAssessment(
-                aspect,
-                False,
-                confidence,
-                "evidence_missing_required_scope_target",
-                (),
-            )
-        constraint_hits = tuple(
-            hit
-            for hit in hits
-            if (not relation_required or hit in relation_hits)
-            and (not scope_target or hit in scope_hits)
-        )
+        constrained = _matching_evidence(aspect, hits, confidence)
+        if isinstance(constrained, _AspectAssessment):
+            return constrained
+        constraint_hits = constrained
         constraint_text = "\n".join(
             _searchable_text(hit) for hit in (constraint_hits or hits)
         ).lower()
@@ -511,7 +523,7 @@ class EvidenceSufficiencyGate:
                 "evidence_missing_required_answer_shape",
                 (),
             )
-        strong_matches = _strong_match_count(terms, combined)
+        strong_matches = _strong_match_count(terms, lexical_text)
         if confidence < self.minimum_confidence or strong_matches == 0:
             return _AspectAssessment(
                 aspect,
@@ -520,15 +532,9 @@ class EvidenceSufficiencyGate:
                 "insufficient_evidence_relevance",
                 (),
             )
-        supporting_ids: list[str] = []
-        total_weight = sum(terms.values()) or 1.0
-        for hit in constraint_hits or hits:
-            text = _searchable_text(hit).lower()
-            contribution = (
-                sum(weight for term, weight in terms.items() if term in text) / total_weight
-            )
-            if contribution >= self.minimum_hit_contribution and _strong_match_count(terms, text):
-                supporting_ids.append(hit.chunk_id)
+        supporting_ids = self._supporting_ids(question, constraint_hits or hits, terms, bare_scope)
+        if scope_requested(question) and _missing_scope_context(candidates, supporting_ids):
+            return _AspectAssessment(aspect, False, confidence, "incomplete_scope_evidence", ())
         if not supporting_ids:
             return _AspectAssessment(
                 aspect,
@@ -545,8 +551,138 @@ class EvidenceSufficiencyGate:
             tuple(supporting_ids),
         )
 
+    def _supporting_ids(
+        self, question: str, hits: Sequence[RetrievalHit], terms: dict[str, float], bare_scope: bool
+    ) -> list[str]:
+        """Return only chunks that individually meet the contribution and quantity rules."""
+        supporting_ids: list[str] = []
+        for hit in hits:
+            text = _searchable_text(hit).lower()
+            if bare_scope:
+                text = normalize_recipient(text)
+            contribution = _coverage(terms, text)
+            # A second policy mentioning only "最高" must not supply its own amount.
+            if "多少" in question and (
+                not _answer_shape_supported(question, hit.content)
+                or contribution < self.minimum_confidence
+            ):
+                continue
+            if contribution >= self.minimum_hit_contribution and _strong_match_count(terms, text):
+                supporting_ids.append(hit.chunk_id)
+        return supporting_ids
 
-def _query_aspects(query: str) -> tuple[str, ...]:
+
+def _matching_evidence(
+    aspect: str, hits: Sequence[RetrievalHit], confidence: float
+) -> tuple[RetrievalHit, ...] | _AspectAssessment:
+    """Intersect relation and scope evidence or identify the failed constraint."""
+    relation_required = _relation_failure(aspect, "") is not None
+    relation_hits = tuple(
+        hit for hit in hits if _relation_failure(aspect, _searchable_text(hit).lower()) is None
+    )
+    if relation_required and not relation_hits:
+        return _AspectAssessment(
+            aspect,
+            False,
+            confidence,
+            "evidence_missing_required_relation",
+            (),
+        )
+    scope_target = _scope_target(aspect)
+    scope_hits = tuple(
+        hit for hit in hits if _scope_supported(aspect, _searchable_text(hit).lower())
+    )
+    if scope_target and not scope_hits:
+        return _AspectAssessment(
+            aspect,
+            False,
+            confidence,
+            "evidence_missing_required_scope_target",
+            (),
+        )
+    constraint_hits = tuple(
+        hit
+        for hit in hits
+        if (not relation_required or hit in relation_hits)
+        and (not scope_target or hit in scope_hits)
+    )
+    return constraint_hits
+
+
+def _missing_scope_context(pool: Sequence[RetrievalHit], ids: list[str]) -> bool:
+    """A separated limitation must not disappear during per-hit relevance filtering."""
+    documents = {h.document_id for h in pool if h.chunk_id in ids}
+    return any(
+        h.document_id in documents and h.chunk_id not in ids and separate_qualification(h.content)
+        for h in pool
+    )
+
+
+def _scope_failure(
+    answer: str, cited_hits: Sequence[RetrievalHit]
+) -> EvidenceSufficiencyDecision | None:
+    scope_target = _scope_target(answer)
+    if scope_target and not any(
+        _scope_supported(answer, _searchable_text(hit).lower()) for hit in cited_hits
+    ):
+        return EvidenceSufficiencyDecision(
+            False,
+            0.0,
+            "answer_contains_unsupported_scope_target",
+            (),
+            (scope_target,),
+        )
+    if scope_target:
+        answer_polarity = _scope_polarity(answer, scope_target)
+        evidence_polarities = {
+            polarity
+            for hit in cited_hits
+            if (polarity := _scope_polarity(_searchable_text(hit).lower(), scope_target)) != 0
+        }
+        unsupported_negative = answer_polarity == -1 and -1 not in evidence_polarities
+        contradictory_polarity = (
+            answer_polarity != 0
+            and bool(evidence_polarities)
+            and answer_polarity not in evidence_polarities
+        )
+        if unsupported_negative or contradictory_polarity:
+            return EvidenceSufficiencyDecision(
+                False,
+                0.0,
+                "answer_contains_unsupported_scope_polarity",
+                (),
+                (scope_target,),
+            )
+    return None
+
+
+def _groups(query: str, hits: Sequence[RetrievalHit]) -> list[list[Requirement]]:
+    groups = []
+    previous = None
+    for aspect in _query_aspects(query):
+        group = requirements(aspect, hits)
+        if previous and len(group) == 1 and not group[0].subject:
+            group = [Requirement(aspect, req.hits, req.subject) for req in previous]
+        if group[0].subject:
+            previous = group
+        groups.append(group)
+    return groups
+
+
+def constrained_query(query: str, hits: Sequence[RetrievalHit]) -> bool:
+    return any(
+        len(group) > 1
+        or any(
+            asks_effective_date(predicate(req.question))
+            or scope_requested(req.question)
+            or quantity_patterns(req.question)
+            for req in group
+        )
+        for group in _groups(query, hits)
+    )
+
+
+def _split_questions(query: str) -> list[str]:
     parts: list[str] = []
     start = 0
     book_title_depth = 0
@@ -561,7 +697,23 @@ def _query_aspects(query: str) -> tuple[str, ...]:
             start = index + 1
     if cleaned := _clean_display(query[start:]):
         parts.append(cleaned)
-    return tuple(parts)
+    return parts
+
+
+def _query_aspects(query: str) -> tuple[str, ...]:
+    aspects: list[str] = []
+    for part in _split_questions(query):
+        if _CITATION_ONLY.fullmatch(part):
+            continue
+        # A restatement of a scope question asks for a quote from the same
+        # evidence. Keep its terms and require an explicit scope cue in the body.
+        if aspects and _DATE_REQUEST.search(aspects[-1]) and _DATE_CITATION.fullmatch(part):
+            continue
+        if aspects and scope_requested(aspects[-1]) and _SCOPE_CITATION.fullmatch(part):
+            aspects[-1] += "，" + part
+        else:
+            aspects.append(part)
+    return tuple(aspects)
 
 
 def _answer_claims(answer: str) -> tuple[str, ...]:
@@ -622,14 +774,14 @@ def _strong_match_count(terms: dict[str, float], text: str) -> int:
 
 def _answer_shape_supported(aspect: str, evidence: str) -> bool:
     lowered = aspect.lower()
-    numeric_alternative = (
-        "数量" in lowered and "比例" in lowered and "编号" in lowered and "或" in lowered
-    )
+    evidence = re.sub(r"(?<=\d)\s+(?=[万亿元%％])", "", evidence)
+    numeric_alternative = all(term in lowered for term in ("数量", "比例", "编号", "或"))
     numeric_alternative_missing = (
         numeric_alternative and _QUANTITY_EVIDENCE.search(evidence) is None
     )
     date_missing = (
-        any(term in lowered for term in ("什么时候", "何时", "时间", "日期"))
+        not asks_effective_date(predicate(aspect))
+        and any(term in lowered for term in ("什么时候", "何时", "时间", "日期"))
         and _DATE_EVIDENCE.search(evidence) is None
     )
     percentage_missing = (
@@ -1169,11 +1321,26 @@ def _normalize_value(value: str) -> str:
     return re.sub(r"[\s,，]", "", value).lower()
 
 
+def _expand_aliases(answer: str, hits: Sequence[RetrievalHit]) -> str:
+    """Score a verified, unambiguous abbreviation against its full cited title."""
+    known = {h.title for h in hits}
+    for ref in set(mentions(answer, known)):
+        if ref.identity is not Identity.ENTITY:
+            continue
+        name = ref.name
+        titles = {h.title for h in hits if matches(name, h.title)}
+        if len(titles) == 1 and name not in titles:
+            answer = answer.replace(name, titles.pop())
+    return answer
+
+
 def _searchable_text(hit: RetrievalHit) -> str:
     metadata_values = [
         str(value)
-        for value in hit.metadata.values()
-        if isinstance(value, (str, int, float)) and not isinstance(value, bool)
+        for key, value in hit.metadata.items()
+        if key not in {"chunk_index", "attachment_id"}
+        and isinstance(value, (str, int, float))
+        and not isinstance(value, bool)
     ]
     return "\n".join((hit.title, hit.content, *metadata_values))
 

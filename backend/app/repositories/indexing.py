@@ -31,6 +31,8 @@ class IndexedChunkRecord:
     section_path: str | None
     section_title: str | None
     page_number: int | None
+    chunk_index: int | None = None
+    attachment_id: int | None = None
 
 
 class IndexRepository:
@@ -192,6 +194,8 @@ class IndexRepository:
                     Chunk.section_path,
                     Chunk.section_title,
                     Chunk.page_number,
+                    Chunk.chunk_index,
+                    Chunk.attachment_id,
                 )
                 .join(Document, Document.id == Chunk.document_id)
                 .outerjoin(Source, Source.id == Document.source_id)
@@ -223,6 +227,8 @@ class IndexRepository:
                 section_path=row[15],
                 section_title=row[16],
                 page_number=row[17],
+                chunk_index=row[18],
+                attachment_id=row[19],
             )
             for row in rows
         ]

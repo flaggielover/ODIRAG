@@ -270,6 +270,8 @@ class IndexingService:
             "document_number": document.document_number,
             "publish_date": (document.publish_date.isoformat() if document.publish_date else None),
             "document_version": document.version,
+            "chunk_index": chunk.chunk_index,
+            "attachment_id": chunk.attachment_id,
             "section_path": chunk.section_path,
             "section_title": chunk.section_title,
             "page_number": chunk.page_number,

@@ -22,6 +22,8 @@ class VectorPoint:
 
 
 class VectorStore(Protocol):
+    async def point_payloads(self, ids: list[str]) -> dict[str, dict[str, Any]]: ...
+
     async def collection_exists(self) -> bool: ...
 
     async def ensure_collection(self, dimensions: int) -> None: ...
@@ -90,6 +92,19 @@ class InMemoryVectorStore:
                 expected,
             )
         )
+
+    async def point_payloads(self, ids: list[str]) -> dict[str, dict[str, Any]]:
+        return {
+            key: {
+                **point.payload,
+                "document_id": point.document_id,
+                "content": point.content,
+                "title": point.title,
+                "source_url": point.source_url,
+            }
+            for key in ids
+            if (point := self._points.get(key)) is not None
+        }
 
     async def list_point_summaries(self) -> list[VectorPointSummary]:
         return sorted(
@@ -243,6 +258,18 @@ class QdrantVectorStore:
                 exact=True,
             )
             return int(response.count)
+        except Exception as exc:
+            raise ProviderUnavailableError("qdrant", str(exc)) from exc
+        finally:
+            await client.close()
+
+    async def point_payloads(self, ids: list[str]) -> dict[str, dict[str, Any]]:
+        client = self._client()
+        try:
+            points = await client.retrieve(
+                collection_name=self.collection_name, ids=ids, with_payload=True, with_vectors=False
+            )
+            return {str(point.id): dict(point.payload or {}) for point in points}
         except Exception as exc:
             raise ProviderUnavailableError("qdrant", str(exc)) from exc
         finally:

@@ -8,6 +8,7 @@ from typing import Literal, Protocol, TypeAlias
 import httpx
 
 from app.providers import ProviderResponseError, ProviderUnavailableError
+from app.starter_metrics import record_attempt, record_usage
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,6 +96,7 @@ class RemoteRerankProvider:
         owns_client = self._client is None
         client = self._client or httpx.AsyncClient(timeout=self.timeout_seconds)
         try:
+            record_attempt("rerank")
             response = await client.post(
                 f"{self.base_url}/rerank",
                 headers={"Authorization": f"Bearer {self.api_key}"},
@@ -119,6 +121,7 @@ class RemoteRerankProvider:
                 await client.aclose()
         try:
             payload = response.json()
+            record_usage("rerank", payload)
         except ValueError as exc:
             raise ProviderResponseError("remote_rerank", "invalid_json") from exc
         if not isinstance(payload, dict) or not isinstance(payload.get("results"), list):

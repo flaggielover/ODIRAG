@@ -4,6 +4,14 @@ import re
 from dataclasses import dataclass
 from datetime import date
 
+from app.rag.requirements import (
+    deadline_quote,
+    generic_scope,
+    predicate,
+    scope_requested,
+    scope_supported,
+)
+from app.rag.timing import asks_effective_date, policy_timing
 from app.retrieval.models import RetrievalHit
 
 
@@ -45,6 +53,36 @@ class GroundingService:
         self.refuse_on_conflict = refuse_on_conflict
 
     def assess(self, query: str, hits: list[RetrievalHit]) -> EvidenceDecision:
+        eligible, reasons = self._eligible(hits)
+        commencement = asks_effective_date(predicate(query))
+        if eligible and not any(
+            self._overlap(query, hit.content)
+            or (commencement and policy_timing(hit).supported)
+            or (generic_scope(query) and scope_supported(query, hit.content))
+            for hit in eligible
+        ):
+            reasons.append("question_not_covered")
+        conflicts = tuple(self._detect_conflicts(eligible))
+        if conflicts and self.refuse_on_conflict:
+            reasons.append("conflicting_evidence")
+        outdated, outdated_ids = self._detect_outdated(eligible)
+        citations = tuple(
+            self._citation(hit, commencement, predicate(query))
+            for hit in eligible
+            if hit.chunk_id not in outdated_ids
+        )
+        if scope_requested(predicate(query)) and _truncated_scope(eligible, citations):
+            reasons.append("incomplete_scope_citation")
+        return EvidenceDecision(
+            not reasons,
+            tuple(dict.fromkeys(reasons)),
+            conflicts,
+            tuple(outdated),
+            citations,
+        )
+
+    def _eligible(self, hits: list[RetrievalHit]) -> tuple[list[RetrievalHit], list[str]]:
+        """Apply score, source and count checks without dropping failure reasons."""
         eligible = [hit for hit in hits if hit.score >= self.minimum_score and hit.content.strip()]
         reasons: list[str] = []
         if len(eligible) < self.minimum_hits:
@@ -58,25 +96,22 @@ class GroundingService:
             if len(official_eligible) < self.minimum_hits:
                 reasons.append("official_source_required")
             eligible = official_eligible
-        if eligible and not any(self._overlap(query, hit.content) for hit in eligible):
-            reasons.append("question_not_covered")
-        conflicts = tuple(self._detect_conflicts(eligible))
-        if conflicts and self.refuse_on_conflict:
-            reasons.append("conflicting_evidence")
-        outdated, outdated_ids = self._detect_outdated(eligible)
-        citations = tuple(
-            self._citation(hit) for hit in eligible if hit.chunk_id not in outdated_ids
-        )
-        return EvidenceDecision(
-            not reasons,
-            tuple(dict.fromkeys(reasons)),
-            conflicts,
-            tuple(outdated),
-            citations,
-        )
+        return eligible, reasons
 
-    def _citation(self, hit: RetrievalHit) -> Citation:
+    def _citation(
+        self, hit: RetrievalHit, commencement: bool = False, question: str = ""
+    ) -> Citation:
         quote = re.sub(r"\s+", " ", hit.content).strip()[: self.quote_chars]
+        if commencement and (timing := policy_timing(hit)).supported:
+            # Preserve the exact normalized source span (including spaces).
+            normalized = " ".join(hit.content.split())
+            offsets = [i for i, c in enumerate(normalized) if c != " "]
+            start = normalized.replace(" ", "").index(timing.quote)
+            quote = normalized[offsets[start] : offsets[start + len(timing.quote) - 1] + 1][
+                : self.quote_chars
+            ]
+        elif not commencement:
+            quote = deadline_quote(question, hit, quote)
         metadata = hit.metadata
         return Citation(
             document_id=hit.document_id,
@@ -156,3 +191,9 @@ class GroundingService:
             except ValueError:
                 return None
         return None
+
+
+def _truncated_scope(hits: list[RetrievalHit], citations: tuple[Citation, ...]) -> bool:
+    """Do not certify a partial eligibility passage, even for unfamiliar exceptions."""
+    visible = {c.chunk_id: c.quote for c in citations}
+    return any(visible.get(h.chunk_id) != " ".join(h.content.split()) for h in hits)
