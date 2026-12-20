@@ -118,11 +118,12 @@ def _identity(
         return Identity.GENERIC
     if any(matches(name, title) for title in titles):
         return Identity.ENTITY
-    if revision and _END.search(name) and (quoted or not _DIRECTIVE.search(name)):
-        return Identity.ENTITY
     if quoted:
         return Identity.ENTITY if _END.search(name) else Identity.NAME
-    return Identity.GENERIC if _prose(name, after) else Identity.UNCERTAIN
+    # A later revision word cannot turn an embedded generic noun into a title.
+    if _prose(name, after):
+        return Identity.GENERIC
+    return Identity.ENTITY if revision and _END.search(name) else Identity.UNCERTAIN
 
 
 def _prose(name: str, after: str) -> bool:
@@ -135,6 +136,8 @@ def _prose(name: str, after: str) -> bool:
             name.endswith(("措施", "规范", "制度", "政策", "文件", "意见", "决定", "通知"))
             and after
             and after[0] not in "，,：:；;。"
+            and not re.match(r"^(?:作|做|进行|予以)", after)
+            and not _REVISION.match(after)
         )
     )
 
@@ -154,7 +157,9 @@ def mentions(text: str, titles: Collection[str] = ()) -> Iterator[Mention]:
             after = _LIST_AFTER.sub("", after)
         revision = _revision(after)
         identity = _identity(name, after, titles, quoted, revision)
-        yield Mention(name, identity, _role(before, after, revision))
+        yield Mention(
+            name, identity, _role(before, after, revision and identity is not Identity.GENERIC)
+        )
 
 
 def normalize_owner(text: str, title: str, subject: str) -> str:
