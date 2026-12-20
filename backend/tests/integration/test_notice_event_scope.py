@@ -113,7 +113,40 @@ def _heading_and_reference_cases():
         yield INTRO + f"该办法{prep}《{B}》施行之日起施行，即{NEW}。", False, True
 
 
-CASES = [*_cases(), *_mixed_cases(), *_heading_and_reference_cases()]
+def _alias_cases():
+    event = f"施行日期延期至{NEW}。"
+    for name, conflict in ((A, True), (B, False)):
+        intro = f"现对《{name}》（以下简称《办法》）作如下调整"
+        yield intro + "：《办法》" + event, False, conflict
+        yield "\n\n".join((intro + "。", PARA, "一、《办法》" + event)), False, conflict
+        # A later section must not change the identity of a defined name.
+        other = OTHER if conflict else INTRO
+        yield intro + "。" + other + "《办法》" + event, True, conflict
+        yield f"《{name}》（下称“补助细则”）已印发。" + other + "“补助细则”" + event, True, conflict
+    yield f"《{A}》（以下简称《办法》）已于{OLD}起施行。" + OTHER[:-1] + "：" + event, False, False
+    yield INTRO + "《办法》" + event, False, True
+
+
+def _revision_object_cases():
+    event = f"施行日期延期至{NEW}。"
+    for name, conflict in ((A, True), (B, False)):
+        for gap in ("", f"\n\n{PARA}\n\n一、"):
+            for prep in ("对于", "关于", "针对", "就", "对"):
+                yield f"{prep}《{name}》施行日期，现作如下调整：{gap}{event}", False, conflict
+            for alias in ("办法", "补贴办法", "晨光办法"):
+                heading = f"现对《{name}》（以下简称《{alias}》）作如下调整："
+                yield heading + gap + f"《{alias}》" + event, False, conflict
+    yield OTHER + f"于《{A}》施行之日起执行。", False, False
+    yield f"对于《{A}》申报材料，现作如下调整：申报截止日期延期至{NEW}。", False, False
+
+
+CASES = [
+    *_cases(),
+    *_mixed_cases(),
+    *_heading_and_reference_cases(),
+    *_alias_cases(),
+    *_revision_object_cases(),
+]
 matrix = pytest.mark.parametrize(
     "body,with_b,conflict",
     CASES,

@@ -234,3 +234,23 @@ def test_revision_scope_is_symmetric(heading, target):
                     assert result.reason == "conflicting_evidence"
                 else:
                     assert result.supported_chunk_ids == (A,)
+
+
+@pytest.mark.parametrize("alias", ["办法", "补贴规定", "新规"])
+def test_defined_name_respects_source_and_order(alias):
+    definition = notice(1, f"《{A}》（以下简称《{alias}》）已印发。")
+    change = notice(3, f"《{alias}》施行日期延期至2027年8月1日。")
+    for ranked in ([definition, notice(2, OTHER), change], [change, notice(2, OTHER), definition]):
+        assert GATE.assess(Q, [DIRECT, *ranked]).reason == "conflicting_evidence"
+    for isolated in (
+        replace(definition, document_id="another"),
+        notice(1, definition.content, attachment_id=1),
+        replace(definition, metadata={**definition.metadata, "document_version": 4}),
+        notice(4, definition.content),
+    ):
+        assert GATE.assess(Q, [DIRECT, change, isolated]).supported_chunk_ids == (A,)
+
+
+def test_kind_alone_cannot_identify_another_policy():
+    for name in ("办法", "细则", "通知"):
+        assert next(mentions(f"《{name}》")).identity is Identity.NAME

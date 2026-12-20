@@ -6,6 +6,7 @@ import re
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
+from itertools import groupby
 
 from app.policy_intelligence.extraction import (
     PolicyFactExtractor,
@@ -13,7 +14,15 @@ from app.policy_intelligence.extraction import (
     parse_calendar_date,
 )
 from app.policy_intelligence.identity import document_number_key, document_number_mentions
-from app.rag.policy_names import Identity, Mention, Role, matches, mentions, possible_alias
+from app.rag.policy_names import (
+    Identity,
+    Mention,
+    Role,
+    expand_notice_aliases,
+    matches,
+    mentions,
+    possible_alias,
+)
 from app.retrieval import RetrievalHit
 
 
@@ -356,25 +365,24 @@ class _NoticeScope:
         return _Binding.NEUTRAL
 
 
-def _last_intro(hit: RetrievalHit, scope: _NoticeScope) -> bool | None:
+def _last_intro(content: str, scope: _NoticeScope) -> bool | None:
     last = None
-    for sentence in _parts(hit.content):
+    for sentence in _parts(content):
         for _, owner, opens_section in scope.clauses(sentence):
             if opens_section:
                 last = owner is _Binding.TARGET
     return last
 
 
-def _prior_subject(
+def _prior_chunks(
     notice: RetrievalHit, scope: _NoticeScope, context: Sequence[RetrievalHit]
-) -> bool | None:
+) -> Iterator[tuple[int, RetrievalHit]]:
     """Read the most recent introduction in source order, independent of retrieval rank.
 
     Legacy snapshots may lack offsets. A possible association can only veto
     a date. No inferred link can establish a replacement date.
     """
     index = _position(notice)
-    topics: list[tuple[int, bool]] = []
     for other in context:
         if other.chunk_id == notice.chunk_id or _notice_group(other) != _notice_group(notice):
             continue
@@ -383,9 +391,27 @@ def _prior_subject(
             continue
         if not _compatible_target(other, scope.target):
             continue
-        if (owner := _last_intro(other, scope)) is not None:
-            topics.append((pos if pos is not None else -1, owner))
-    return _latest_topic(topics, index)
+        yield pos if pos is not None else -1, other
+
+
+def _notice_context(
+    notice: RetrievalHit, scope: _NoticeScope, context: Sequence[RetrievalHit]
+) -> tuple[bool | None, str]:
+    """Carry definitions only across strictly ordered chunks of the same source."""
+    index = _position(notice)
+    topics: list[tuple[int, bool]] = []
+    aliases: dict[str, str] = {}
+    prior = sorted(_prior_chunks(notice, scope, context), key=lambda item: item[0])
+    for pos, group in groupby(prior, key=lambda item: item[0]):
+        chunks = list(group)
+        ordered = index is not None and pos >= 0 and len(chunks) == 1
+        for _, hit in chunks:
+            content = expand_notice_aliases(hit.content, scope.titles, aliases if ordered else {})
+            if (owner := _last_intro(content, scope)) is not None:
+                topics.append((pos, owner))
+    return _latest_topic(topics, index), expand_notice_aliases(
+        notice.content, scope.titles, aliases
+    )
 
 
 def _latest_topic(topics: list[tuple[int, bool]], index: int | None) -> bool | None:
@@ -439,11 +465,11 @@ def _notice_conflicts(
     named = bool(_RELATED_TITLE.search(title) and scope.names_target(title))
     if named and _changes_event(title.replace(target.title, ""), timing):
         return True
-    prior = _prior_subject(notice, scope, context)
+    prior, content = _notice_context(notice, scope, context)
     topic = named if prior is None else prior
     return any(
         _changes_event(part.replace(target.title, ""), timing)
-        for part in _notice_parts(notice.content, scope, named and prior is None, topic)
+        for part in _notice_parts(content, scope, named and prior is None, topic)
     )
 
 

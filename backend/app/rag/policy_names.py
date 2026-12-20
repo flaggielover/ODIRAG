@@ -28,7 +28,7 @@ _SECTION = re.compile(
     r"(?:^|[。；;，,：:、])(?:经研究|决定|现|另|再|同时|一是)*(?:将|对|对于|针对|就|关于|涉及)?$"
 )
 _REVISION = re.compile(r"调整|变更|修改|修订|更正|说明|事项|通知如下")
-_ANCHOR = re.compile(r"(?:待|自|从|在|(?<!关)于|至|与)$")
+_ANCHOR = re.compile(r"(?:待|自|从|在|于|至|与)$")
 # A coordinated list shares the revision frame around the whole list.
 _LIST_BEFORE = re.compile(r"(?:《[^《》]+》[和与及、]?)+$")
 _LIST_AFTER = re.compile(r"^(?:[和与及、]?《[^《》]+》)+")
@@ -91,7 +91,7 @@ def possible_alias(name: str, title: str) -> bool:
 
 
 def _role(before: str, after: str, revision: bool) -> Role:
-    if _BASIS.search(before) or (_ANCHOR.search(before) and _EVENT.match(after)):
+    if _BASIS.search(before):
         return Role.BASIS
     if _SECTION.search(before):
         if not after or after == "的":
@@ -100,6 +100,9 @@ def _role(before: str, after: str, revision: bool) -> Role:
         # arrangements can itself introduce the section that follows.
         if revision and not re.search(r"(?:调整|变更|更正|修改)(?:为|至|到)", after):
             return Role.REVISION_TARGET
+    # Resolve the whole section frame before a one-character time marker.
+    elif _ANCHOR.search(before) and _EVENT.match(after):
+        return Role.BASIS
     if revision or _ACTION.search(before) or _EVENT.match(after):
         return Role.SUBJECT
     return Role.MENTION
@@ -114,7 +117,9 @@ def _revision(after: str) -> bool:
 def _identity(
     name: str, after: str, titles: Collection[str], quoted: bool, revision: bool
 ) -> Identity:
-    if not quoted and (_END.fullmatch(name) or _REFERENCE.fullmatch(name)):
+    if _END.fullmatch(name):
+        return Identity.NAME if quoted else Identity.GENERIC
+    if not quoted and _REFERENCE.fullmatch(name):
         return Identity.GENERIC
     if any(matches(name, title) for title in titles):
         return Identity.ENTITY
@@ -160,6 +165,49 @@ def mentions(text: str, titles: Collection[str] = ()) -> Iterator[Mention]:
         yield Mention(
             name, identity, _role(before, after, revision and identity is not Identity.GENERIC)
         )
+
+
+# Definitions are local to a notice. Never add them to the aliases accepted
+# by query matching or generated-answer validation.
+_DEFINITION = re.compile(
+    r"(?P<source>《[^《》\n]+》|“[^“”\n]+”|\w{2,80})"
+    r"[（(](?:以下(?:简)?称|下称|简称)[《“\"]?(?P<alias>[^《》“”\"（）()，。\n]+)[》”\"]?[）)]"
+)
+
+
+def _expand_references(text: str, aliases: dict[str, str]) -> str:
+    if not aliases:
+        return text
+    # Match entire titles first, so an alias like 办法 is never expanded
+    # inside a different title ending in that word.
+    names = "|".join(map(re.escape, sorted(aliases, key=len, reverse=True)))
+    tokens = re.compile(rf'《[^《》]+》|“[^“”]+”|"[^"]+"|(?<!\w)(?:{names})')
+
+    def expand(match: re.Match[str]) -> str:
+        name = match[0].strip('《》“”"')
+        return f"《{aliases[name]}》" if name in aliases else match[0]
+
+    return tokens.sub(expand, text)
+
+
+def expand_notice_aliases(text: str, titles: Collection[str], aliases: dict[str, str]) -> str:
+    """Read definitions in order and apply them only to subsequent references."""
+    if not aliases and "称" not in text:
+        return text
+    text = re.sub(r"[ \t\r]+", "", text)
+    result = []
+    start = 0
+    for definition in _DEFINITION.finditer(text):
+        result.append(_expand_references(text[start : definition.start()], aliases))
+        raw = definition["source"]
+        source = raw.strip("《》“”")
+        name = source if source in titles or raw != source else _PREFIX.sub("", source)
+        result.append(raw)
+        if not _END.fullmatch(name) and (_END.search(name) or name in titles):
+            aliases[definition["alias"]] = name
+        start = definition.end()
+    result.append(_expand_references(text[start:], aliases))
+    return "".join(result)
 
 
 def normalize_owner(text: str, title: str, subject: str) -> str:
