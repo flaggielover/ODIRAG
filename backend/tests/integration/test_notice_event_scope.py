@@ -38,7 +38,38 @@ def _cases():
     yield INTRO + "该办法申报材料增加《信用承诺书》。" + OTHER + ITEM, True, False
 
 
-CASES = list(_cases())
+def _mixed_cases():
+    for clause in (
+        f"《{B}》废止后该办法施行日期延期至{NEW}。",
+        f"该办法施行日期延期至《{B}》施行之日即{NEW}。",
+        f"该办法自《{B}》施行之日起施行，即{NEW}。",
+        f"该办法与《{B}》同步于{NEW}起施行。",
+        f"在《{B}》施行前该办法暂缓施行。",
+    ):
+        yield INTRO + clause, False, True
+        yield INTRO + clause, True, True
+        yield "\n\n".join((INTRO[:-1] + "：", PARA, "一、" + clause)), False, True
+        yield INTRO + clause.replace(f"《{B}》", B), True, True
+
+    event = f"施行日期延期至{NEW}。"
+    other = f"现对《{B}》作如下调整：申报材料增加《信用承诺书》。"
+    heading = f"现将《{A}》有关事项调整如下：\n一、"
+    yield heading + event, False, True
+    yield f"现将《{A}》施行日期调整如下。" + event, False, True
+    yield f"《{A}》调整事项：\n" + event, False, True
+    yield "\n\n".join([other, PARA, heading + event]), False, True
+    yield f"{other}\n\n二、《{A}》有关事项\n\n{event}", False, True
+    yield f"{other}另，《{A}》作如下调整：{event}", False, True
+
+    yield OTHER + event + f"《{A}》施行日期不变。", False, False
+    yield f"经研究，决定对《{B}》作如下调整：{event}对《{A}》不作调整。", False, False
+    yield heading.replace(A, B) + event, False, False
+    yield "\n\n".join(
+        [INTRO + "申报材料增加《信用承诺书》。", PARA, heading.replace(A, B) + event]
+    ), False, False
+
+
+CASES = [*_cases(), *_mixed_cases()]
 matrix = pytest.mark.parametrize(
     "body,with_b,conflict",
     CASES,
@@ -62,8 +93,9 @@ async def test_indexed_notice(app, client, auth_headers, body, with_b, conflict)
     assert {A, TITLE} <= {h["title"] for h in trace["final_context_json"]}
     if PARA in body:
         chunks = [h for h in trace["final_context_json"] if h["title"] == TITLE]
-        start = next(h for h in chunks if INTRO[:-1] in h["content"])
-        end = next(h for h in chunks if ITEM in h["content"])
+        first, last = body.split(PARA)
+        start = next(h for h in chunks if first.strip() in h["content"])
+        end = next(h for h in chunks if last.strip().splitlines()[-1] in h["content"])
         assert start["metadata"]["chunk_index"] < end["metadata"]["chunk_index"]
     _check(result, conflict)
 

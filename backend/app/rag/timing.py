@@ -88,6 +88,11 @@ _CESSATION = re.compile(r"废止|失效|作废|撤销|暂缓|延期|延后|推�
 _INCIDENTAL = re.compile(
     r"截止|截至|申请期限|受理|补贴资格|申请资格|申报|项目|活动|处罚|期限届满|期满"
 )
+# A relative commencement linked to a second event cannot confirm the old
+# absolute date, even if its calendar gloss is in the next clause.
+_LINKED_EVENT = re.compile(
+    r"(?:自|从|至|待).+(?:施行|实施|生效|执行|实行)(?:之日|之时|时|起|后)|(?:同步|同时)(?:施行|实施|生效|执行|实行)"
+)
 _CHANGE = re.compile(r"改为|调整|变更|修改|修订|顺延|改至|更正")
 _RELATED_TITLE = re.compile(r"关于|通知|解释|修订|延期|废止|决定|解读")
 
@@ -166,7 +171,12 @@ def _changes_event(part: str, timing: Timing) -> bool:
         return True
     if not _EVENT.search(part):
         return False
-    if _STOP.search(part) or _CONDITION.search(part) or _CHANGE.search(part):
+    if (
+        _STOP.search(part)
+        or _CONDITION.search(part)
+        or _CHANGE.search(part)
+        or _LINKED_EVENT.search(part)
+    ):
         return True
     days = [parse_calendar_date(m[0]) for m in _CALENDAR.finditer(part)]
     return any(d and d.isoformat() not in timing.values for d in days)
@@ -190,7 +200,7 @@ _ITEM = re.compile(
     r"^(?:第?[一二三四五六七八九十\d]+[、.项条]|[（(][一二三四五六七八九十\d]+[）)])"
 )
 _CONTINUATION = re.compile(
-    r"^(?:该|上述|前述|此)(?:实施)?(?:办法|规定|政策|文件|细则|条例|方案|通知|措施|决定)"
+    r"(?:该|上述|前述|此)(?:实施)?(?:办法|规定|政策|文件|细则|条例|方案|通知|措施|决定)|本办法"
 )
 _EVENT_FIELD = re.compile(r"(?:施行|实施|生效|执行|实行)(?:日期|时间|期限)")
 
@@ -233,15 +243,33 @@ class _NoticeScope:
 
     def clauses(self, sentence: str) -> Iterator[tuple[str, _Binding, bool]]:
         """Only an explicit revision target opens a section. Events are clause-local."""
-        for part in re.split(r"[，,]", sentence):
+        # Finish a heading before resolving its first provision. A reference
+        # inside a provision can occur on either side of a second policy name.
+        for part in re.split(r"[，,]|[：:](?![0-9〇○零一二三四五六七八九]{4})", sentence):
+            if not part:
+                continue
             refs = list(mentions(part, self.titles))
             targets = [r for r in refs if r.role is Role.REVISION_TARGET]
-            subjects = targets or [r for r in refs if r.role is Role.SUBJECT]
-            if refs and not subjects:
-                yield part, _Binding.NEUTRAL, False
-                continue
-            owner = self._resolve(part, subjects, any(r.role is Role.BASIS for r in refs))
+            owner = self._clause_owner(part, refs, targets)
             yield part, owner, bool(targets) and owner.confirmed
+
+    def _clause_owner(self, part: str, refs: list[Mention], targets: list[Mention]) -> _Binding:
+        subjects = targets or [r for r in refs if r.role is Role.SUBJECT]
+        if refs and not subjects:
+            return _Binding.NEUTRAL
+        owner = self._resolve(part, subjects, any(r.role is Role.BASIS for r in refs))
+        if owner is not _Binding.OTHER:
+            return owner
+        # An event's time anchor can itself be another policy's event.
+        # That name cannot displace a co-occurring reference to the topic.
+        if _has_reference(part) or any(self._refers_to_target(r) for r in refs):
+            return _Binding.UNCERTAIN
+        return owner
+
+    def _refers_to_target(self, ref: Mention) -> bool:
+        return ref.role is not Role.BASIS and (
+            matches(ref.name, self.target.title) or self._possible_target(ref.name)
+        )
 
     def names_target(self, title: str) -> bool:
         refs = list(mentions(title, self.titles))
@@ -317,11 +345,15 @@ def _latest_topic(topics: list[tuple[int, bool]], index: int | None) -> bool | N
     return any(bound for pos, bound in topics if pos == latest)
 
 
+def _has_reference(part: str) -> bool:
+    # Scan outside quoted titles, independently of plain-name token boundaries.
+    return bool(_CONTINUATION.search(_NAMED.sub("", part)))
+
+
 def _resumes_topic(part: str, owner: _Binding) -> bool:
     return bool(
-        _CONTINUATION.match(part)
-        or _EVENT_FIELD.match(part)
-        or part.startswith("本办法")
+        _has_reference(part)
+        or _EVENT_FIELD.search(part)
         or (owner is _Binding.UNCERTAIN and _EVENT.search(part))
     )
 

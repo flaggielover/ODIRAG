@@ -17,19 +17,19 @@ _MENTION = re.compile(
     rf"《(?P<quoted>[^《》]+)》|(?P<plain>\w{{1,80}}?(?:{_KIND}))(?!(?:实施|配套)(?:{_KIND}))"
 )
 _PREFIX = re.compile(
-    r"^(?:(?:根据|依据|按照|依照|关于|现对|针对|对于|经研究|请问|参照|就|按|对|而|另|将|一是))+"
+    r"^(?:(?:根据|依据|按照|依照|关于|现对|现将|现就|针对|对于|经研究|请问|参照|就|按|对|而|另|将|一是))+"
 )
 _REFERENCE = re.compile(rf"(?:本|该|前述|上述|此)(?:实施)?(?:{_KIND})$")
 # Evidence on both sides of the object, independent of its document type.
 _BASIS = re.compile(r"(?:根据|依据|按照|依照|参照|按)$")
-_OBJECT = re.compile(r"(?:对|对于|就|关于)$")
-# Section introductions must be independent. A revision nested in another
-# clause (for instance a report about an earlier revision) is a local event.
+# Look for the revision relation on the title's right, including nominal
+# headings. A particular preposition on the left is not required.
 _SECTION = re.compile(
-    r"(?:^|[。；;，,：:、])(?:经研究|决定|现|另|再|同时|一是)*(?:对|对于|针对|就|关于)$"
+    r"(?:^|[。；;，,：:、])(?:经研究|决定|现|另|再|同时|一是)*(?:将|对|对于|针对|就|关于)?$"
 )
 _REVISION = re.compile(
-    r"^(?:的|作|做|进行|予以|如下|有关事项)*(?:调整|变更|修改|修订|更正|说明|通知如下)"
+    r"^(?:的|作|做|进行|予以|如下|有关事项|相关事项|(?:施行|实施|生效)(?:时间|日期))*"
+    r"(?:调整|变更|修改|修订|更正|说明|通知如下|(?:有关|相关)?事项(?=[：:。；;，,]|$))"
 )
 # A coordinated list shares the revision frame around the whole list.
 _LIST_BEFORE = re.compile(r"(?:《[^《》]+》[和与及、]?)+$")
@@ -95,7 +95,10 @@ def _role(before: str, after: str, revision: bool) -> Role:
     if _BASIS.search(before):
         return Role.BASIS
     if revision:
-        if _SECTION.search(before):
+        # A local change to a date is not itself a new section.
+        if _SECTION.search(before) and not re.match(
+            r"^的?(?:施行|实施|生效)(?:时间|日期).*(?:为|至)", after
+        ):
             return Role.REVISION_TARGET
         return Role.SUBJECT
     if _ACTION.search(before) or _EVENT.match(after):
@@ -110,7 +113,7 @@ def _identity(
         return Identity.GENERIC
     if any(matches(name, title) for title in titles):
         return Identity.ENTITY
-    if revision:
+    if revision and _END.search(name):
         return Identity.ENTITY
     if quoted:
         return Identity.ENTITY if _END.search(name) else Identity.NAME
@@ -144,7 +147,7 @@ def mentions(text: str, titles: Collection[str] = ()) -> Iterator[Mention]:
         if quoted:
             before = _LIST_BEFORE.sub("", before)
             after = _LIST_AFTER.sub("", after)
-        revision = bool(_OBJECT.search(before) and _REVISION.match(after))
+        revision = bool(_REVISION.match(after))
         identity = _identity(name, after, titles, quoted, revision)
         yield Mention(name, identity, _role(before, after, revision))
 
