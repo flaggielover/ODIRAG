@@ -17,20 +17,18 @@ _MENTION = re.compile(
     rf"《(?P<quoted>[^《》]+)》|(?P<plain>\w{{1,80}}?(?:{_KIND}))(?!(?:实施|配套)(?:{_KIND}))"
 )
 _PREFIX = re.compile(
-    r"^(?:(?:根据|依据|按照|依照|关于|现对|现将|现就|针对|对于|经研究|请问|参照|就|按|对|而|另|将|一是))+"
+    r"^(?:(?:根据|依据|按照|依照|关于|涉及|现对|现将|现就|针对|对于|经研究|请问|参照|就|按|对|而|另|将|一是))+"
 )
 _REFERENCE = re.compile(rf"(?:本|该|前述|上述|此)(?:实施)?(?:{_KIND})$")
 # Evidence on both sides of the object, independent of its document type.
 _BASIS = re.compile(r"(?:根据|依据|按照|依照|参照|按)$")
-# Look for the revision relation on the title's right, including nominal
-# headings. A particular preposition on the left is not required.
+# A heading can consist of a title alone. Separate its framing words
+# from the policy name and from a provision or directive about that name.
 _SECTION = re.compile(
-    r"(?:^|[。；;，,：:、])(?:经研究|决定|现|另|再|同时|一是)*(?:将|对|对于|针对|就|关于)?$"
+    r"(?:^|[。；;，,：:、])(?:经研究|决定|现|另|再|同时|一是)*(?:将|对|对于|针对|就|关于|涉及)?$"
 )
-_REVISION = re.compile(
-    r"^(?:的|作|做|进行|予以|如下|有关事项|相关事项|(?:施行|实施|生效)(?:时间|日期))*"
-    r"(?:调整|变更|修改|修订|更正|说明|通知如下|(?:有关|相关)?事项(?=[：:。；;，,]|$))"
-)
+_REVISION = re.compile(r"调整|变更|修改|修订|更正|说明|事项|通知如下")
+_ANCHOR = re.compile(r"(?:待|自|从|在|(?<!关)于|至|与)$")
 # A coordinated list shares the revision frame around the whole list.
 _LIST_BEFORE = re.compile(r"(?:《[^《》]+》[和与及、]?)+$")
 _LIST_AFTER = re.compile(r"^(?:[和与及、]?《[^《》]+》)+")
@@ -48,6 +46,7 @@ class Role(Enum):
     MENTION = auto()
     BASIS = auto()
     SUBJECT = auto()
+    HEADING = auto()
     REVISION_TARGET = auto()
 
 
@@ -92,18 +91,22 @@ def possible_alias(name: str, title: str) -> bool:
 
 
 def _role(before: str, after: str, revision: bool) -> Role:
-    if _BASIS.search(before):
+    if _BASIS.search(before) or (_ANCHOR.search(before) and _EVENT.match(after)):
         return Role.BASIS
-    if revision:
-        # A local change to a date is not itself a new section.
-        if _SECTION.search(before) and not re.match(
-            r"^的?(?:施行|实施|生效)(?:时间|日期).*(?:为|至)", after
-        ):
+    if _SECTION.search(before):
+        if not after or after == "的":
+            return Role.HEADING
+        if revision and (not _EVENT.match(after) or after.endswith("如下")):
             return Role.REVISION_TARGET
-        return Role.SUBJECT
-    if _ACTION.search(before) or _EVENT.match(after):
+    if revision or _ACTION.search(before) or _EVENT.match(after):
         return Role.SUBJECT
     return Role.MENTION
+
+
+def _revision(after: str) -> bool:
+    # Modifiers between a title and the revision verb are open-ended.
+    tail = re.split(r"[《》。；;，,：:]", after, maxsplit=1)[0]
+    return bool(_REVISION.search(tail) and not _DIRECTIVE.search(tail))
 
 
 def _identity(
@@ -113,7 +116,7 @@ def _identity(
         return Identity.GENERIC
     if any(matches(name, title) for title in titles):
         return Identity.ENTITY
-    if revision and _END.search(name):
+    if revision and _END.search(name) and (quoted or not _DIRECTIVE.search(name)):
         return Identity.ENTITY
     if quoted:
         return Identity.ENTITY if _END.search(name) else Identity.NAME
@@ -147,7 +150,7 @@ def mentions(text: str, titles: Collection[str] = ()) -> Iterator[Mention]:
         if quoted:
             before = _LIST_BEFORE.sub("", before)
             after = _LIST_AFTER.sub("", after)
-        revision = bool(_REVISION.match(after))
+        revision = _revision(after)
         identity = _identity(name, after, titles, quoted, revision)
         yield Mention(name, identity, _role(before, after, revision))
 

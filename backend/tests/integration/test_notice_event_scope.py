@@ -69,7 +69,51 @@ def _mixed_cases():
     ), False, False
 
 
-CASES = [*_cases(), *_mixed_cases()]
+def _heading_and_reference_cases():
+    event = f"施行日期延期至{NEW}。"
+    for lead in (
+        f"《{B}》废止后该补贴办法",
+        f"《{B}》废止后这一办法",
+        f"《{B}》废止后{A}",
+        f"《{B}》废止后晨光补贴办法",
+        f"随着《{B}》施行该项政策",
+    ):
+        yield INTRO + lead + event, False, True
+        yield INTRO + lead + event, True, True
+        yield "\n\n".join((INTRO[:-1] + "：", PARA, "一、" + lead + event)), False, True
+
+    section = OTHER[:-1] + "：申报材料增加《信用承诺书》。"
+    for heading in (
+        f"关于《{A}》：",
+        f"《{A}》：",
+        f"二、《{A}》\n",
+        f"其中，涉及《{A}》的，",
+        f"对于《{A}》，",
+    ):
+        yield section + heading + event, False, True
+        yield "\n\n".join((section, PARA, heading + event)), False, True
+        yield heading + event, False, True
+
+    for clause in (
+        f"待《{A}》施行后，该办法再行施行，具体日期为{NEW}。",
+        f"自《{A}》施行之日起，该办法同步施行。",
+        f"在《{A}》施行后，该办法{event}",
+    ):
+        yield OTHER[:-1] + "：" + clause, False, False
+    yield INTRO[:-1] + f"：该办法自{OLD}起施行后，申报截止日期调整为2026年6月30日。", False, False
+    yield f"现对《{A}》作如下说明：该办法与其实施细则同时施行，施行日期仍为{OLD}。", False, False
+    yield f"现将《{B}》有关事项调整如下：一、{event}二、《{A}》的施行日期仍为{OLD}。", False, False
+
+    for modifier in ("如下", "以下"):
+        for gap in ("", "\n一、", f"\n\n{PARA}\n\n一、"):
+            yield f"现对《{A}》作{modifier}调整：{gap}{event}", False, True
+    for when in ("同时", "同日"):
+        yield INTRO + f"该办法与《{B}》{when}施行，即{NEW}。", False, True
+    for prep in ("自", "于"):
+        yield INTRO + f"该办法{prep}《{B}》施行之日起施行，即{NEW}。", False, True
+
+
+CASES = [*_cases(), *_mixed_cases(), *_heading_and_reference_cases()]
 matrix = pytest.mark.parametrize(
     "body,with_b,conflict",
     CASES,

@@ -38,6 +38,7 @@ class Timing:
 
 _UNKNOWN = Timing(TimingKind.UNKNOWN)
 _EVENT = re.compile(r"施行|生效|实行|执行|实施")
+_EVENT_FIELD = re.compile(r"(?:施行|实施|生效|执行|实行)(?:日期|时间|期限)")
 _WHEN = re.compile(r"什么时候|何时|日期|时间|哪天|哪日|期限|从何时")
 _STOP = re.compile(
     r"不(?:再|予)?(?:施行|实施|执行|生效)|停止|中止|暂缓|暂不|尚不|暂停|延期|推迟|延后|并非|不自|不是自|不再|不予|原定|废止|失效|撤销|作废|尚未|待定|草案|征求意见|拟自"
@@ -87,11 +88,6 @@ _NAMED = re.compile(r"《([^》]+)》")
 _CESSATION = re.compile(r"废止|失效|作废|撤销|暂缓|延期|延后|推迟|暂停|中止|延至|顺延")
 _INCIDENTAL = re.compile(
     r"截止|截至|申请期限|受理|补贴资格|申请资格|申报|项目|活动|处罚|期限届满|期满"
-)
-# A relative commencement linked to a second event cannot confirm the old
-# absolute date, even if its calendar gloss is in the next clause.
-_LINKED_EVENT = re.compile(
-    r"(?:自|从|至|待).+(?:施行|实施|生效|执行|实行)(?:之日|之时|时|起|后)|(?:同步|同时)(?:施行|实施|生效|执行|实行)"
 )
 _CHANGE = re.compile(r"改为|调整|变更|修改|修订|顺延|改至|更正")
 _RELATED_TITLE = re.compile(r"关于|通知|解释|修订|延期|废止|决定|解读")
@@ -171,12 +167,7 @@ def _changes_event(part: str, timing: Timing) -> bool:
         return True
     if not _EVENT.search(part):
         return False
-    if (
-        _STOP.search(part)
-        or _CONDITION.search(part)
-        or _CHANGE.search(part)
-        or _LINKED_EVENT.search(part)
-    ):
+    if _STOP.search(part) or _CONDITION.search(part) or _CHANGE.search(part):
         return True
     days = [parse_calendar_date(m[0]) for m in _CALENDAR.finditer(part)]
     return any(d and d.isoformat() not in timing.values for d in days)
@@ -199,10 +190,40 @@ def _compatible_target(notice: RetrievalHit, target: RetrievalHit) -> bool:
 _ITEM = re.compile(
     r"^(?:第?[一二三四五六七八九十\d]+[、.项条]|[（(][一二三四五六七八九十\d]+[）)])"
 )
-_CONTINUATION = re.compile(
-    r"(?:该|上述|前述|此)(?:实施)?(?:办法|规定|政策|文件|细则|条例|方案|通知|措施|决定)|本办法"
+# A temporal subordinate clause can end without punctuation. Its subject
+# cannot claim the predicate that follows, even if the latter has no name.
+_TEMPORAL_END = re.compile(
+    r"((?:施行|实施|生效|执行|实行|废止|失效)(?:之日|之|以)?[前后])(?=[^，,])"
 )
-_EVENT_FIELD = re.compile(r"(?:施行|实施|生效|执行|实行)(?:日期|时间|期限)")
+_BACKGROUND = re.compile(r"请|对照|不同|区别|参阅|参见|详见|配合|衔接|复印件|附件|供参考")
+_OTHER_DATE = re.compile(r"申请|报名|报送|提交|材料|发布|印发|公布|到期|届满|有效期|审核|办理")
+
+
+def _date_gloss(part: str) -> bool:
+    """An appositive calendar date has no independent subject or deadline."""
+    day = _CALENDAR.search(part)
+    if not day or _INCIDENTAL.search(part) or _OTHER_DATE.search(part):
+        return False
+    if _EVENT.search(part) or list(mentions(part)):
+        return False
+    return part[day.end() :] in {"", "起", "起算", "开始"}
+
+
+def _event_clauses(sentence: str) -> Iterator[str]:
+    """Keep a trailing date with its predicate, before any owner is resolved."""
+    sentence = _TEMPORAL_END.sub(r"\1，", sentence)
+    pending = ""
+    for part in re.split(r"[，,]|[：:](?![0-9〇○零一二三四五六七八九]{4})", sentence):
+        if not part:
+            continue
+        if _EVENT.search(pending) and _date_gloss(part):
+            pending += "，" + part
+            continue
+        if pending:
+            yield pending
+        pending = part
+    if pending:
+        yield pending
 
 
 def _notice_group(hit: RetrievalHit) -> tuple[object, ...]:
@@ -230,10 +251,20 @@ class _Binding(StrEnum):
     OTHER = "other"
     UNCERTAIN = "uncertain"
     NEUTRAL = "neutral"
+    REFERENCE = "reference"
 
     @property
     def confirmed(self) -> bool:
         return self in {_Binding.TARGET, _Binding.OTHER}
+
+
+def _reference_binding(part: str, refs: list[Mention]) -> _Binding:
+    """Ignore the anchor's own event, but preserve a separate date assertion."""
+    if _EVENT_FIELD.search(part) or len(_EVENT.findall(part)) > 1:
+        return _Binding.NEUTRAL
+    if all(r.role is Role.BASIS for r in refs):
+        return _Binding.REFERENCE
+    return _Binding.NEUTRAL
 
 
 @dataclass(frozen=True)
@@ -242,27 +273,39 @@ class _NoticeScope:
     titles: frozenset[str]
 
     def clauses(self, sentence: str) -> Iterator[tuple[str, _Binding, bool]]:
-        """Only an explicit revision target opens a section. Events are clause-local."""
-        # Finish a heading before resolving its first provision. A reference
-        # inside a provision can occur on either side of a second policy name.
-        for part in re.split(r"[，,]|[：:](?![0-9〇○零一二三四五六七八九]{4})", sentence):
-            if not part:
-                continue
+        """Only confirmed headings can switch away from a potential conflict."""
+        for part in _event_clauses(sentence):
             refs = list(mentions(part, self.titles))
-            targets = [r for r in refs if r.role is Role.REVISION_TARGET]
+            targets = [r for r in refs if r.role in {Role.HEADING, Role.REVISION_TARGET}]
             owner = self._clause_owner(part, refs, targets)
-            yield part, owner, bool(targets) and owner.confirmed
+            # An unfamiliar frame around the actual target need not prove a
+            # new section to veto its old date. Never infer a foreign section
+            # this way, or treat an instruction to read a policy as its event.
+            if self._candidate(part, refs, owner):
+                yield part, _Binding.TARGET, True
+            else:
+                yield part, owner, bool(targets) and owner.confirmed
+
+    def _candidate(self, part: str, refs: list[Mention], owner: _Binding) -> bool:
+        if owner is _Binding.OTHER or _BACKGROUND.search(part):
+            return False
+        return any(self._refers_to_target(r) for r in refs)
 
     def _clause_owner(self, part: str, refs: list[Mention], targets: list[Mention]) -> _Binding:
         subjects = targets or [r for r in refs if r.role is Role.SUBJECT]
         if refs and not subjects:
-            return _Binding.NEUTRAL
-        owner = self._resolve(part, subjects, any(r.role is Role.BASIS for r in refs))
+            return _reference_binding(part, refs)
+        # A document number can distinguish two editions with the same title.
+        if numbered := self._by_number(part):
+            return numbered
+        owner = self._by_title(part, subjects, any(r.role is Role.BASIS for r in refs))
         if owner is not _Binding.OTHER:
             return owner
-        # An event's time anchor can itself be another policy's event.
-        # That name cannot displace a co-occurring reference to the topic.
-        if _has_reference(part) or any(self._refers_to_target(r) for r in refs):
+        # A foreign event can exclude the current topic only when it is
+        # the sole subject. An unresolved second noun may be an anaphor.
+        if any(self._refers_to_target(r) for r in refs):
+            return _Binding.UNCERTAIN
+        if not targets and (len(subjects) != 1 or len(_EVENT.findall(_NAMED.sub("", part))) > 1):
             return _Binding.UNCERTAIN
         return owner
 
@@ -274,17 +317,27 @@ class _NoticeScope:
     def names_target(self, title: str) -> bool:
         refs = list(mentions(title, self.titles))
         names = [r for r in refs if r.role is not Role.BASIS]
-        return self._resolve(title, names, len(names) != len(refs)) is _Binding.TARGET
+        owner = self._by_number(title) or self._by_title(title, names, len(names) != len(refs))
+        return owner is _Binding.TARGET
 
-    def _resolve(self, part: str, subjects: Sequence[Mention], basis: bool) -> _Binding:
+    def _by_number(self, part: str) -> _Binding | None:
         number = document_number_key(self.target.metadata.get("document_number"))
         keys = {m.key for m in document_number_mentions(part) if m.key}
         if number and keys:
             return _Binding.TARGET if number in keys else _Binding.OTHER
-        return self._by_title(part, subjects, basis)
+        return None
 
     def _possible_target(self, name: str) -> bool:
-        return name not in self.titles and possible_alias(name, self.target.title)
+        if name in self.titles:
+            return False
+        # Plain names may be glued to the preceding predicate. Recover only
+        # evidence-anchored suffixes, without widening generated-answer aliases.
+        title = self.target.title
+        start = name.rfind(title[:2])
+        if start < 0:
+            return False
+        suffix = name[start:]
+        return matches(suffix, title) or possible_alias(suffix, title)
 
     def _by_title(self, part: str, subjects: Sequence[Mention], basis: bool) -> _Binding:
         names = [r.name for r in subjects if r.identity is Identity.ENTITY]
@@ -298,7 +351,7 @@ class _NoticeScope:
                 re.escape(self.target.title) + r"(?:实施细则|配套办法|指南|附件)", part
             )
             return _Binding.OTHER if derivative else _Binding.TARGET
-        if any(r.identity in {Identity.NAME, Identity.UNCERTAIN} for r in subjects):
+        if subjects:
             return _Binding.UNCERTAIN
         return _Binding.NEUTRAL
 
@@ -345,17 +398,12 @@ def _latest_topic(topics: list[tuple[int, bool]], index: int | None) -> bool | N
     return any(bound for pos, bound in topics if pos == latest)
 
 
-def _has_reference(part: str) -> bool:
-    # Scan outside quoted titles, independently of plain-name token boundaries.
-    return bool(_CONTINUATION.search(_NAMED.sub("", part)))
-
-
 def _resumes_topic(part: str, owner: _Binding) -> bool:
-    return bool(
-        _has_reference(part)
-        or _EVENT_FIELD.search(part)
-        or (owner is _Binding.UNCERTAIN and _EVENT.search(part))
-    )
+    # Ellipsis, unfamiliar anaphors and uncertain names may veto a stale
+    # date. They never establish a replacement date or a new section.
+    if _SELF.match(part) and not part.startswith("本办法"):
+        return False
+    return bool(owner is _Binding.UNCERTAIN or _EVENT.search(part))
 
 
 def _notice_parts(content: str, scope: _NoticeScope, named: bool, topic: bool) -> Iterator[str]:
@@ -368,6 +416,8 @@ def _notice_parts(content: str, scope: _NoticeScope, named: bool, topic: bool) -
                 named = False
             if owner.confirmed:
                 bound = owner is _Binding.TARGET
+            elif owner is _Binding.REFERENCE:
+                continue
             elif _resumes_topic(part, owner):
                 bound = topic
             elif _SELF.match(part):
