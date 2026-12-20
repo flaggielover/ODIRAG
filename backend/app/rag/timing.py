@@ -13,7 +13,7 @@ from app.policy_intelligence.extraction import (
     parse_calendar_date,
 )
 from app.policy_intelligence.identity import document_number_key, document_number_mentions
-from app.rag.policy_names import Identity, Mention, Role, matches, mentions
+from app.rag.policy_names import Identity, Mention, Role, matches, mentions, possible_alias
 from app.retrieval import RetrievalHit
 
 
@@ -192,7 +192,6 @@ _ITEM = re.compile(
 _CONTINUATION = re.compile(
     r"^(?:该|上述|前述|此)(?:实施)?(?:办法|规定|政策|文件|细则|条例|方案|通知|措施|决定)"
 )
-_INTRO = re.compile(r"如下|调整|修订|变更|修改|更正|有关事项|[:：]$")
 _EVENT_FIELD = re.compile(r"(?:施行|实施|生效|执行|实行)(?:日期|时间|期限)")
 
 
@@ -232,22 +231,37 @@ class _NoticeScope:
     target: RetrievalHit
     titles: frozenset[str]
 
-    def binding(self, part: str, *, heading: bool = False) -> _Binding:
-        """Resolve a subject once. Only confirmed bindings may replace a topic."""
-        refs = list(mentions(part, self.titles))
-        subjects = [r for r in refs if r.role is Role.SUBJECT]
-        if not heading and refs and not subjects:
-            return _Binding.NEUTRAL
+    def clauses(self, sentence: str) -> Iterator[tuple[str, _Binding, bool]]:
+        """Only an explicit revision target opens a section. Events are clause-local."""
+        for part in re.split(r"[，,]", sentence):
+            refs = list(mentions(part, self.titles))
+            targets = [r for r in refs if r.role is Role.REVISION_TARGET]
+            subjects = targets or [r for r in refs if r.role is Role.SUBJECT]
+            if refs and not subjects:
+                yield part, _Binding.NEUTRAL, False
+                continue
+            owner = self._resolve(part, subjects, any(r.role is Role.BASIS for r in refs))
+            yield part, owner, bool(targets) and owner.confirmed
+
+    def names_target(self, title: str) -> bool:
+        refs = list(mentions(title, self.titles))
+        names = [r for r in refs if r.role is not Role.BASIS]
+        return self._resolve(title, names, len(names) != len(refs)) is _Binding.TARGET
+
+    def _resolve(self, part: str, subjects: Sequence[Mention], basis: bool) -> _Binding:
         number = document_number_key(self.target.metadata.get("document_number"))
         keys = {m.key for m in document_number_mentions(part) if m.key}
         if number and keys:
             return _Binding.TARGET if number in keys else _Binding.OTHER
-        if heading:
-            subjects = [r for r in refs if r.role is not Role.BASIS]
-        return self._by_title(part, subjects, any(r.role is Role.BASIS for r in refs))
+        return self._by_title(part, subjects, basis)
+
+    def _possible_target(self, name: str) -> bool:
+        return name not in self.titles and possible_alias(name, self.target.title)
 
     def _by_title(self, part: str, subjects: Sequence[Mention], basis: bool) -> _Binding:
         names = [r.name for r in subjects if r.identity is Identity.ENTITY]
+        if any(self._possible_target(r.name) for r in subjects):
+            return _Binding.TARGET
         if names:
             owns = any(matches(name, self.target.title) for name in names)
             return _Binding.TARGET if owns else _Binding.OTHER
@@ -264,9 +278,8 @@ class _NoticeScope:
 def _last_intro(hit: RetrievalHit, scope: _NoticeScope) -> bool | None:
     last = None
     for sentence in _parts(hit.content):
-        for part in re.split(r"[，,]", sentence):
-            owner = scope.binding(part)
-            if owner.confirmed and (owner is _Binding.OTHER or _INTRO.search(sentence)):
+        for _, owner, opens_section in scope.clauses(sentence):
+            if opens_section:
                 last = owner is _Binding.TARGET
     return last
 
@@ -304,21 +317,29 @@ def _latest_topic(topics: list[tuple[int, bool]], index: int | None) -> bool | N
     return any(bound for pos, bound in topics if pos == latest)
 
 
+def _resumes_topic(part: str, owner: _Binding) -> bool:
+    return bool(
+        _CONTINUATION.match(part)
+        or _EVENT_FIELD.match(part)
+        or part.startswith("本办法")
+        or (owner is _Binding.UNCERTAIN and _EVENT.search(part))
+    )
+
+
 def _notice_parts(content: str, scope: _NoticeScope, named: bool, topic: bool) -> Iterator[str]:
     """Distinguish a standing topic from the subject of an individual assertion."""
     for sentence in _parts(content):
-        bound = named or (
-            topic and bool(_CONTINUATION.match(sentence) or _EVENT_FIELD.match(sentence))
-        )
-        for part in re.split(r"[，,]", sentence):
-            owner = scope.binding(part)
-            if owner.confirmed:
-                bound = topic = owner is _Binding.TARGET
+        bound = named
+        for part, owner, opens_section in scope.clauses(sentence):
+            if opens_section:
+                topic = owner is _Binding.TARGET
                 named = False
+            if owner.confirmed:
+                bound = owner is _Binding.TARGET
+            elif _resumes_topic(part, owner):
+                bound = topic
             elif _SELF.match(part):
                 bound = False
-            elif _CONTINUATION.match(part) or (owner is _Binding.UNCERTAIN and _EVENT.search(part)):
-                bound = topic
             if _INCIDENTAL.search(part) and not _EVENT.search(part):
                 bound = False
             if bound:
@@ -333,9 +354,7 @@ def _notice_conflicts(
         return False
     title = notice.title
     scope = _NoticeScope(target, frozenset(h.title for h in context))
-    named = bool(
-        _RELATED_TITLE.search(title) and scope.binding(title, heading=True) is _Binding.TARGET
-    )
+    named = bool(_RELATED_TITLE.search(title) and scope.names_target(title))
     if named and _changes_event(title.replace(target.title, ""), timing):
         return True
     prior = _prior_subject(notice, scope, context)

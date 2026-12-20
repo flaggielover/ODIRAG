@@ -23,6 +23,11 @@ _REFERENCE = re.compile(rf"(?:本|该|前述|上述|此)(?:实施)?(?:{_KIND})$"
 # Evidence on both sides of the object, independent of its document type.
 _BASIS = re.compile(r"(?:根据|依据|按照|依照|参照|按)$")
 _OBJECT = re.compile(r"(?:对|对于|就|关于)$")
+# Section introductions must be independent. A revision nested in another
+# clause (for instance a report about an earlier revision) is a local event.
+_SECTION = re.compile(
+    r"(?:^|[。；;，,：:、])(?:经研究|决定|现|另|再|同时|一是)*(?:对|对于|针对|就|关于)$"
+)
 _REVISION = re.compile(
     r"^(?:的|作|做|进行|予以|如下|有关事项)*(?:调整|变更|修改|修订|更正|说明|通知如下)"
 )
@@ -43,6 +48,7 @@ class Role(Enum):
     MENTION = auto()
     BASIS = auto()
     SUBJECT = auto()
+    REVISION_TARGET = auto()
 
 
 class Identity(Enum):
@@ -71,10 +77,28 @@ def matches(name: str, title: str) -> bool:
     return len(stem) >= 2 and title.startswith(stem)
 
 
+def possible_alias(name: str, title: str) -> bool:
+    """An internal omission can veto an old date, never establish a generated fact.
+
+    Require both a distinctive prefix and a retained qualifier before the kind.
+    """
+    end = _END.search(name)
+    if not end or len(title) <= len(name):
+        return False
+    return any(
+        title.startswith(name[:cut]) and title.endswith(name[cut:])
+        for cut in range(2, end.start() - 1)
+    )
+
+
 def _role(before: str, after: str, revision: bool) -> Role:
     if _BASIS.search(before):
         return Role.BASIS
-    if revision or _ACTION.search(before) or _EVENT.match(after):
+    if revision:
+        if _SECTION.search(before):
+            return Role.REVISION_TARGET
+        return Role.SUBJECT
+    if _ACTION.search(before) or _EVENT.match(after):
         return Role.SUBJECT
     return Role.MENTION
 

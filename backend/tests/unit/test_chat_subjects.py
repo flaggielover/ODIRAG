@@ -168,7 +168,7 @@ def test_identity_and_role_are_independent():
         (Identity.NAME, Role.MENTION),
         (Identity.ENTITY, Role.MENTION),
         (Identity.ENTITY, Role.BASIS),
-        (Identity.ENTITY, Role.SUBJECT),
+        (Identity.ENTITY, Role.REVISION_TARGET),
     ]
 
 
