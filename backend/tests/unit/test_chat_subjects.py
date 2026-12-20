@@ -215,3 +215,22 @@ def test_unverified_quoted_owner_cannot_borrow_a_date(name):
 )
 def test_joint_revision_retains_each_owner(intro):
     assert GATE.assess(Q, [DIRECT, notice(0, intro + CHANGE)]).reason == "conflicting_evidence"
+
+
+@pytest.mark.parametrize("heading", ["对《{}》作相应修订。", "就《{}》的实施安排作补充说明："])
+@pytest.mark.parametrize("target", [A, B])
+def test_revision_scope_is_symmetric(heading, target):
+    first, basis = (OTHER, B) if target == A else (INTRO, A)
+    for gap, event in product(
+        ("请填写《登记卡》。", f"依照《{basis}》的要求，", f"为配合《{basis}》实施，"),
+        ("施行日期顺延至2027年8月1日。", "这项政策推迟施行。"),
+    ):
+        parts = [first, heading.format(target), gap, event]
+        for texts in [parts, ["".join(parts)]]:
+            pool = [DIRECT, hit("其他说明。", B), *[notice(i, v) for i, v in enumerate(texts)]]
+            for ranked in (pool, pool[::-1]):
+                result = GATE.assess(Q, ranked)
+                if target == A:
+                    assert result.reason == "conflicting_evidence"
+                else:
+                    assert result.supported_chunk_ids == (A,)

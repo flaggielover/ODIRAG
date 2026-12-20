@@ -96,7 +96,9 @@ def _role(before: str, after: str, revision: bool) -> Role:
     if _SECTION.search(before):
         if not after or after == "的":
             return Role.HEADING
-        if revision and (not _EVENT.match(after) or after.endswith("如下")):
+        # A dated disposition is local. A revision of the commencement
+        # arrangements can itself introduce the section that follows.
+        if revision and not re.search(r"(?:调整|变更|更正|修改)(?:为|至|到)", after):
             return Role.REVISION_TARGET
     if revision or _ACTION.search(before) or _EVENT.match(after):
         return Role.SUBJECT
@@ -106,7 +108,7 @@ def _role(before: str, after: str, revision: bool) -> Role:
 def _revision(after: str) -> bool:
     # Modifiers between a title and the revision verb are open-ended.
     tail = re.split(r"[《》。；;，,：:]", after, maxsplit=1)[0]
-    return bool(_REVISION.search(tail) and not _DIRECTIVE.search(tail))
+    return bool(_REVISION.search(tail) and not _DIRECTIVE.match(tail))
 
 
 def _identity(
