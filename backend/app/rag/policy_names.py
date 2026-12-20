@@ -1,8 +1,7 @@
 """Recognise policy references before deciding what a particular assertion owns.
 
-A suffix locates a candidate only. Titles, explicit citation marks and a named
-object of a revision establish identity. Unresolved candidates may neither
-displace a notice topic nor authorise a generated claim.
+Quotation marks delimit a name. Identity and the role of that occurrence
+are separate decisions: even a verified policy can be a background reference.
 """
 
 from __future__ import annotations
@@ -25,16 +24,29 @@ _REFERENCE = re.compile(rf"(?:本|该|前述|上述|此)(?:实施)?(?:{_KIND})$"
 _BASIS = re.compile(r"(?:根据|依据|按照|依照|参照|按)$")
 _OBJECT = re.compile(r"(?:对|对于|就|关于)$")
 _REVISION = re.compile(
-    r"^(?:的|作|做|进行|予以|如下|有关事项)*(?:调整|变更|修改|修订|更正|通知如下)"
+    r"^(?:的|作|做|进行|予以|如下|有关事项)*(?:调整|变更|修改|修订|更正|说明|通知如下)"
 )
+# A coordinated list shares the revision frame around the whole list.
+_LIST_BEFORE = re.compile(r"(?:《[^《》]+》[和与及、]?)+$")
+_LIST_AFTER = re.compile(r"^(?:[和与及、]?《[^《》]+》)+")
+_ACTION = re.compile(r"(?:废止|撤销|修订|修改|调整|暂停执行|停止执行|暂缓施行)$")
+_ANNOTATION = re.compile(r"^(?:（[^（）]*号）|\([^()]*号\))")
 _DIRECTIVE = re.compile(r"^请|(?:应当|应|须|可|要)\w{2,}")
-_PREDICATE = re.compile(
-    r"^(?:的|将|已|正式|原定)*(?:自|从|于|适用|施行|实施|执行|生效|实行|申报|申请|"
-    r"暂停|暂缓|延期|推迟|废止|不再|最高|补贴|支持对象|有效期|何时|什么时候|哪天)"
+_EVENT = re.compile(
+    r"^(?:的|将|已|正式|原定|同时|拟|不|暂不|尚未|经批准后)*(?:自|从|于|施行|实施|执行|生效|实行|"
+    r"暂停|暂缓|延期|推迟|延后|顺延|停止|中止|撤销|失效|废止|不再|有效期)"
 )
+_PREDICATE = re.compile(r"^的?(?:适用|申报|申请|最高|补贴|支持对象|何时|什么时候|哪天)")
+
+
+class Role(Enum):
+    MENTION = auto()
+    BASIS = auto()
+    SUBJECT = auto()
 
 
 class Identity(Enum):
+    NAME = auto()
     ENTITY = auto()
     GENERIC = auto()
     UNCERTAIN = auto()
@@ -44,8 +56,7 @@ class Identity(Enum):
 class Mention:
     name: str
     identity: Identity
-    # A policy cited as background need not be the topic of the next provision.
-    incidental: bool = False
+    role: Role
 
 
 def matches(name: str, title: str) -> bool:
@@ -60,23 +71,31 @@ def matches(name: str, title: str) -> bool:
     return len(stem) >= 2 and title.startswith(stem)
 
 
-def _plain(raw: str, after: str, titles: Collection[str]) -> Mention:
-    prefix = None if raw in titles else _PREFIX.match(raw)
-    name = raw[prefix.end() :] if prefix else raw
-    if _END.fullmatch(name) or _REFERENCE.fullmatch(name):
-        return Mention(name, Identity.GENERIC)
+def _role(before: str, after: str, revision: bool) -> Role:
+    if _BASIS.search(before):
+        return Role.BASIS
+    if revision or _ACTION.search(before) or _EVENT.match(after):
+        return Role.SUBJECT
+    return Role.MENTION
+
+
+def _identity(
+    name: str, after: str, titles: Collection[str], quoted: bool, revision: bool
+) -> Identity:
+    if not quoted and (_END.fullmatch(name) or _REFERENCE.fullmatch(name)):
+        return Identity.GENERIC
     if any(matches(name, title) for title in titles):
-        return Mention(name, Identity.ENTITY, bool(prefix and _BASIS.search(prefix[0])))
-    if prefix and _OBJECT.search(prefix[0]) and _REVISION.match(after):
-        return Mention(name, Identity.ENTITY)
-    if _prose(name, after):
-        return Mention(name, Identity.GENERIC)
-    return Mention(name, Identity.UNCERTAIN)
+        return Identity.ENTITY
+    if revision:
+        return Identity.ENTITY
+    if quoted:
+        return Identity.ENTITY if _END.search(name) else Identity.NAME
+    return Identity.GENERIC if _prose(name, after) else Identity.UNCERTAIN
 
 
 def _prose(name: str, after: str) -> bool:
     """Objects in directives and embedded common nouns are not claim subjects."""
-    if _PREDICATE.match(after) or after.startswith(("：", ":")):
+    if _EVENT.match(after) or _PREDICATE.match(after) or after.startswith(("：", ":")):
         return False
     return bool(
         _DIRECTIVE.search(name)
@@ -91,11 +110,19 @@ def _prose(name: str, after: str) -> bool:
 def mentions(text: str, titles: Collection[str] = ()) -> Iterator[Mention]:
     """Resolve against the caller's evidence scope, never the retrieval ranking."""
     for match in _MENTION.finditer(re.sub(r"\s+", "", text)):
-        if name := match["quoted"]:
-            before = match.string[: match.start()]
-            yield Mention(name, Identity.ENTITY, bool(_BASIS.search(before)))
-        else:
-            yield _plain(match["plain"], match.string[match.end() :], titles)
+        quoted = bool(match["quoted"])
+        raw = match["quoted"] or match["plain"]
+        prefix = None if quoted or raw in titles else _PREFIX.match(raw)
+        offset = prefix.end() if prefix else 0
+        name = raw[offset:]
+        before = match.string[: match.start() + offset]
+        after = _ANNOTATION.sub("", match.string[match.end() :])
+        if quoted:
+            before = _LIST_BEFORE.sub("", before)
+            after = _LIST_AFTER.sub("", after)
+        revision = bool(_OBJECT.search(before) and _REVISION.match(after))
+        identity = _identity(name, after, titles, quoted, revision)
+        yield Mention(name, identity, _role(before, after, revision))
 
 
 def normalize_owner(text: str, title: str, subject: str) -> str:

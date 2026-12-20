@@ -6,7 +6,7 @@ from itertools import product
 
 import pytest
 
-from app.rag.policy_names import Identity, mentions
+from app.rag.policy_names import Identity, Role, mentions
 from tests.unit.test_chat_evidence_binding import CHANGE, DIRECT, INTRO, OTHER, notice
 from tests.unit.test_round3_evidence import GATE, START, A, B, Q, hit
 
@@ -117,3 +117,101 @@ def test_a_cited_basis_does_not_replace_the_amended_policy(basis):
         [notice(1, INTRO), notice(2, basis), notice(3, CHANGE)],
     ]:
         assert GATE.assess(Q, [DIRECT, other, *chunks]).reason == "conflicting_evidence"
+
+
+@pytest.mark.parametrize("mode", ["extract", "fixed"])
+@pytest.mark.parametrize("owner", [A, B])
+@pytest.mark.parametrize(
+    "gap",
+    [
+        "请填写《申报表》并加盖公章。",
+        "申请单位须签署《信用承诺书》。",
+        "请上传《营业执照》副本。",
+        "请按要求编制《项目申报书》。",
+        "相关内容已在《星河日报》刊登。",
+        "请填写《申报表》《承诺书》和《汇总表》。",
+        "请填写申报表并加盖公章。",
+        "各地要加强组织领导。",
+        "",
+    ],
+)
+async def test_notice_date_in_both_modes(mode, owner, gap):
+    from app.llm import AnswerResult
+    from tests.unit.test_chat_grounding import _service
+
+    body = f"现对《{owner}》作如下调整。{gap}该办法施行日期延期至2026年9月1日。"
+    service = await _service(
+        AnswerResult(answer=DIRECT.content, cited_chunk_ids=["orig"]),
+        documents=[
+            ("orig", DIRECT.content, A, "https://example.gov/a"),
+            ("notice", body, "关于调整政策施行日期的通知", "https://example.gov/n"),
+        ],
+    )
+    if mode == "extract":
+        service.orchestrator = None
+    result = await service.answer(Q)
+    if owner == A:
+        assert result.refusal and "conflicting_evidence" in result.refusal_reasons
+        assert not result.citations and "2026年1月1日" not in result.answer
+    else:
+        assert not result.refusal and "2026年1月1日" in result.answer
+        assert "9月1日" not in result.answer
+        assert [c.chunk_id for c in result.citations] == ["orig"]
+
+
+def test_identity_and_role_are_independent():
+    titles = {A, B}
+    refs = list(
+        mentions(f"请填写《回执单》。请查阅《{B}》。依据《{B}》，现对《{A}》作如下调整。", titles)
+    )
+    assert [(ref.identity, ref.role) for ref in refs] == [
+        (Identity.NAME, Role.MENTION),
+        (Identity.ENTITY, Role.MENTION),
+        (Identity.ENTITY, Role.BASIS),
+        (Identity.ENTITY, Role.SUBJECT),
+    ]
+
+
+@pytest.mark.parametrize(
+    "gap",
+    [
+        "请另附《材料清单》和《授权委托书》。",
+        "结果将在《西岭周刊》刊登。",
+        f"请查阅《{B}》。",
+        f"根据《{B}》（星财〔2026〕8号）执行。",
+        f"参照{B}办理。",
+        f"请核验《{B}》申报材料。",
+    ],
+)
+@pytest.mark.parametrize("split", [False, True])
+def test_mention_cannot_switch_even_with_matching_evidence(gap, split):
+    source = hit(DIRECT.content, document_number="晨财〔2026〕1号")
+    for start, conflict in [
+        (INTRO, True),
+        (OTHER, False),
+        (INTRO + OTHER, False),
+        (OTHER + INTRO, True),
+    ]:
+        parts = [start, gap, CHANGE]
+        if not split:
+            parts = ["".join(parts)]
+        chunks = [notice(i, part) for i, part in enumerate(parts)]
+        pool = [source, hit("另附说明。", B), hit("随文报送。", "材料清单"), *chunks]
+        for ranked in (pool, pool[::-1]):
+            result = GATE.assess(Q, ranked)
+            if conflict:
+                assert result.reason == "conflicting_evidence"
+            else:
+                assert result.supported_chunk_ids == (A,)
+
+
+@pytest.mark.parametrize("name", ["《材料清单》", "《岭南周刊》", "《异地办事指南》"])
+def test_unverified_quoted_owner_cannot_borrow_a_date(name):
+    assert not GATE.validate_answer(query=Q, answer=name + START, cited_hits=[DIRECT]).sufficient
+
+
+@pytest.mark.parametrize(
+    "intro", [f"现对《{A}》和《{B}》作如下调整。", f"现对《{B}》《{A}》作如下调整。"]
+)
+def test_joint_revision_retains_each_owner(intro):
+    assert GATE.assess(Q, [DIRECT, notice(0, intro + CHANGE)]).reason == "conflicting_evidence"

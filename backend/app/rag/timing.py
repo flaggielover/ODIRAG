@@ -13,7 +13,7 @@ from app.policy_intelligence.extraction import (
     parse_calendar_date,
 )
 from app.policy_intelligence.identity import document_number_key, document_number_mentions
-from app.rag.policy_names import Identity, matches, mentions
+from app.rag.policy_names import Identity, Mention, Role, matches, mentions
 from app.retrieval import RetrievalHit
 
 
@@ -232,26 +232,31 @@ class _NoticeScope:
     target: RetrievalHit
     titles: frozenset[str]
 
-    def binding(self, part: str) -> _Binding:
+    def binding(self, part: str, *, heading: bool = False) -> _Binding:
         """Resolve a subject once. Only confirmed bindings may replace a topic."""
+        refs = list(mentions(part, self.titles))
+        subjects = [r for r in refs if r.role is Role.SUBJECT]
+        if not heading and refs and not subjects:
+            return _Binding.NEUTRAL
         number = document_number_key(self.target.metadata.get("document_number"))
         keys = {m.key for m in document_number_mentions(part) if m.key}
         if number and keys:
             return _Binding.TARGET if number in keys else _Binding.OTHER
-        return self._by_title(part)
+        if heading:
+            subjects = [r for r in refs if r.role is not Role.BASIS]
+        return self._by_title(part, subjects, any(r.role is Role.BASIS for r in refs))
 
-    def _by_title(self, part: str) -> _Binding:
-        refs = list(mentions(part, self.titles))
-        names = [r.name for r in refs if r.identity is Identity.ENTITY and not r.incidental]
+    def _by_title(self, part: str, subjects: Sequence[Mention], basis: bool) -> _Binding:
+        names = [r.name for r in subjects if r.identity is Identity.ENTITY]
         if names:
             owns = any(matches(name, self.target.title) for name in names)
             return _Binding.TARGET if owns else _Binding.OTHER
-        if self.target.title in part and not any(r.incidental for r in refs):
+        if not basis and self.target.title in _NAMED.sub("", part):
             derivative = re.search(
                 re.escape(self.target.title) + r"(?:实施细则|配套办法|指南|附件)", part
             )
             return _Binding.OTHER if derivative else _Binding.TARGET
-        if any(r.identity is Identity.UNCERTAIN for r in refs):
+        if any(r.identity in {Identity.NAME, Identity.UNCERTAIN} for r in subjects):
             return _Binding.UNCERTAIN
         return _Binding.NEUTRAL
 
@@ -328,7 +333,9 @@ def _notice_conflicts(
         return False
     title = notice.title
     scope = _NoticeScope(target, frozenset(h.title for h in context))
-    named = bool(_RELATED_TITLE.search(title) and scope.binding(title) is _Binding.TARGET)
+    named = bool(
+        _RELATED_TITLE.search(title) and scope.binding(title, heading=True) is _Binding.TARGET
+    )
     if named and _changes_event(title.replace(target.title, ""), timing):
         return True
     prior = _prior_subject(notice, scope, context)
