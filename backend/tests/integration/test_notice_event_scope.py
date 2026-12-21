@@ -155,6 +155,16 @@ def _defined_object_cases():
                 yield intro + gap + clause, False, owner == A
 
 
+def _notice_title_cases():
+    for gap in ("", f"\n\n{PARA}\n\n一、"):
+        for owner in (A, B):
+            intro = f'《{owner}》（以下简称"补贴办法"）已印发。'
+            yield intro + gap + f"现通报补贴办法施行日期调整为{NEW}。", False, owner == A
+        intro = f"《{A}》（以下简称补贴办法）已印发。"
+        for suffix in ("申报指引", "操作规程"):
+            yield intro + gap + f"现将补贴办法{suffix}的施行日期调整为{NEW}。", False, False
+
+
 CASES = [
     *_cases(),
     *_mixed_cases(),
@@ -162,6 +172,7 @@ CASES = [
     *_alias_cases(),
     *_revision_object_cases(),
     *_defined_object_cases(),
+    *_notice_title_cases(),
 ]
 matrix = pytest.mark.parametrize(
     "body,with_b,conflict",

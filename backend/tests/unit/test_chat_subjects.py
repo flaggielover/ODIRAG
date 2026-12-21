@@ -395,3 +395,66 @@ def test_causal_clause_changes_its_own_policy(cause, owner):
             assert result.supported_chunk_ids == (A,)
     anchor = notice(1, "本通知于《扶持办法》施行之日起执行。")
     assert GATE.assess(Q, [DIRECT, definition, anchor]).supported_chunk_ids == (A,)
+
+
+@pytest.mark.parametrize(
+    "target,other,alias",
+    [
+        (A, B, "补贴办法"),
+        ("海川人才引进实施细则", "西岭人才引进实施细则", "引才细则"),
+    ],
+)
+@pytest.mark.parametrize(
+    "verb",
+    [
+        "通报",
+        "告知",
+        "公示",
+        "批复",
+        "核准",
+        "转发",
+        "研究确定",
+        "认定",
+        "商定",
+        "核定",
+        "备案",
+        "提请",
+        "敬告",
+        "重新明确",
+        "同意将",
+        "会同有关部门将",
+        "发文明确",
+        "明确将",
+        "联合会商后公布",
+        "经集体审议确认",
+    ],
+)
+def test_declared_name_is_independent_of_predicate(target, other, alias, verb):
+    query = f"《{target}》何时开始施行？"
+    direct = hit("本" + target[-2:] + START + "。", target)
+    for owner in (target, other):
+        intro = f'《{owner}》（以下简称"{alias}"）已印发。'
+        for name in (alias, f"「{alias}」"):
+            text = f"现{verb}{name}施行日期调整为2026年9月1日。"
+            for chunks in ([notice(0, intro + text)], [notice(1, text), notice(0, intro)]):
+                result = GATE.assess(query, [direct, *chunks])
+                if owner == target:
+                    assert result.reason == "conflicting_evidence"
+                else:
+                    assert result.supported_chunk_ids == (target,)
+
+
+@pytest.mark.parametrize("suffix", ["申报指引", "操作规程", "配套工作手册", "实施细则"])
+def test_derivative_name_is_not_a_policy_event(suffix):
+    definition = notice(0, f"《{A}》（以下简称补贴办法）已印发。")
+    for name in ("补贴办法", "《补贴办法》"):
+        event = notice(1, f"现通报{name}{suffix}的施行日期调整为2028年1月1日。")
+        assert GATE.assess(Q, [DIRECT, event, definition]).supported_chunk_ids == (A,)
+
+
+def test_title_shields_declared_substring_even_after_unknown_predicate():
+    definition = notice(0, f"《{A}》（以下简称补贴办法）已印发。")
+    event = notice(1, f"现公示{B}的施行日期调整为2028年1月1日。")
+    assert GATE.assess(
+        Q, [DIRECT, event, definition, hit("其他内容。", B)]
+    ).supported_chunk_ids == (A,)

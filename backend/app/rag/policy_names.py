@@ -24,9 +24,9 @@ _REFERENCE = re.compile(rf"(?:本|该|前述|上述|此)(?:实施)?(?:{_KIND})$"
 _BASIS = re.compile(r"(?:根据|依据|按照|依照|参照|按)$")
 # A heading can consist of a title alone. Separate its framing words
 # from the policy name and from a provision or directive about that name.
-_SECTION = re.compile(
-    r"(?:^|[。；;，,：:、])(?:经研究|决定|现|另|再|同时|一是)*(?:将|对|对于|针对|就|关于|涉及)?$"
-)
+_LEAD = r"(?:经研究|决定|现|另|再|同时|一是)*"
+_OBJECT = r"(?:对于|针对|关于|涉及|将|对|就)"
+_SECTION = re.compile(rf"(?:^|[。；;，,：:、]){_LEAD}{_OBJECT}?$")
 _REVISION = re.compile(r"调整|变更|修改|修订|更正|说明|事项|通知如下")
 _CAUSE = re.compile(r"(?:鉴于|由于|因|考虑到)$")
 _ANCHOR = re.compile(r"(?:待|自|从|在|于|至|与)$")
@@ -179,62 +179,59 @@ _DEFINITION = re.compile(
 )
 
 
-# A name can follow a predicate without whitespace, even mid-sentence.
-# Protect known longer titles before looking for these grammatical boundaries.
-_OBJECT_FRAME = re.compile(
-    r"(?:把|将|对|对于|针对|关于|就|涉及|有关|依据|依照|按照|根据|参照|"
-    r"同意|决定|明确|宣布|公布|公告|调整|更改|变更|推迟|延后|延期|顺延|"
-    r"延长|暂停|暂缓|停止|取消|终止|作废|废除|施行|实施|执行|及|和|起|后|前)$"
+# A declared name needs no preceding delimiter or recognised verb. Only
+# protect a longer nominal object when the clause itself marks its start
+# (现将星河补贴办法), or when the surrounding title is already known.
+_NAMED_OBJECT = re.compile(rf"(?<!\w){_LEAD}{_OBJECT}\w{{2,}}$")
+# A separate document may have an arbitrary name between the alias and
+# the possessive event field, e.g. 办法申报指引的施行日期. Keep the entire
+# name together so 实施 in 实施细则 is not parsed as a second event.
+_DERIVATIVE = re.compile(
+    rf"(?:实施|配套|管理|执行)(?:{_KIND})|指南|附件|"
+    r"(?![的与及和、])\w{2,24}?(?=的(?:施行|实施|生效|执行|实行)(?:日期|时间|期限))"
 )
-_DERIVATIVE = rf"(?:实施|配套|管理|执行)(?:{_KIND})|指南|附件"
 
 
-def _bare_reference(before: str) -> bool:
-    lead = re.search(r"(?<!\w)\w+$", before)
-    if not lead:
-        return True
-    frame = lead[0]
-    return bool(
-        _SECTION.fullmatch(frame)
-        or _OBJECT_FRAME.search(frame)
-        or _ACTION.search(frame)
-        or _CAUSE.search(frame)
-        or _ANCHOR.fullmatch(frame)
-    )
+def _longer_object(before: str) -> bool:
+    obj = _NAMED_OBJECT.search(before)
+    return bool(obj and not _SECTION.fullmatch(obj[0]) and not _REVISION.search(obj[0]))
 
 
-def _expand_references(text: str, aliases: dict[str, str], titles: Collection[str]) -> str:
+def _expand_references(text: str, aliases: dict[str, str], titles: set[str]) -> str:
     if not aliases:
         return text
     # Match entire titles first, so an alias like 办法 is never expanded
     # inside a different title ending in that word.
     protected = {t for t in (*titles, *aliases.values()) if t and t in text}
     names = "|".join(map(re.escape, sorted(protected | aliases.keys(), key=len, reverse=True)))
-    tokens = re.compile(
-        rf"(?P<token>{_QUOTED_NAME}|(?P<bare>{names}))(?P<derivative>{_DERIVATIVE})?"
-    )
-    last = 0
-
-    def expand(match: re.Match[str]) -> str:
-        nonlocal last
-        # A preceding resolved name can start a list (甲和乙). An embedded
-        # substring that failed the boundary check cannot start one.
-        if match["bare"] and not _bare_reference(text[last : match.start()]):
-            return match[0]
-        last = match.end()
-        name = match["token"].strip('《》“”"')
+    tokens = re.compile(rf"{_QUOTED_NAME}|(?P<bare>{names})")
+    result: list[str] = []
+    start = 0
+    for match in tokens.finditer(text):
+        if match.start() < start:
+            continue
+        name = match[0].strip('《》“”"')
         if name not in aliases:
-            return match[0]
-        if match["derivative"]:
-            # Keep 实施 inside the other policy's title, not as a second event.
-            return f"《{name}{match['derivative']}》"
-        return f"《{aliases[name]}》"
+            continue
+        before = text[start : match.start()]
+        if match["bare"] and _longer_object(before):
+            continue
+        result.append(before)
+        start = match.end()
+        tail = text[start:]
+        extra = _DERIVATIVE.match(tail)
+        if extra and (_END.search(extra[0]) or not _EVENT.match(tail)):
+            derivative = name + extra[0]
+            titles.add(derivative)
+            result.append(f"《{derivative}》")
+            start += extra.end()
+        else:
+            result.append(f"《{aliases[name]}》")
+    return "".join([*result, text[start:]])
 
-    return tokens.sub(expand, text)
 
-
-def expand_notice_aliases(text: str, titles: Collection[str], aliases: dict[str, str]) -> str:
-    """Read definitions in order and apply them only to subsequent references."""
+def expand_notice_aliases(text: str, titles: set[str], aliases: dict[str, str]) -> str:
+    """Update notice-local titles and aliases in source order, never the query scope."""
     if not aliases and "称" not in text:
         return text
     text = re.sub(r"[ \t\r]+", "", text.translate(_NOTICE_QUOTES))

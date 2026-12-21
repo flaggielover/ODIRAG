@@ -279,7 +279,8 @@ def _reference_binding(part: str, refs: list[Mention]) -> _Binding:
 @dataclass(frozen=True)
 class _NoticeScope:
     target: RetrievalHit
-    titles: frozenset[str]
+    # Only this notice may recognise additional titles from its definitions.
+    titles: set[str]
 
     def clauses(self, sentence: str) -> Iterator[tuple[str, _Binding, bool]]:
         """Only confirmed headings can switch away from a potential conflict."""
@@ -468,7 +469,7 @@ def _notice_conflicts(
     if not _compatible_target(notice, target):
         return False
     title = notice.title
-    scope = _NoticeScope(target, frozenset(h.title for h in context))
+    scope = _NoticeScope(target, {h.title for h in context})
     named = bool(_RELATED_TITLE.search(title) and scope.names_target(title))
     if named and _changes_event(title.replace(target.title, ""), timing):
         return True
