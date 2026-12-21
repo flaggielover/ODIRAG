@@ -169,18 +169,20 @@ def mentions(text: str, titles: Collection[str] = ()) -> Iterator[Mention]:
 
 # Definitions are local to a notice. Never add them to the aliases accepted
 # by query matching or generated-answer validation.
+_NOTICE_QUOTES = str.maketrans("「」『』‘’〈〉", "《》《》《》《》")
 _QUOTED_NAME = r'《[^《》\n]+》|“[^“”\n]+”|"[^"\n]+"'
 _DEFINITION = re.compile(
     rf"(?P<source>{_QUOTED_NAME}|\w{{2,80}})"
-    r"[（(](?:以下(?:简)?称|下称|简称)[《“\"]?(?P<alias>[^《》“”\"（）()，。\n]+)[》”\"]?[）)]"
+    r"[（(](?:以下(?:简)?称|下称|简称)(?:为|[：:])?[《“\"]?(?P<alias>[^《》“”\"（）()，。\n]+)[》”\"]?[）)]"
 )
 
 
-# In Chinese a grammatical frame, not a Unicode word boundary, separates
-# a bare object from its verb. A single preposition requires a boundary.
-# A compound predicate can itself follow a subject (市政府决定将…).
+# A name can follow a predicate without whitespace, even mid-sentence.
+# Protect known longer titles before looking for these grammatical boundaries.
 _OBJECT_FRAME = re.compile(
-    r"(?:^|经研究|决定|现|拟|兹|特|另|再|同时|同意|请|本次|一是)(?:把|将|对|就)$"
+    r"(?:把|将|对|对于|针对|关于|就|涉及|有关|依据|依照|按照|根据|参照|"
+    r"同意|决定|明确|宣布|公布|公告|调整|更改|变更|推迟|延后|延期|顺延|"
+    r"延长|暂停|暂缓|停止|取消|终止|作废|废除|施行|实施|执行|及|和|起|后|前)$"
 )
 _DERIVATIVE = rf"(?:实施|配套|管理|执行)(?:{_KIND})|指南|附件"
 
@@ -193,20 +195,21 @@ def _bare_reference(before: str) -> bool:
     return bool(
         _SECTION.fullmatch(frame)
         or _OBJECT_FRAME.search(frame)
-        or _PREFIX.fullmatch(frame)
         or _ACTION.search(frame)
         or _ANCHOR.fullmatch(frame)
-        or frame in {"和", "及"}
     )
 
 
-def _expand_references(text: str, aliases: dict[str, str]) -> str:
+def _expand_references(text: str, aliases: dict[str, str], titles: Collection[str]) -> str:
     if not aliases:
         return text
     # Match entire titles first, so an alias like 办法 is never expanded
     # inside a different title ending in that word.
-    names = "|".join(map(re.escape, sorted(aliases, key=len, reverse=True)))
-    tokens = re.compile(rf"(?:{_QUOTED_NAME}|(?P<bare>{names}))(?P<derivative>{_DERIVATIVE})?")
+    protected = {t for t in (*titles, *aliases.values()) if t and t in text}
+    names = "|".join(map(re.escape, sorted(protected | aliases.keys(), key=len, reverse=True)))
+    tokens = re.compile(
+        rf"(?P<token>{_QUOTED_NAME}|(?P<bare>{names}))(?P<derivative>{_DERIVATIVE})?"
+    )
     last = 0
 
     def expand(match: re.Match[str]) -> str:
@@ -216,7 +219,7 @@ def _expand_references(text: str, aliases: dict[str, str]) -> str:
         if match["bare"] and not _bare_reference(text[last : match.start()]):
             return match[0]
         last = match.end()
-        name = match[0].removesuffix(match["derivative"] or "").strip('《》“”"')
+        name = match["token"].strip('《》“”"')
         if name not in aliases:
             return match[0]
         if match["derivative"]:
@@ -231,11 +234,11 @@ def expand_notice_aliases(text: str, titles: Collection[str], aliases: dict[str,
     """Read definitions in order and apply them only to subsequent references."""
     if not aliases and "称" not in text:
         return text
-    text = re.sub(r"[ \t\r]+", "", text)
+    text = re.sub(r"[ \t\r]+", "", text.translate(_NOTICE_QUOTES))
     result = []
     start = 0
     for definition in _DEFINITION.finditer(text):
-        result.append(_expand_references(text[start : definition.start()], aliases))
+        result.append(_expand_references(text[start : definition.start()], aliases, titles))
         raw = definition["source"]
         source = raw.strip('《》“”"')
         name = source if source in titles or raw != source else _PREFIX.sub("", source)
@@ -243,7 +246,7 @@ def expand_notice_aliases(text: str, titles: Collection[str], aliases: dict[str,
         if not _END.fullmatch(name) and (_END.search(name) or name in titles):
             aliases[definition["alias"]] = name
         start = definition.end()
-    result.append(_expand_references(text[start:], aliases))
+    result.append(_expand_references(text[start:], aliases, titles))
     return "".join(result)
 
 

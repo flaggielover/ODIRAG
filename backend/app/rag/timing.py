@@ -342,6 +342,11 @@ class _NoticeScope:
         # Plain names may be glued to the preceding predicate. Recover only
         # evidence-anchored suffixes, without widening generated-answer aliases.
         title = self.target.title
+        # A bare qualified suffix (补贴办法) can denote this policy even
+        # without a local definition. Veto the old date only. Never import
+        # a definition from another document, version or attachment.
+        if len(name) >= 4 and title.endswith(name):
+            return True
         start = name.rfind(title[:2])
         if start < 0:
             return False
@@ -401,6 +406,8 @@ def _notice_context(
     index = _position(notice)
     topics: list[tuple[int, bool]] = []
     aliases: dict[str, str] = {}
+    if notice.metadata.get("attachment_id") is None:
+        expand_notice_aliases(notice.title, scope.titles, aliases)
     prior = sorted(_prior_chunks(notice, scope, context), key=lambda item: item[0])
     for pos, group in groupby(prior, key=lambda item: item[0]):
         chunks = list(group)
