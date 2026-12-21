@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from itertools import groupby
 
@@ -281,6 +281,7 @@ def _anchor_only(part: str, refs: list[Mention]) -> bool:
 class _NoticeScope:
     target: RetrievalHit
     names: NoticeNames
+    revision_titles: set[str] = field(default_factory=set)
 
     def clauses(self, sentence: str) -> Iterator[tuple[str, EventOwner | None, bool]]:
         """None carries no new claim (e.g. ellipsis), distinct from a plausible link."""
@@ -291,6 +292,11 @@ class _NoticeScope:
             headings = [r for r in refs if r.role in {Role.HEADING, Role.REVISION_TARGET}]
             subjects = headings or [r for r in refs if r.role is Role.SUBJECT]
             owner = self._clause_owner(part, refs, subjects)
+            self.revision_titles.update(
+                r.name
+                for r in headings
+                if r.role is Role.REVISION_TARGET and f"《{r.name}》" in part
+            )
             # A weak link can carry a veto across a colon or a chunk break,
             # never evidence for switching to an unrelated section.
             opens = owner is not None and (
@@ -362,7 +368,7 @@ class _NoticeScope:
         # A provision immediately following a resolved instrument belongs to
         # it. Neither its generic noun nor a predicate inside that noun can
         # introduce an independent event. Target links were checked first.
-        owners = [r for r in subjects if self._exclusive(r.name)]
+        owners = [r for r in subjects if self._exclusive(r, part)]
         for ref in subjects:
             if ref in owners:
                 continue
@@ -381,11 +387,17 @@ class _NoticeScope:
             r.role is Role.REVISION_TARGET for r in owners
         )
 
-    def _exclusive(self, name: str) -> bool:
+    def _exclusive(self, ref: Mention, part: str) -> bool:
+        name = ref.name
+        parallel = (
+            ref.role is Role.REVISION_TARGET
+            and self.target.title in self.revision_titles
+            and f"《{name}》" in part
+        )
         return (
             name in self.names.titles
             or name in self.names.independent
-            or competing_designation(name, self.target.title)
+            or competing_designation(name, self.target.title, parallel_revision=parallel)
             or independent_topic(name, self.target.title)
         )
 

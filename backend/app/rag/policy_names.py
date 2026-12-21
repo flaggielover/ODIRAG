@@ -194,23 +194,46 @@ _INSTRUMENT = re.compile(
 )
 
 
+def _deictic(name: str) -> bool:
+    return bool(re.match(r"[本该此我各全]", name))
+
+
 def _designation(name: str) -> bool:
-    if re.match(r"[本该此我各全]", name):
+    if _deictic(name):
         return False
     return bool(_DIVISION.fullmatch(name) or _GEOGRAPHIC.fullmatch(name) or _ISSUER.fullmatch(name))
 
 
-def competing_designation(candidate: str, title: str) -> bool:
+def _common_tail_length(candidate: str, title: str) -> int:
+    common = 0
+    for left, right in zip(reversed(candidate), reversed(title), strict=False):
+        if left != right:
+            break
+        common += 1
+    return common
+
+
+def competing_designation(candidate: str, title: str, *, parallel_revision: bool = False) -> bool:
     """Only a substitution that preserves a substantive topic can exclude."""
-    if not candidate or not title or candidate.startswith(title) or title.startswith(candidate):
+    if candidate.startswith(title) or title.startswith(candidate):
         return False
-    for i in range(2, min(len(candidate), 33)):
-        topic = candidate[i:]
-        if title.endswith(topic) and _END.search(topic) and not _END.fullmatch(topic):
-            prefix = candidate[:i]
-            if _designation(prefix) and prefix not in title:
-                return True
-    return False
+    common = _common_tail_length(candidate, title)
+    if not (kind := _END.search(candidate)):
+        return False
+    # Require the substantive topic to survive, not just the document
+    # class. A second, explicitly named revision section can establish
+    # the contrast even for names with no geographic or issuer marker.
+    topic_size = common - len(kind[0])
+    prefix = candidate[:-common]
+    if topic_size < 2 or prefix in title or _deictic(prefix):
+        return False
+    if _REFERENCE.fullmatch(prefix + kind[0]) or prefix.endswith("的"):
+        return False
+    if parallel_revision and topic_size >= 4 and len(title) - common >= 2 and len(prefix) >= 2:
+        return True
+    # Common text can include the administrative level and department.
+    # Try each authority boundary that leaves the shared subject intact.
+    return any(_designation(candidate[:i]) for i in range(len(prefix), min(33, kind.start() - 1)))
 
 
 def independent_topic(candidate: str, title: str) -> bool:

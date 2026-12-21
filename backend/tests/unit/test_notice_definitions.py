@@ -149,3 +149,31 @@ def test_parallel_redefinition_or_joint_event_must_not_clear_the_veto():
     _check(A, notice(0, intro), notice(1, reverse + event))
     for tail in ("与申报指引", "及资金拨付流程", "和配套工作手册"):
         _check(A, notice(0, intro + f"现将补贴办法{tail}的施行日期调整为{DATE}。"))
+
+
+@pytest.mark.parametrize("places", [("晨光", "星河"), ("杭州", "宁波"), ("宏远", "弘毅")])
+def test_mirror_two_explicit_revision_headings(places):
+    titles = tuple(place + "企业补贴办法" for place in places)
+    for target, second, split in product(titles, titles, [False, True]):
+        first = titles[1 - titles.index(second)]
+        clauses = [
+            f"现对《{first}》作如下调整。",
+            f"就《{second}》的实施安排作补充说明：",
+            f"依照《{first}》的要求，",
+            f"施行日期顺延至{DATE}。",
+        ]
+        chunks = clauses if split else ["".join(clauses)]
+        direct = hit("本办法" + START + "。", target)
+        pool = [direct, *[notice(i, chunk) for i, chunk in enumerate(chunks)]]
+        for context in (pool, pool[::-1]):
+            result = GATE.assess(f"《{target}》何时开始施行？", context)
+            if target == second:
+                assert result.reason == "conflicting_evidence"
+            else:
+                assert result.supported_chunk_ids == (target,)
+
+
+def test_qualified_heading_is_not_an_independent_named_revision():
+    for label in ("上述企业补贴办法", "本市企业补贴办法", "新修订的企业补贴办法"):
+        body = f"现对《{A}》作如下调整。对《{label}》作相应修订。施行日期顺延至{DATE}。"
+        _check(A, notice(0, body))
