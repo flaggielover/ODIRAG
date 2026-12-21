@@ -187,6 +187,10 @@ class _Concepts:
     designations: frozenset[str]
     activities: frozenset[str]
     publications: frozenset[str]
+    divisions: frozenset[str]
+    landforms: frozenset[str]
+    subjects: frozenset[str]
+    actions: frozenset[str]
 
 
 @cache
@@ -204,7 +208,15 @@ def _concepts() -> _Concepts:
     # Words that also express a decision can introduce a provision.
     products.difference_update(lexicon.get_members("Hc14C"))
     activities = classes["H"] - classes["E"] - classes["I"]
-    return _Concepts(frozenset(objects), frozenset(activities), frozenset(products))
+    return _Concepts(
+        frozenset(objects),
+        frozenset(activities),
+        frozenset(products),
+        frozenset(lexicon.get_members("Di02")),
+        frozenset(lexicon.get_members("Be") - classes["C"]),
+        frozenset(classes["D"] - classes["H"]),
+        frozenset(classes["H"] | classes["I"]),
+    )
 
 
 def competing_designation(candidate: str, title: str) -> bool:
@@ -218,9 +230,51 @@ def competing_designation(candidate: str, title: str) -> bool:
         common += 1
     if not common or _END.fullmatch(title[-common:]):
         return False
-    roots = _concepts().designations
+    concepts = _concepts()
+    roots = concepts.designations
+    # A geographic designation plus a jurisdiction can replace the
+    # entire name of a locality. A bare administrative level cannot.
+    if title[:-common] in roots and _named_division(candidate[:-common], concepts):
+        return True
     return candidate[:-common] in roots and any(
         title[:i] in roots for i in range(2, len(title) - common + 1)
+    )
+
+
+def independent_topic(candidate: str, title: str) -> bool:
+    """A separate named jurisdiction/designation, subject and action must agree.
+
+    A prior heading can still govern an unverified reference. Only switch
+    for a self-contained policy with a disjoint topic and its own predicate.
+    """
+    end = _END.search(candidate)
+    if not end:
+        return False
+    stem = candidate[: end.start()]
+    if any(stem[i : i + 2] in title for i in range(len(stem) - 1)):
+        return False
+    concepts = _concepts()
+    return any(
+        _distinct_frame(stem[:i], concepts) and _has_topic(stem[i:], concepts)
+        for i in range(2, len(stem) - 3)
+    )
+
+
+def _distinct_frame(prefix: str, concepts: _Concepts) -> bool:
+    return prefix in concepts.designations or _named_division(prefix, concepts)
+
+
+def _named_division(prefix: str, concepts: _Concepts) -> bool:
+    return (
+        len(prefix) >= 3 and prefix[-1] in concepts.divisions and prefix[-2] in concepts.landforms
+    )
+
+
+def _has_topic(text: str, concepts: _Concepts) -> bool:
+    return any(
+        text[:i] in concepts.subjects
+        and any(text[j : j + 2] in concepts.actions for j in range(i, len(text) - 1))
+        for i in range(2, len(text) - 1)
     )
 
 

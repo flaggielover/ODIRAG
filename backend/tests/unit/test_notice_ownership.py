@@ -162,3 +162,29 @@ def test_provision_cannot_switch_back_to_previous_subject(target, other, alias):
             )
             change = notice(1, f"现对经研究核准的{alias}{scope}的施行日期调整为{DATE}。")
             _check(target, owner, [change, src, definition])
+
+
+@pytest.mark.parametrize(
+    "policy",
+    [
+        "星河人才引进实施细则",
+        "远山市数据安全管理规定",
+        "海川市科技创新促进条例",
+        "远山市企业补贴办法",
+    ],
+)
+def test_independent_policy_can_override_a_prior_heading_without_its_own_hit(policy):
+    heading = f"现对《{A}》作如下调整。"
+    for style, split, aside in product(
+        ["{}", "《{}》"], [True, False], ["", "各地要完善内部管理制度。"]
+    ):
+        change = f"{aside}{style.format(policy)}施行日期延期至{DATE}。"
+        chunks = [heading, change] if split else [heading + change]
+        decision = GATE.assess(Q, [DIRECT, *[notice(i, text) for i, text in enumerate(chunks)]])
+        assert decision.supported_chunk_ids == (A,), chunks
+
+
+def test_unverified_title_shape_cannot_switch_away_from_target():
+    for label in ("暂行管理规定", "配套工作方案", "新颁布的补贴办法", "本市企业补贴办法"):
+        body = f"现对《{A}》作如下调整。《{label}》施行日期延期至{DATE}。"
+        assert GATE.assess(Q, [DIRECT, notice(0, body)]).reason == "conflicting_evidence"

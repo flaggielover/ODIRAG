@@ -19,6 +19,7 @@ from app.rag.policy_names import (
     NoticeNames,
     Role,
     competing_designation,
+    independent_topic,
     matches,
     mentions,
     possible_alias,
@@ -369,8 +370,12 @@ class _NoticeScope:
             # by an anaphor may start a second assertion without punctuation.
             if _EVENT.fullmatch(ref.name.removesuffix("规定")) and ref.name.endswith("规定"):
                 part = part.replace("》" + ref.name, "》")
-        # A second assertion can have a different, implicit owner.
-        return len(_EVENT.findall(_NAMED.sub("", part))) <= 1 or any(
+        # A predicate inside a verified name counts equally with or without
+        # quotes. Only a second assertion outside it can change the owner.
+        predicates = _NAMED.sub("", part)
+        for head in owners:
+            predicates = predicates.replace(head.name, "", 1)
+        return len(_EVENT.findall(predicates)) <= 1 or any(
             r.role is Role.REVISION_TARGET for r in owners
         )
 
@@ -379,6 +384,7 @@ class _NoticeScope:
             name in self.names.titles
             or name in self.names.independent
             or competing_designation(name, self.target.title)
+            or independent_topic(name, self.target.title)
         )
 
 
