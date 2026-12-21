@@ -140,12 +140,28 @@ def _revision_object_cases():
     yield f"对于《{A}》申报材料，现作如下调整：申报截止日期延期至{NEW}。", False, False
 
 
+def _defined_object_cases():
+    # NEW-15: vary the notice's owner, never the question or the old-date citation.
+    for owner in (A, B):
+        for gap in ("", f"\n\n{PARA}\n\n一、"):
+            for definition, clause in (
+                ('"补贴办法"', f"现将补贴办法的施行日期调整为{NEW}。"),
+                ('"补贴办法"', f'现将"补贴办法"的施行日期调整为{NEW}。'),
+                ('"补贴办法"', f"现对补贴办法的施行日期作如下调整：延期至{NEW}。"),
+                ("补贴办法", f"经研究，把补贴办法施行日期推迟到{NEW}。"),
+                ("补贴办法", f"补贴办法施行日期延期至{NEW}。"),
+            ):
+                intro = f"《{owner}》（以下简称{definition}）已印发。"
+                yield intro + gap + clause, False, owner == A
+
+
 CASES = [
     *_cases(),
     *_mixed_cases(),
     *_heading_and_reference_cases(),
     *_alias_cases(),
     *_revision_object_cases(),
+    *_defined_object_cases(),
 ]
 matrix = pytest.mark.parametrize(
     "body,with_b,conflict",

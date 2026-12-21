@@ -169,10 +169,35 @@ def mentions(text: str, titles: Collection[str] = ()) -> Iterator[Mention]:
 
 # Definitions are local to a notice. Never add them to the aliases accepted
 # by query matching or generated-answer validation.
+_QUOTED_NAME = r'《[^《》\n]+》|“[^“”\n]+”|"[^"\n]+"'
 _DEFINITION = re.compile(
-    r"(?P<source>《[^《》\n]+》|“[^“”\n]+”|\w{2,80})"
+    rf"(?P<source>{_QUOTED_NAME}|\w{{2,80}})"
     r"[（(](?:以下(?:简)?称|下称|简称)[《“\"]?(?P<alias>[^《》“”\"（）()，。\n]+)[》”\"]?[）)]"
 )
+
+
+# In Chinese a grammatical frame, not a Unicode word boundary, separates
+# a bare object from its verb. A single preposition requires a boundary.
+# A compound predicate can itself follow a subject (市政府决定将…).
+_OBJECT_FRAME = re.compile(
+    r"(?:^|经研究|决定|现|拟|兹|特|另|再|同时|同意|请|本次|一是)(?:把|将|对|就)$"
+)
+_DERIVATIVE = rf"(?:实施|配套|管理|执行)(?:{_KIND})|指南|附件"
+
+
+def _bare_reference(before: str) -> bool:
+    lead = re.search(r"(?<!\w)\w+$", before)
+    if not lead:
+        return True
+    frame = lead[0]
+    return bool(
+        _SECTION.fullmatch(frame)
+        or _OBJECT_FRAME.search(frame)
+        or _PREFIX.fullmatch(frame)
+        or _ACTION.search(frame)
+        or _ANCHOR.fullmatch(frame)
+        or frame in {"和", "及"}
+    )
 
 
 def _expand_references(text: str, aliases: dict[str, str]) -> str:
@@ -181,11 +206,23 @@ def _expand_references(text: str, aliases: dict[str, str]) -> str:
     # Match entire titles first, so an alias like 办法 is never expanded
     # inside a different title ending in that word.
     names = "|".join(map(re.escape, sorted(aliases, key=len, reverse=True)))
-    tokens = re.compile(rf'《[^《》]+》|“[^“”]+”|"[^"]+"|(?<!\w)(?:{names})')
+    tokens = re.compile(rf"(?:{_QUOTED_NAME}|(?P<bare>{names}))(?P<derivative>{_DERIVATIVE})?")
+    last = 0
 
     def expand(match: re.Match[str]) -> str:
-        name = match[0].strip('《》“”"')
-        return f"《{aliases[name]}》" if name in aliases else match[0]
+        nonlocal last
+        # A preceding resolved name can start a list (甲和乙). An embedded
+        # substring that failed the boundary check cannot start one.
+        if match["bare"] and not _bare_reference(text[last : match.start()]):
+            return match[0]
+        last = match.end()
+        name = match[0].removesuffix(match["derivative"] or "").strip('《》“”"')
+        if name not in aliases:
+            return match[0]
+        if match["derivative"]:
+            # Keep 实施 inside the other policy's title, not as a second event.
+            return f"《{name}{match['derivative']}》"
+        return f"《{aliases[name]}》"
 
     return tokens.sub(expand, text)
 
@@ -200,7 +237,7 @@ def expand_notice_aliases(text: str, titles: Collection[str], aliases: dict[str,
     for definition in _DEFINITION.finditer(text):
         result.append(_expand_references(text[start : definition.start()], aliases))
         raw = definition["source"]
-        source = raw.strip("《》“”")
+        source = raw.strip('《》“”"')
         name = source if source in titles or raw != source else _PREFIX.sub("", source)
         result.append(raw)
         if not _END.fullmatch(name) and (_END.search(name) or name in titles):
