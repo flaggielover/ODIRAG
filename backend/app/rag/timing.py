@@ -328,6 +328,8 @@ class _NoticeScope:
         return None
 
     def _possible_target(self, name: str) -> bool:
+        if any(matches(s, self.target.title) for s in self.names.uncertain.get(name, ())):
+            return True
         if name in self.names.titles or name in self.names.independent:
             return False
         # Plain names may be glued to the preceding predicate. Recover only
@@ -433,9 +435,10 @@ def _notice_context(
             local = (
                 scope if ordered else _NoticeScope(scope.target, NoticeNames(scope.names.titles))
             )
-            if (owner := _last_intro(local.names.expand(hit.content), local)) is not None:
+            content = local.names.expand(hit.content, pos if ordered else None)
+            if (owner := _last_intro(content, local)) is not None:
                 topics.append((pos, owner))
-    return _latest_topic(topics, index), scope.names.expand(notice.content)
+    return _latest_topic(topics, index), scope.names.expand(notice.content, index)
 
 
 def _latest_topic(topics: list[tuple[int, EventOwner]], index: int | None) -> EventOwner | None:

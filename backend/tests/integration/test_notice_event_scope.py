@@ -178,6 +178,17 @@ def _provision_cases():
             yield intro + gap + f"现将补贴办法申报指引施行日期调整为{NEW}。", False, False
 
 
+def _parallel_cases():
+    for gap in ("", f"\n\n{PARA}\n\n一、"):
+        for order in ((A, B), (B, A)):
+            first, second = order
+            intro = f"《{first}》《{second}》（以下分别简称“晨光办法”“星河办法”）已印发。"
+            for alias, owner in zip(("晨光办法", "星河办法"), order, strict=True):
+                yield intro + gap + f"现将{alias}施行日期调整为{NEW}。", False, owner == A
+        ambiguous = f"《{A}》《{B}》（依次简称“新规”“新规”）已印发。"
+        yield ambiguous + gap + f"现将新规施行日期调整为{NEW}。", False, True
+
+
 CASES = [
     *_cases(),
     *_mixed_cases(),
@@ -187,6 +198,7 @@ CASES = [
     *_defined_object_cases(),
     *_notice_title_cases(),
     *_provision_cases(),
+    *_parallel_cases(),
 ]
 matrix = pytest.mark.parametrize(
     "body,with_b,conflict",

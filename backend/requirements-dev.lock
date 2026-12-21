@@ -205,10 +205,6 @@ certifi==2026.7.22 \
     # via
     #   httpcore
     #   httpx
-cilin==0.0.3 \
-    --hash=sha256:40c320e0658d7ddb0db934350e684edcca1901b09c569e632176f8b2e102a654 \
-    --hash=sha256:71e2bc5894e8fb0e6b37c51a884064dbc3ec2683c602f15bb34619a7f2a0e01f
-    # via odirag-backend (pyproject.toml)
 click==8.4.2 \
     --hash=sha256:9a6cea6e60b17ebe0a44c5cc636d94f09bd66142c1cd7d8b4cd731c4917a15f6 \
     --hash=sha256:e6f9f66136c816745b9d65817da91d61d957fb16e02e4dcd0552553c5a197b76
