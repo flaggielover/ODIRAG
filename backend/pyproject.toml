@@ -14,6 +14,7 @@ dependencies = [
   "aiosqlite>=0.20,<1",
   "beautifulsoup4>=4.12,<5",
   "celery[redis]>=5.4,<6",
+  "cilin==0.0.3",
   "fastapi>=0.115,<1",
   "greenlet>=3.0,<4",
   "httpx>=0.27,<1",
@@ -80,7 +81,7 @@ warn_unused_ignores = true
 exclude = ["alembic"]
 
 [[tool.mypy.overrides]]
-module = ["celery", "celery.*", "openpyxl", "openpyxl.*", "passlib.*", "rank_bm25"]
+module = ["cilin", "celery", "celery.*", "openpyxl", "openpyxl.*", "passlib.*", "rank_bm25"]
 ignore_missing_imports = true
 follow_untyped_imports = false
 

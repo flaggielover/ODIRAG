@@ -165,6 +165,19 @@ def _notice_title_cases():
             yield intro + gap + f"现将补贴办法{suffix}的施行日期调整为{NEW}。", False, False
 
 
+def _provision_cases():
+    # Combine an intervening modifier and a provision with a change of owner.
+    for gap in ("", f"\n\n{PARA}\n\n一、"):
+        for owner in (A, B):
+            intro = f'《{owner}》（以下简称"补贴办法"）已印发。'
+            for change in (
+                f"现将补贴办法第二十条规定的施行日期调整为{NEW}。",
+                f"现对本年度印发的补贴办法有关条款的施行日期作如下调整：延期至{NEW}。",
+            ):
+                yield intro + gap + change, False, owner == A
+            yield intro + gap + f"现将补贴办法申报指引施行日期调整为{NEW}。", False, False
+
+
 CASES = [
     *_cases(),
     *_mixed_cases(),
@@ -173,6 +186,7 @@ CASES = [
     *_revision_object_cases(),
     *_defined_object_cases(),
     *_notice_title_cases(),
+    *_provision_cases(),
 ]
 matrix = pytest.mark.parametrize(
     "body,with_b,conflict",

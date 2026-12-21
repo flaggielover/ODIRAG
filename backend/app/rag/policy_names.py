@@ -8,8 +8,11 @@ from __future__ import annotations
 
 import re
 from collections.abc import Collection, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum, auto
+from functools import cache
+
+from cilin import Cilin
 
 _KIND = r"办法|规定|细则|条例|方案|公告|指南|规则|措施|通知|意见|决定|规范|制度|政策|文件"
 _END = re.compile(rf"({_KIND})$")
@@ -179,75 +182,139 @@ _DEFINITION = re.compile(
 )
 
 
-# A declared name needs no preceding delimiter or recognised verb. Only
-# protect a longer nominal object when the clause itself marks its start
-# (现将星河补贴办法), or when the surrounding title is already known.
-_NAMED_OBJECT = re.compile(rf"(?<!\w){_LEAD}{_OBJECT}\w{{2,}}$")
-# A separate document may have an arbitrary name between the alias and
-# the possessive event field, e.g. 办法申报指引的施行日期. Keep the entire
-# name together so 实施 in 实施细则 is not parsed as a second event.
-_DERIVATIVE = re.compile(
-    rf"(?:实施|配套|管理|执行)(?:{_KIND})|指南|附件|"
-    r"(?![的与及和、])\w{2,24}?(?=的(?:施行|实施|生效|执行|实行)(?:日期|时间|期限))"
-)
+@dataclass(frozen=True)
+class _Concepts:
+    designations: frozenset[str]
+    activities: frozenset[str]
+    publications: frozenset[str]
 
 
-def _longer_object(before: str) -> bool:
-    obj = _NAMED_OBJECT.search(before)
-    return bool(obj and not _SECTION.fullmatch(obj[0]) and not _REVISION.search(obj[0]))
+@cache
+def _concepts() -> _Concepts:
+    """Offline semantic classes, used only to corroborate a competing name."""
+    lexicon = Cilin(trad=False)
+    classes = lexicon.category_split()
+    # Require an unambiguous concrete noun, excluding generic objects and
+    # terms also classified as e.g. time, scope, pronouns or attributes.
+    objects = classes.pop("B") - lexicon.get_members("Ba")
+    objects.difference_update(*classes.values())
+    # Bound volumes, normative instruments and guidance. A product class
+    # alone is never a title, it also needs its own functional qualifier.
+    products = set().union(*(lexicon.get_members(k) for k in ("Bp18A", "Di24A", "Hg02D")))
+    return _Concepts(frozenset(objects), frozenset(classes["H"]), frozenset(products))
 
 
-def _expand_references(text: str, aliases: dict[str, str], titles: set[str]) -> str:
-    if not aliases:
-        return text
-    # Match entire titles first, so an alias like 办法 is never expanded
-    # inside a different title ending in that word.
-    protected = {t for t in (*titles, *aliases.values()) if t and t in text}
-    names = "|".join(map(re.escape, sorted(protected | aliases.keys(), key=len, reverse=True)))
-    tokens = re.compile(rf"{_QUOTED_NAME}|(?P<bare>{names})")
-    result: list[str] = []
-    start = 0
-    for match in tokens.finditer(text):
-        if match.start() < start:
-            continue
-        name = match[0].strip('《》“”"')
-        if name not in aliases:
-            continue
-        before = text[start : match.start()]
-        if match["bare"] and _longer_object(before):
-            continue
-        result.append(before)
-        start = match.end()
-        tail = text[start:]
-        extra = _DERIVATIVE.match(tail)
-        if extra and (_END.search(extra[0]) or not _EVENT.match(tail)):
-            derivative = name + extra[0]
-            titles.add(derivative)
-            result.append(f"《{derivative}》")
-            start += extra.end()
-        else:
-            result.append(f"《{aliases[name]}》")
-    return "".join([*result, text[start:]])
+def competing_designation(candidate: str, title: str) -> bool:
+    """Parallel names must replace a distinctive designation, not add a modifier."""
+    if not candidate or not title or candidate.startswith(title) or title.startswith(candidate):
+        return False
+    common = 0
+    for left, right in zip(reversed(candidate), reversed(title), strict=False):
+        if left != right:
+            break
+        common += 1
+    if not common or _END.fullmatch(title[-common:]):
+        return False
+    roots = _concepts().designations
+    return candidate[:-common] in roots and any(
+        title[:i] in roots for i in range(2, len(title) - common + 1)
+    )
 
 
-def expand_notice_aliases(text: str, titles: set[str], aliases: dict[str, str]) -> str:
-    """Update notice-local titles and aliases in source order, never the query scope."""
-    if not aliases and "称" not in text:
-        return text
-    text = re.sub(r"[ \t\r]+", "", text.translate(_NOTICE_QUOTES))
-    result = []
-    start = 0
-    for definition in _DEFINITION.finditer(text):
-        result.append(_expand_references(text[start : definition.start()], aliases, titles))
-        raw = definition["source"]
-        source = raw.strip('《》“”"')
-        name = source if source in titles or raw != source else _PREFIX.sub("", source)
-        result.append(raw)
-        if not _END.fullmatch(name) and (_END.search(name) or name in titles):
-            aliases[definition["alias"]] = name
-        start = definition.end()
-    result.append(_expand_references(text[start:], aliases, titles))
-    return "".join(result)
+def _product(suffix: str) -> bool:
+    # The original document and its implementing instrument have separate
+    # predicates. A clause reference does not supply an independent purpose.
+    # A commencement predicate can modify a provision in the *same*
+    # document. Require a separate instrument in that ambiguous construction.
+    if _EVENT.match(suffix):
+        return suffix.endswith("细则") and _EVENT.fullmatch(suffix[:-2]) is not None
+    concepts = _concepts()
+    return any(
+        suffix[i:] in concepts.publications
+        and (
+            suffix[:i] in concepts.activities
+            or any(
+                suffix[:j] in concepts.activities and suffix[j:i] in concepts.activities
+                for j in range(2, i - 1)
+            )
+        )
+        for i in range(2, len(suffix) - 1)
+    )
+
+
+def _derivative(tail: str) -> str:
+    """Only a complete product immediately governing its own event qualifies."""
+    run = re.match(r"\w+", tail)
+    if run:
+        for i in range(1, min(len(run[0]), 81)):
+            if _EVENT.match(tail[i:]) and _product(tail[:i]):
+                return tail[:i]
+    return ""
+
+
+@dataclass
+class NoticeNames:
+    """Names are local to one ordered document/version/attachment prefix."""
+
+    titles: frozenset[str]
+    aliases: dict[str, str] = field(default_factory=dict)
+    independent: set[str] = field(default_factory=set)
+
+    def _reference(self, before: str, name: str, tail: str) -> tuple[str, str, int]:
+        source = self.aliases[name]
+        lead = re.search(r"(?<!\w)\w+$", before)
+        frame = _PREFIX.match(lead[0]) if lead else None
+        if lead and frame and competing_designation(lead[0][frame.end() :] + name, source):
+            offset = lead.start() + frame.end()
+            return before[:offset], before[offset:] + name, 0
+        suffix = _derivative(tail)
+        if suffix:
+            self.independent.add(name + suffix)
+            return before, name + suffix, len(suffix)
+        return before, source, 0
+
+    def _expand(self, text: str) -> str:
+        if not self.aliases:
+            return text
+        protected = self.titles | self.independent | self.aliases.keys()
+        names = "|".join(map(re.escape, sorted(protected, key=len, reverse=True)))
+        tokens = re.compile(rf"{_QUOTED_NAME}|{names}")
+        result: list[str] = []
+        start = 0
+        for match in tokens.finditer(text):
+            if match.start() < start:
+                continue
+            name = match[0].strip('《》“”"')
+            before = text[start : match.start()]
+            if name in self.aliases:
+                before, source, consumed = self._reference(before, name, text[match.end() :])
+            elif name in protected:
+                source, consumed = name, 0
+            else:
+                continue
+            result.extend((before, f"《{source}》"))
+            start = match.end() + consumed
+        return "".join([*result, text[start:]])
+
+    def expand(self, text: str) -> str:
+        """Apply definitions only to subsequent references. Never edit retrieved titles."""
+        if not self.aliases and "称" not in text:
+            return text
+        text = re.sub(r"[ \t\r]+", "", text.translate(_NOTICE_QUOTES))
+        result: list[str] = []
+        start = 0
+        for definition in _DEFINITION.finditer(text):
+            result.append(self._expand(text[start : definition.start()]))
+            raw = definition["source"]
+            source = raw.strip('《》“”"')
+            name = source if source in self.titles or raw != source else _PREFIX.sub("", source)
+            result.append(raw)
+            if not _END.fullmatch(name) and (_END.search(name) or name in self.titles):
+                self.aliases[definition["alias"]] = name
+                self.independent.add(name)
+            start = definition.end()
+        result.append(self._expand(text[start:]))
+        return "".join(result)
 
 
 def normalize_owner(text: str, title: str, subject: str) -> str:

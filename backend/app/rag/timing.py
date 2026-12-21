@@ -15,10 +15,10 @@ from app.policy_intelligence.extraction import (
 )
 from app.policy_intelligence.identity import document_number_key, document_number_mentions
 from app.rag.policy_names import (
-    Identity,
     Mention,
+    NoticeNames,
     Role,
-    expand_notice_aliases,
+    competing_designation,
     matches,
     mentions,
     possible_alias,
@@ -255,68 +255,60 @@ def _parts(content: str) -> Iterator[str]:
             yield _ITEM.sub("", raw)
 
 
-class _Binding(StrEnum):
+class EventOwner(StrEnum):
+    """One-way veto only. This type never supplies a fact, date or citation."""
+
     TARGET = "target"
     OTHER = "other"
     UNCERTAIN = "uncertain"
-    NEUTRAL = "neutral"
-    REFERENCE = "reference"
 
     @property
-    def confirmed(self) -> bool:
-        return self in {_Binding.TARGET, _Binding.OTHER}
+    def blocks_old_date(self) -> bool:
+        return self is not EventOwner.OTHER
 
 
-def _reference_binding(part: str, refs: list[Mention]) -> _Binding:
-    """Ignore the anchor's own event, but preserve a separate date assertion."""
-    if _EVENT_FIELD.search(part) or len(_EVENT.findall(part)) > 1:
-        return _Binding.NEUTRAL
-    if all(r.role is Role.BASIS for r in refs):
-        return _Binding.REFERENCE
-    return _Binding.NEUTRAL
+def _anchor_only(part: str, refs: list[Mention]) -> bool:
+    return bool(
+        refs
+        and all(r.role is Role.BASIS for r in refs)
+        and not _EVENT_FIELD.search(part)
+        and len(_EVENT.findall(part)) <= 1
+    )
 
 
 @dataclass(frozen=True)
 class _NoticeScope:
     target: RetrievalHit
-    # Only this notice may recognise additional titles from its definitions.
-    titles: set[str]
+    names: NoticeNames
 
-    def clauses(self, sentence: str) -> Iterator[tuple[str, _Binding, bool]]:
-        """Only confirmed headings can switch away from a potential conflict."""
+    def clauses(self, sentence: str) -> Iterator[tuple[str, EventOwner | None, bool]]:
+        """None carries no new claim (e.g. ellipsis), distinct from a plausible link."""
         for part in _event_clauses(sentence):
-            refs = list(mentions(part, self.titles))
-            targets = [r for r in refs if r.role in {Role.HEADING, Role.REVISION_TARGET}]
-            owner = self._clause_owner(part, refs, targets)
-            # An unfamiliar frame around the actual target need not prove a
-            # new section to veto its old date. Never infer a foreign section
-            # this way, or treat an instruction to read a policy as its event.
-            if self._candidate(part, refs, owner):
-                yield part, _Binding.TARGET, True
-            else:
-                yield part, owner, bool(targets) and owner.confirmed
+            # A provision belongs to its enclosing instrument. It must not
+            # compete with that instrument for ownership of the same event.
+            refs = [r for r in mentions(part, self.names.titles) if not _ARTICLE.match(r.name)]
+            if _anchor_only(part, refs):
+                continue
+            headings = [r for r in refs if r.role in {Role.HEADING, Role.REVISION_TARGET}]
+            subjects = headings or [r for r in refs if r.role is Role.SUBJECT]
+            owner = self._clause_owner(part, refs, subjects)
+            # A weak link can carry a veto across a colon or a chunk break,
+            # never evidence for switching to an unrelated section.
+            opens = owner is not None and (
+                bool(headings) or (owner.blocks_old_date and not _BACKGROUND.search(part))
+            )
+            yield part, owner, opens
 
-    def _candidate(self, part: str, refs: list[Mention], owner: _Binding) -> bool:
-        if owner is _Binding.OTHER or _BACKGROUND.search(part):
-            return False
-        return any(self._refers_to_target(r) for r in refs)
-
-    def _clause_owner(self, part: str, refs: list[Mention], targets: list[Mention]) -> _Binding:
-        subjects = targets or [r for r in refs if r.role is Role.SUBJECT]
-        if refs and not subjects:
-            return _reference_binding(part, refs)
-        # A document number can distinguish two editions with the same title.
+    def _clause_owner(
+        self, part: str, refs: list[Mention], subjects: list[Mention]
+    ) -> EventOwner | None:
         if numbered := self._by_number(part):
             return numbered
         owner = self._by_title(part, subjects, any(r.role is Role.BASIS for r in refs))
-        if owner is not _Binding.OTHER:
+        if owner is EventOwner.TARGET:
             return owner
-        # A foreign event can exclude the current topic only when it is
-        # the sole subject. An unresolved second noun may be an anaphor.
-        if any(self._refers_to_target(r) for r in refs):
-            return _Binding.UNCERTAIN
-        if not targets and (len(subjects) != 1 or len(_EVENT.findall(_NAMED.sub("", part))) > 1):
-            return _Binding.UNCERTAIN
+        if not _BACKGROUND.search(part) and any(self._refers_to_target(r) for r in refs):
+            return EventOwner.UNCERTAIN
         return owner
 
     def _refers_to_target(self, ref: Mention) -> bool:
@@ -324,21 +316,20 @@ class _NoticeScope:
             matches(ref.name, self.target.title) or self._possible_target(ref.name)
         )
 
-    def names_target(self, title: str) -> bool:
-        refs = list(mentions(title, self.titles))
+    def title_owner(self, title: str) -> EventOwner | None:
+        refs = list(mentions(title, self.names.titles))
         names = [r for r in refs if r.role is not Role.BASIS]
-        owner = self._by_number(title) or self._by_title(title, names, len(names) != len(refs))
-        return owner is _Binding.TARGET
+        return self._by_number(title) or self._by_title(title, names, len(names) != len(refs))
 
-    def _by_number(self, part: str) -> _Binding | None:
+    def _by_number(self, part: str) -> EventOwner | None:
         number = document_number_key(self.target.metadata.get("document_number"))
         keys = {m.key for m in document_number_mentions(part) if m.key}
         if number and keys:
-            return _Binding.TARGET if number in keys else _Binding.OTHER
+            return EventOwner.TARGET if number in keys else EventOwner.OTHER
         return None
 
     def _possible_target(self, name: str) -> bool:
-        if name in self.titles:
+        if name in self.names.titles or name in self.names.independent:
             return False
         # Plain names may be glued to the preceding predicate. Recover only
         # evidence-anchored suffixes, without widening generated-answer aliases.
@@ -354,29 +345,37 @@ class _NoticeScope:
         suffix = name[start:]
         return matches(suffix, title) or possible_alias(suffix, title)
 
-    def _by_title(self, part: str, subjects: Sequence[Mention], basis: bool) -> _Binding:
-        names = [r.name for r in subjects if r.identity is Identity.ENTITY]
-        if any(self._possible_target(r.name) for r in subjects):
-            return _Binding.TARGET
-        if names:
-            owns = any(matches(name, self.target.title) for name in names)
-            return _Binding.TARGET if owns else _Binding.OTHER
-        if not basis and self.target.title in _NAMED.sub("", part):
-            derivative = re.search(
-                re.escape(self.target.title) + r"(?:实施细则|配套办法|指南|附件)", part
-            )
-            return _Binding.OTHER if derivative else _Binding.TARGET
-        if subjects:
-            return _Binding.UNCERTAIN
-        return _Binding.NEUTRAL
+    def _by_title(self, part: str, subjects: Sequence[Mention], basis: bool) -> EventOwner | None:
+        title = self.target.title
+        if any(r.name == title for r in subjects):
+            return EventOwner.TARGET
+        if any(self._refers_to_target(r) for r in subjects):
+            return EventOwner.UNCERTAIN
+        if not basis and title in _NAMED.sub("", part) and not subjects:
+            return EventOwner.UNCERTAIN
+        if subjects and all(self._exclusive(r.name) for r in subjects):
+            # A second assertion can have a different, implicit owner.
+            if len(_EVENT.findall(_NAMED.sub("", part))) > 1 and not any(
+                r.role is Role.REVISION_TARGET for r in subjects
+            ):
+                return None
+            return EventOwner.OTHER
+        return None
+
+    def _exclusive(self, name: str) -> bool:
+        return (
+            name in self.names.titles
+            or name in self.names.independent
+            or competing_designation(name, self.target.title)
+        )
 
 
-def _last_intro(content: str, scope: _NoticeScope) -> bool | None:
+def _last_intro(content: str, scope: _NoticeScope) -> EventOwner | None:
     last = None
     for sentence in _parts(content):
         for _, owner, opens_section in scope.clauses(sentence):
             if opens_section:
-                last = owner is _Binding.TARGET
+                last = owner
     return last
 
 
@@ -402,63 +401,54 @@ def _prior_chunks(
 
 def _notice_context(
     notice: RetrievalHit, scope: _NoticeScope, context: Sequence[RetrievalHit]
-) -> tuple[bool | None, str]:
+) -> tuple[EventOwner | None, str]:
     """Carry definitions only across strictly ordered chunks of the same source."""
     index = _position(notice)
-    topics: list[tuple[int, bool]] = []
-    aliases: dict[str, str] = {}
+    topics: list[tuple[int, EventOwner]] = []
     if notice.metadata.get("attachment_id") is None:
-        expand_notice_aliases(notice.title, scope.titles, aliases)
+        scope.names.expand(notice.title)
     prior = sorted(_prior_chunks(notice, scope, context), key=lambda item: item[0])
     for pos, group in groupby(prior, key=lambda item: item[0]):
         chunks = list(group)
         ordered = index is not None and pos >= 0 and len(chunks) == 1
         for _, hit in chunks:
-            content = expand_notice_aliases(hit.content, scope.titles, aliases if ordered else {})
-            if (owner := _last_intro(content, scope)) is not None:
+            local = (
+                scope if ordered else _NoticeScope(scope.target, NoticeNames(scope.names.titles))
+            )
+            if (owner := _last_intro(local.names.expand(hit.content), local)) is not None:
                 topics.append((pos, owner))
-    return _latest_topic(topics, index), expand_notice_aliases(
-        notice.content, scope.titles, aliases
-    )
+    return _latest_topic(topics, index), scope.names.expand(notice.content)
 
 
-def _latest_topic(topics: list[tuple[int, bool]], index: int | None) -> bool | None:
-    """Ties or absent offsets cannot prove a switch away from the target."""
+def _latest_topic(topics: list[tuple[int, EventOwner]], index: int | None) -> EventOwner | None:
     if not topics:
         return None
-    if index is None or any(pos < 0 for pos, _ in topics):
-        return any(bound for _, bound in topics)
-    latest = max(pos for pos, _ in topics)
-    return any(bound for pos, bound in topics if pos == latest)
+    if index is not None and all(pos >= 0 for pos, _ in topics):
+        latest = max(pos for pos, _ in topics)
+        topics = [(pos, owner) for pos, owner in topics if pos == latest]
+    owners = {owner for _, owner in topics}
+    return owners.pop() if len(owners) == 1 else EventOwner.UNCERTAIN
 
 
-def _resumes_topic(part: str, owner: _Binding) -> bool:
-    # Ellipsis, unfamiliar anaphors and uncertain names may veto a stale
-    # date. They never establish a replacement date or a new section.
-    if _SELF.match(part) and not part.startswith("本办法"):
-        return False
-    return bool(owner is _Binding.UNCERTAIN or _EVENT.search(part))
-
-
-def _notice_parts(content: str, scope: _NoticeScope, named: bool, topic: bool) -> Iterator[str]:
-    """Distinguish a standing topic from the subject of an individual assertion."""
+def _notice_parts(
+    content: str, scope: _NoticeScope, named: EventOwner | None, topic: EventOwner | None
+) -> Iterator[str]:
+    """Resolve ellipsis from the local topic before applying the three-way veto."""
     for sentence in _parts(content):
         bound = named
         for part, owner, opens_section in scope.clauses(sentence):
             if opens_section:
-                topic = owner is _Binding.TARGET
-                named = False
-            if owner.confirmed:
-                bound = owner is _Binding.TARGET
-            elif owner is _Binding.REFERENCE:
-                continue
-            elif _resumes_topic(part, owner):
+                topic = owner
+                named = None
+            if owner is not None:
+                bound = owner
+            elif _SELF.match(part) and not part.startswith("本办法"):
+                bound = None
+            elif _EVENT.search(part) or (_CESSATION.search(part) and any(mentions(part))):
                 bound = topic
-            elif _SELF.match(part):
-                bound = False
             if _INCIDENTAL.search(part) and not _EVENT.search(part):
-                bound = False
-            if bound:
+                bound = None
+            if bound is not None and bound.blocks_old_date:
                 yield part
 
 
@@ -469,15 +459,19 @@ def _notice_conflicts(
     if not _compatible_target(notice, target):
         return False
     title = notice.title
-    scope = _NoticeScope(target, {h.title for h in context})
-    named = bool(_RELATED_TITLE.search(title) and scope.names_target(title))
-    if named and _changes_event(title.replace(target.title, ""), timing):
+    scope = _NoticeScope(target, NoticeNames(frozenset(h.title for h in context)))
+    named = scope.title_owner(title) if _RELATED_TITLE.search(title) else None
+    if (
+        named is not None
+        and named.blocks_old_date
+        and _changes_event(title.replace(target.title, ""), timing)
+    ):
         return True
     prior, content = _notice_context(notice, scope, context)
     topic = named if prior is None else prior
     return any(
         _changes_event(part.replace(target.title, ""), timing)
-        for part in _notice_parts(content, scope, named and prior is None, topic)
+        for part in _notice_parts(content, scope, named if prior is None else None, topic)
     )
 
 
