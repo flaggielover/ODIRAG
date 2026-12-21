@@ -380,3 +380,18 @@ def test_plain_definition_and_unrelated_names(policy):
         assert GATE.assess(query, [direct, event, definition]).reason == "conflicting_evidence"
         foreign = notice(1, "经研究决定将扶持新规实施细则的施行日期延期至2028年1月1日。")
         assert GATE.assess(query, [direct, definition, foreign]).supported_chunk_ids == (policy,)
+
+
+@pytest.mark.parametrize("cause", ["鉴于", "由于"])
+@pytest.mark.parametrize("owner", [A, B])
+def test_causal_clause_changes_its_own_policy(cause, owner):
+    definition = notice(0, f"《{owner}》（以下简称扶持办法）已印发。")
+    for subject in (f"《{owner}》", "扶持办法", "“扶持办法”"):
+        event = notice(1, f"{cause}{subject}施行日期延期至2027年8月1日，特此通知。")
+        result = GATE.assess(Q, [DIRECT, definition, event])
+        if owner == A:
+            assert result.reason == "conflicting_evidence"
+        else:
+            assert result.supported_chunk_ids == (A,)
+    anchor = notice(1, "本通知于《扶持办法》施行之日起执行。")
+    assert GATE.assess(Q, [DIRECT, definition, anchor]).supported_chunk_ids == (A,)

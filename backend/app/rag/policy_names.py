@@ -28,6 +28,7 @@ _SECTION = re.compile(
     r"(?:^|[。；;，,：:、])(?:经研究|决定|现|另|再|同时|一是)*(?:将|对|对于|针对|就|关于|涉及)?$"
 )
 _REVISION = re.compile(r"调整|变更|修改|修订|更正|说明|事项|通知如下")
+_CAUSE = re.compile(r"(?:鉴于|由于|因|考虑到)$")
 _ANCHOR = re.compile(r"(?:待|自|从|在|于|至|与)$")
 # A coordinated list shares the revision frame around the whole list.
 _LIST_BEFORE = re.compile(r"(?:《[^《》]+》[和与及、]?)+$")
@@ -100,8 +101,9 @@ def _role(before: str, after: str, revision: bool) -> Role:
         # arrangements can itself introduce the section that follows.
         if revision and not re.search(r"(?:调整|变更|更正|修改)(?:为|至|到)", after):
             return Role.REVISION_TARGET
-    # Resolve the whole section frame before a one-character time marker.
-    elif _ANCHOR.search(before) and _EVENT.match(after):
+    # 鉴于《A》施行日期延期 asserts A's change. 于《A》施行之日起
+    # supplies a time anchor for another policy's event.
+    elif _ANCHOR.search(before) and not _CAUSE.search(before) and _EVENT.match(after):
         return Role.BASIS
     if revision or _ACTION.search(before) or _EVENT.match(after):
         return Role.SUBJECT
@@ -196,6 +198,7 @@ def _bare_reference(before: str) -> bool:
         _SECTION.fullmatch(frame)
         or _OBJECT_FRAME.search(frame)
         or _ACTION.search(frame)
+        or _CAUSE.search(frame)
         or _ANCHOR.fullmatch(frame)
     )
 
