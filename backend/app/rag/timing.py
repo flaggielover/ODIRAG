@@ -284,9 +284,7 @@ class _NoticeScope:
     def clauses(self, sentence: str) -> Iterator[tuple[str, EventOwner | None, bool]]:
         """None carries no new claim (e.g. ellipsis), distinct from a plausible link."""
         for part in _event_clauses(sentence):
-            # A provision belongs to its enclosing instrument. It must not
-            # compete with that instrument for ownership of the same event.
-            refs = [r for r in mentions(part, self.names.titles) if not _ARTICLE.match(r.name)]
+            refs = list(mentions(part, self.names.titles))
             if _anchor_only(part, refs):
                 continue
             headings = [r for r in refs if r.role in {Role.HEADING, Role.REVISION_TARGET}]
@@ -353,14 +351,28 @@ class _NoticeScope:
             return EventOwner.UNCERTAIN
         if not basis and title in _NAMED.sub("", part) and not subjects:
             return EventOwner.UNCERTAIN
-        if subjects and all(self._exclusive(r.name) for r in subjects):
-            # A second assertion can have a different, implicit owner.
-            if len(_EVENT.findall(_NAMED.sub("", part))) > 1 and not any(
-                r.role is Role.REVISION_TARGET for r in subjects
-            ):
-                return None
+        if subjects and self._other_subjects(part, subjects):
             return EventOwner.OTHER
         return None
+
+    def _other_subjects(self, part: str, subjects: Sequence[Mention]) -> bool:
+        # A provision immediately following a resolved instrument belongs to
+        # it. Neither its generic noun nor a predicate inside that noun can
+        # introduce an independent event. Target links were checked first.
+        owners = [r for r in subjects if self._exclusive(r.name)]
+        for ref in subjects:
+            if ref in owners:
+                continue
+            if not any(f"《{head.name}》{ref.name}" in part for head in owners):
+                return False
+            # Only collapse an entire nominal provision. A verb followed
+            # by an anaphor may start a second assertion without punctuation.
+            if _EVENT.fullmatch(ref.name.removesuffix("规定")) and ref.name.endswith("规定"):
+                part = part.replace("》" + ref.name, "》")
+        # A second assertion can have a different, implicit owner.
+        return len(_EVENT.findall(_NAMED.sub("", part))) <= 1 or any(
+            r.role is Role.REVISION_TARGET for r in owners
+        )
 
     def _exclusive(self, name: str) -> bool:
         return (

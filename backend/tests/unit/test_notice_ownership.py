@@ -35,6 +35,8 @@ SCOPES = [
     "第7条第3款明确",
     "原第十二条载明",
     "施行规定",
+    "适用规定",
+    "第五章第十条规定",
 ]
 
 
@@ -148,3 +150,15 @@ def test_generated_modifiers_and_provision_numbers_preserve_both_owners():
         event = f"现将{subject}的施行日期调整为{DATE}。"
         for owner in (A, B):
             _check(A, owner, _corpus(A, "补贴办法", owner, event, True))
+
+
+@pytest.mark.parametrize("target,other,alias", FAMILIES)
+def test_provision_cannot_switch_back_to_previous_subject(target, other, alias):
+    src = hit("本" + target[-2:] + START + "。", target)
+    for owner, prior in ((target, other), (other, target)):
+        for scope in SCOPES:
+            definition = notice(
+                0, f"《{owner}》（下称{alias}）与《{prior}》（下称扶持文件）已印发。"
+            )
+            change = notice(1, f"现对经研究核准的{alias}{scope}的施行日期调整为{DATE}。")
+            _check(target, owner, [change, src, definition])

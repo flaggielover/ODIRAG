@@ -201,7 +201,10 @@ def _concepts() -> _Concepts:
     # Bound volumes, normative instruments and guidance. A product class
     # alone is never a title, it also needs its own functional qualifier.
     products = set().union(*(lexicon.get_members(k) for k in ("Bp18A", "Di24A", "Hg02D")))
-    return _Concepts(frozenset(objects), frozenset(classes["H"]), frozenset(products))
+    # Words that also express a decision can introduce a provision.
+    products.difference_update(lexicon.get_members("Hc14C"))
+    activities = classes["H"] - classes["E"] - classes["I"]
+    return _Concepts(frozenset(objects), frozenset(activities), frozenset(products))
 
 
 def competing_designation(candidate: str, title: str) -> bool:
@@ -224,10 +227,10 @@ def competing_designation(candidate: str, title: str) -> bool:
 def _product(suffix: str) -> bool:
     # The original document and its implementing instrument have separate
     # predicates. A clause reference does not supply an independent purpose.
-    # A commencement predicate can modify a provision in the *same*
-    # document. Require a separate instrument in that ambiguous construction.
-    if _EVENT.match(suffix):
-        return suffix.endswith("细则") and _EVENT.fullmatch(suffix[:-2]) is not None
+    # An explicit implementing relationship can qualify an instrument
+    # independently of the activity classifier.
+    if re.fullmatch(rf"配套(?:{_KIND})|(?:实施|执行)细则", suffix):
+        return True
     concepts = _concepts()
     return any(
         suffix[i:] in concepts.publications
