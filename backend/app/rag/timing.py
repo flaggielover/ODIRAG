@@ -22,6 +22,7 @@ from app.rag.policy_names import (
     independent_topic,
     matches,
     mentions,
+    outside_instruments,
     possible_alias,
 )
 from app.retrieval import RetrievalHit
@@ -171,7 +172,7 @@ def policy_timing(hit: RetrievalHit) -> Timing:
 
 
 def _changes_event(part: str, timing: Timing) -> bool:
-    if _INCIDENTAL.search(part) and not re.search(r"施行|生效", part):
+    if _INCIDENTAL.search(outside_instruments(part)) and not re.search(r"施行|生效", part):
         return False
     if _CESSATION.search(part):
         return True

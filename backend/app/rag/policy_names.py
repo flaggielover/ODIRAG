@@ -183,14 +183,15 @@ def mentions(text: str, titles: Collection[str] = ()) -> Iterator[Mention]:
 # by query matching or generated-answer validation.
 # For an unindexed title, require a competing designation AND a corresponding
 # subject. An arbitrary modifier of a declared alias supplies neither.
-_DIVISION = re.compile(r"[一-鿿]{2,12}(?:省|市|州|县|区|镇|乡)")
+_DIVISION = re.compile(r"[一-鿿]{2,12}?(?:省|市|州|县|区|镇|乡)")
 _GEOGRAPHIC = re.compile(r"[一-鿿][江河湖海湾港山岭州川岛]")
 _ISSUER = re.compile(_ORG)
-# A product must be subordinate to a named policy and govern a separate
-# event. A provision, scope qualifier or date field is not a product.
+# Match the entire relationship from the alias to the event. An open
+# modifier span here could consume a conjunction and lose a joint owner.
 _INSTRUMENT = re.compile(
-    r"(?:配套(?:实施)?(?:方案|规定|办法|细则)|(?:实施|执行)细则|"
-    r"(?:政策|官方|文字|图文)?解读|[一-鿿]{2,16}(?:指引|规程|手册|指南|须知|流程|问答|解答))"
+    r"(?:配套(?:实施)?(?:方案|规定|办法|细则)|(?:配套)?(?:实施|执行|操作)细则|"
+    r"(?:政策|官方|文字|图文)?解读|(?:常见问题|政策)(?:解答|问答)|"
+    r"(?:配套)?(?:工作|操作|申报|资金拨付)(?:指引|规程|手册|指南|须知|流程))"
 )
 
 
@@ -201,7 +202,24 @@ def _deictic(name: str) -> bool:
 def _designation(name: str) -> bool:
     if _deictic(name):
         return False
-    return bool(_DIVISION.fullmatch(name) or _GEOGRAPHIC.fullmatch(name) or _ISSUER.fullmatch(name))
+    return bool(_DIVISION.fullmatch(name) or _GEOGRAPHIC.fullmatch(name))
+
+
+def _different_jurisdiction(prefix: str, source: str) -> bool:
+    """An agency can issue the very policy under review. Require contrasting
+    named jurisdictions at the same level before separating their aliases.
+    """
+    place = _DIVISION.match(prefix)
+    original = _DIVISION.match(source)
+    return bool(
+        place
+        and original
+        and place[0][-1] == original[0][-1]
+        and not place[0].endswith(original[0])
+        and not original[0].endswith(place[0])
+        and _designation(place[0])
+        and not _deictic(original[0])
+    )
 
 
 def _common_tail_length(candidate: str, title: str) -> int:
@@ -247,12 +265,14 @@ def independent_topic(candidate: str, title: str) -> bool:
     return any(_designation(stem[:i]) for i in range(2, min(33, len(stem) - 3)))
 
 
+def outside_instruments(text: str) -> str:
+    """A process word inside a product name is not a separate process date."""
+    return _INSTRUMENT.sub("", text)
+
+
 def _derivative(tail: str) -> str:
     product = _INSTRUMENT.match(tail)
     if not product or not _EVENT.match(tail[product.end() :]):
-        return ""
-    # An event shared by the parent and an instrument still affects the parent.
-    if re.search(r"与|及|和|第[一二三四五六七八九十百零〇0-9]+[章条款项]", product[0]):
         return ""
     return product[0]
 
@@ -302,7 +322,10 @@ class NoticeNames:
         if not prefix or prefix in source or _END.fullmatch(name):
             return False
         candidate = prefix + name
-        if not (_designation(prefix) or competing_designation(candidate, source)):
+        if _ISSUER.fullmatch(prefix):
+            if not _different_jurisdiction(prefix, source):
+                return False
+        elif not (_designation(prefix) or competing_designation(candidate, source)):
             return False
         # Another policy's alias may be embedded in a short form of the
         # target itself. Its shared stem is veto evidence, not an exclusion.

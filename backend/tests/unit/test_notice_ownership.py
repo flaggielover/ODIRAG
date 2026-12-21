@@ -188,3 +188,46 @@ def test_unverified_title_shape_cannot_switch_away_from_target():
     for label in ("暂行管理规定", "配套工作方案", "新颁布的补贴办法", "本市企业补贴办法"):
         body = f"现对《{A}》作如下调整。《{label}》施行日期延期至{DATE}。"
         assert GATE.assess(Q, [DIRECT, notice(0, body)]).reason == "conflicting_evidence"
+
+
+@pytest.mark.parametrize("target,other,alias", FAMILIES)
+@pytest.mark.parametrize("instrument", ["申报指引", "操作手册", "配套操作细则", "政策问答"])
+def test_inserted_join_never_turns_a_joint_change_into_a_product_only_change(
+    target, other, alias, instrument
+):
+    for owner, split, quotes, field in product(
+        (target, other), (False, True), ("{}", "《{}》"), ("施行日期", "实施时间")
+    ):
+        for join in ("", "连同", "暨", "并同", "以及随文印发的", "及其配套的"):
+            subject = quotes.format(alias) + join + instrument
+            change = f"现将{subject}的{field}一并调整为{DATE}。"
+            corpus = _corpus(target, alias, owner, change, split)
+            _check(target, owner if join else other, corpus)
+
+
+@pytest.mark.parametrize(
+    "target,alias,issuer",
+    [
+        (A, "补贴办法", "市财政局"),
+        (A, "补贴办法", "市发展改革委"),
+        ("海川人才引进实施细则", "引才细则", "市人力资源和社会保障局"),
+        ("宝安区企业补贴办法", "补贴办法", "区财政局"),
+        ("宝安区企业补贴办法", "补贴办法", "深圳市财政局"),
+        ("杭州市企业补贴办法", "补贴办法", "杭州市财政局"),
+        (A, "补贴办法", "宁波市财政局"),
+    ],
+)
+def test_issuer_needs_independent_title_or_contrasting_jurisdiction(target, alias, issuer):
+    for split, quoted in product((True, False), ("{}", "“{}”")):
+        change = f"现将{issuer}{quoted.format(alias)}的施行日期调整为{DATE}。"
+        _check(target, target, _corpus(target, alias, target, change, split))
+    other = issuer + alias
+    change = f"现将《{other}》的施行日期调整为{DATE}。"
+    corpus = _corpus(target, alias, target, change, True)
+    _check(target, other, [*corpus, hit("本政策已印发。", other)])
+
+
+@pytest.mark.parametrize("scope", ["申报项目", "试点活动", "补贴项目", "申报指引规定的项目"])
+def test_incidental_project_schedule_is_not_the_policy_commencement(scope):
+    change = f"现将补贴办法中{scope}的实施时间调整为{DATE}。"
+    _check(A, B, _corpus(A, "补贴办法", A, change, True))
