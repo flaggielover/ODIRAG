@@ -7,6 +7,14 @@ from dataclasses import dataclass
 from typing import Any
 
 from app.rag.policy_names import Identity, matches, mentions
+from app.rag.policy_terms import (
+    CONTACT_FIELDS,
+    GENERIC_TERMS,
+    MONEY_EVIDENCE,
+    MONEY_FIELDS,
+    PERCENT_EVIDENCE,
+    PERCENT_FIELDS,
+)
 from app.rag.requirements import (
     Requirement,
     answer_complete,
@@ -45,8 +53,6 @@ _DATE_EVIDENCE = re.compile(
     r"(?:19|20)\d{2}(?:[-/.年]\d{1,2}(?:[-/.月]\d{1,2}日?)?)?" r"|\d{1,2}月(?:\d{1,2}日)?"
 )
 _QUANTITY_EVIDENCE = re.compile(r"\d+(?:\.\d+)?(?:%|％|万元|亿元|元|万|亿|家|项|条|个|天|个月)?")
-_PERCENT_EVIDENCE = re.compile(r"\d+(?:\.\d+)?(?:%|％)")
-_MONEY_EVIDENCE = re.compile(r"\d+(?:\.\d+)?(?:万元|亿元|元)")
 _CONTACT_EVIDENCE = re.compile(
     r"(?:1\d{10}|0\d{2,3}[- ]?\d{7,8}|[\w.+-]+@[\w.-]+\.[a-z]{2,})",
     re.IGNORECASE,
@@ -112,23 +118,6 @@ _QUESTION_PHRASES = tuple(
         reverse=True,
     )
 )
-_GENERIC_TERMS = {
-    "什么",
-    "怎么",
-    "如何",
-    "是否",
-    "可以",
-    "需要",
-    "相关",
-    "有关",
-    "当前",
-    "问题",
-    "情况",
-    "说明",
-    "介绍",
-    "措施",
-}
-
 _RELATION_ANCHOR_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("cancellation", ("取消", "撤销", "废止", "废除", "终止", "不再实施")),
     ("penalty", ("罚款", "处罚", "行政处罚", "法律责任")),
@@ -749,10 +738,10 @@ def _weighted_terms(value: str) -> dict[str, float]:
                 continue
             for index in range(len(segment) - size + 1):
                 term = segment[index : index + size]
-                if term in _GENERIC_TERMS:
+                if term in GENERIC_TERMS:
                     continue
                 terms[term] = max(terms.get(term, 0.0), weight)
-        if len(segment) <= 6 and segment not in _GENERIC_TERMS:
+        if len(segment) <= 6 and segment not in GENERIC_TERMS:
             terms[segment] = max(terms.get(segment, 0.0), float(min(5, len(segment))))
     return terms
 
@@ -786,12 +775,11 @@ def _answer_shape_supported(aspect: str, evidence: str) -> bool:
     )
     percentage_missing = (
         not numeric_alternative
-        and any(term in lowered for term in ("比例", "百分比", "占比", "%", "％"))
-        and _PERCENT_EVIDENCE.search(evidence) is None
+        and any(term in lowered for term in PERCENT_FIELDS)
+        and PERCENT_EVIDENCE.search(evidence) is None
     )
     money_missing = (
-        any(term in lowered for term in ("金额", "罚款", "补助资金", "资金额度"))
-        and _MONEY_EVIDENCE.search(evidence) is None
+        any(term in lowered for term in MONEY_FIELDS) and MONEY_EVIDENCE.search(evidence) is None
     )
     quantity_missing = (
         not numeric_alternative
@@ -800,7 +788,7 @@ def _answer_shape_supported(aspect: str, evidence: str) -> bool:
         and _QUANTITY_EVIDENCE.search(evidence) is None
     )
     contact_missing = (
-        any(term in lowered for term in ("联系人", "联系电话", "联系方式", "邮箱"))
+        any(term in lowered for term in CONTACT_FIELDS)
         and _CONTACT_EVIDENCE.search(evidence) is None
     )
     list_missing = (
@@ -1030,7 +1018,7 @@ def _relation_terms(value: str) -> tuple[str, ...]:
     cleaned = _clean_for_matching(value)
     terms: list[str] = [term.lower() for term in _LATIN_TERM.findall(cleaned)]
     for segment in _CJK_SEGMENT.findall(cleaned):
-        if 2 <= len(segment) <= 6 and segment not in _GENERIC_TERMS:
+        if 2 <= len(segment) <= 6 and segment not in GENERIC_TERMS:
             terms.append(segment.lower())
         elif len(segment) > 6:
             terms.extend((segment[:6].lower(), segment[-6:].lower()))
