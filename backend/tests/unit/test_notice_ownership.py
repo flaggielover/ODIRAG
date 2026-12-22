@@ -100,7 +100,9 @@ def test_distinct_instrument_retains_its_own_date(with_de, suffix):
     for alias in ("补贴办法", "《补贴办法》"):
         change = f"现将{alias}{suffix}{'的' if with_de else ''}施行日期调整为{DATE}。"
         corpus = _corpus(A, "补贴办法", A, change, True)
-        assert GATE.assess(Q, corpus).supported_chunk_ids == (A,)
+        _check(A, A, corpus)
+        title = "补贴办法" + suffix
+        _check(A, B, [*corpus, hit("另行印发。", title)])
 
 
 def test_doubt_vetoes_even_after_an_unrelated_section_without_supporting_a_fact():
@@ -129,13 +131,13 @@ def test_qualifiers_do_not_create_title_evidence():
         names.expand(
             f"《{A}》（下称补贴办法）已印发。现将补贴办法{section}的施行日期调整为{DATE}。"
         )
-        assert names.independent == {A}
+        assert set(names.declarations) == {A}
 
 
 def test_competing_instrument_keeps_its_identity_across_quote_boundaries():
     for subject in ("星河补贴办法", "星河《补贴办法》", "《星河补贴办法》"):
         event = f"现将{subject}的施行日期调整为{DATE}。"
-        assert GATE.assess(Q, _corpus(A, "补贴办法", A, event, True)).supported_chunk_ids == (A,)
+        _check(A, A, _corpus(A, "补贴办法", A, event, True))
 
 
 def test_generated_modifiers_and_provision_numbers_preserve_both_owners():
@@ -173,15 +175,16 @@ def test_provision_cannot_switch_back_to_previous_subject(target, other, alias):
         "远山市企业补贴办法",
     ],
 )
-def test_independent_policy_can_override_a_prior_heading_without_its_own_hit(policy):
+def test_independent_policy_needs_evidence_to_override_a_prior_heading(policy):
     heading = f"现对《{A}》作如下调整。"
     for style, split, aside in product(
         ["{}", "《{}》"], [True, False], ["", "各地要完善内部管理制度。"]
     ):
         change = f"{aside}{style.format(policy)}施行日期延期至{DATE}。"
         chunks = [heading, change] if split else [heading + change]
-        decision = GATE.assess(Q, [DIRECT, *[notice(i, text) for i, text in enumerate(chunks)]])
-        assert decision.supported_chunk_ids == (A,), chunks
+        pool = [DIRECT, *[notice(i, text) for i, text in enumerate(chunks)]]
+        _check(A, A, pool)
+        _check(A, B, [*pool, hit("独立文件。", policy)])
 
 
 def test_unverified_title_shape_cannot_switch_away_from_target():
@@ -202,7 +205,9 @@ def test_inserted_join_never_turns_a_joint_change_into_a_product_only_change(
             subject = quotes.format(alias) + join + instrument
             change = f"现将{subject}的{field}一并调整为{DATE}。"
             corpus = _corpus(target, alias, owner, change, split)
-            _check(target, owner if join else other, corpus)
+            _check(target, owner, corpus)
+            # A verified product can own its own change, never a joint one.
+            _check(target, owner if join else other, [*corpus, hit("已公布。", alias + instrument)])
 
 
 @pytest.mark.parametrize(
@@ -217,7 +222,7 @@ def test_inserted_join_never_turns_a_joint_change_into_a_product_only_change(
         (A, "补贴办法", "宁波市财政局"),
     ],
 )
-def test_issuer_needs_independent_title_or_contrasting_jurisdiction(target, alias, issuer):
+def test_issuer_needs_independent_title_even_across_jurisdictions(target, alias, issuer):
     for split, quoted in product((True, False), ("{}", "“{}”")):
         change = f"现将{issuer}{quoted.format(alias)}的施行日期调整为{DATE}。"
         _check(target, target, _corpus(target, alias, target, change, split))

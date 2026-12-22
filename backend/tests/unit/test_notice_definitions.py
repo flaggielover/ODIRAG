@@ -106,18 +106,19 @@ def test_partial_declarations_cannot_join_across_boundaries_or_missing_positions
         ("杭州市财政局企业补贴办法", "补贴办法", "宁波市财政局企业"),
     ],
 )
-def test_distinct_names_do_not_require_a_dictionary_or_another_indexed_document(
-    owner, alias, other
-):
+def test_place_or_issuer_cannot_substitute_for_an_independent_title(owner, alias, other):
     direct = hit("本" + owner[-2:] + START + "。", owner)
     intro = f"《{owner}》（下称{alias}）已公布。"
     for prefix in (other, "经主管机关审议的", "本市", "本年度印发的"):
         change = f"现将{prefix}{alias}的施行日期调整为{DATE}。"
         result = GATE.assess(f"《{owner}》何时开始施行？", [direct, notice(0, intro + change)])
+        assert result.reason == "conflicting_evidence"
         if prefix == other:
+            result = GATE.assess(
+                f"《{owner}》何时开始施行？",
+                [direct, notice(0, intro + change), hit("已公布。", other + alias)],
+            )
             assert result.supported_chunk_ids == (owner,)
-        else:
-            assert result.reason == "conflicting_evidence"
 
 
 def test_named_peer_and_implementing_products_keep_their_own_events():
@@ -126,7 +127,8 @@ def test_named_peer_and_implementing_products_keep_their_own_events():
         ("申报须知", "资金拨付流程", "常见问题解答", "配套实施方案", "解读"), ("", "的")
     ):
         change = f"现将补贴办法{product_name}{de}施行日期调整为{DATE}。"
-        _check(C, notice(0, intro + change))
+        _check(A, notice(0, intro + change))
+        _check(C, notice(0, intro + change), hit("已公布。", "补贴办法" + product_name))
         _check(A, notice(0, intro + change + f"补贴办法的施行日期也延期至{DATE}。"))
 
 
@@ -167,10 +169,12 @@ def test_mirror_two_explicit_revision_headings(places):
         pool = [direct, *[notice(i, chunk) for i, chunk in enumerate(chunks)]]
         for context in (pool, pool[::-1]):
             result = GATE.assess(f"《{target}》何时开始施行？", context)
-            if target == second:
-                assert result.reason == "conflicting_evidence"
-            else:
-                assert result.supported_chunk_ids == (target,)
+            assert result.reason == "conflicting_evidence"
+            if target != second:
+                confirmed = GATE.assess(
+                    f"《{target}》何时开始施行？", [*context, hit("已公布。", second)]
+                )
+                assert confirmed.supported_chunk_ids == (target,)
 
 
 def test_qualified_heading_is_not_an_independent_named_revision():

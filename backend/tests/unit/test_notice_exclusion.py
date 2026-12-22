@@ -1,0 +1,164 @@
+"""An exclusion needs both independently checkable identity and event evidence."""
+
+from dataclasses import replace
+from itertools import product
+from random import Random
+
+import pytest
+
+from app.rag.policy_names import NoticeNames
+from app.rag.timing import EventOwner, _NoticeScope
+from tests.unit.test_chat_evidence_binding import DIRECT, INTRO, notice
+from tests.unit.test_round3_evidence import GATE, START, A, B, Q, hit
+
+EVENT = "的施行日期调整为2026年9月1日。"
+NUMBER = "晨财〔2026〕3号"
+FOREIGN = "晨财〔2025〕3号"
+
+
+def _scope(*titles, target=DIRECT):
+    return _NoticeScope(target, NoticeNames(frozenset((target.title, *titles))))
+
+
+def _owner(scope, text):
+    count = len(scope.exclusions)
+    part, owner, _ = next(scope.clauses(scope.names.expand(text)))
+    if owner is not EventOwner.OTHER:
+        assert len(scope.exclusions) == count
+        return owner
+    assert len(scope.exclusions) == count + 1
+    proof = scope.exclusions[-1]
+    assert proof.event == part and proof.identities
+    for identity, source in proof.identities:
+        if source == "retrieved_title":
+            assert identity in scope.names.titles and identity != scope.target.title
+        elif source == "declaration":
+            declaration = scope.names.declarations[identity]
+            assert declaration.ordered and identity in declaration.titles
+        else:
+            assert source == "subject_number" and identity == FOREIGN
+        assert identity in part
+    return owner
+
+
+@pytest.mark.parametrize(
+    "place,modifier",
+    [
+        ("浦东新区", "浦东区"),
+        ("临港新片区", "临港区"),
+        ("临港新片区", "自贸区"),
+        ("晨光", "沿海"),
+        ("晨光", "高新区"),
+        ("晨光", "经济开发区"),
+        ("杭州市", "宁波市财政局"),
+    ],
+)
+def test_same_text_requires_positive_evidence_to_exclude(place, modifier):
+    title = place + "企业补贴办法"
+    source = hit("本办法" + START + "。", title)
+    intro = f"《{title}》（下称补贴办法）已印发。"
+    peer = modifier + "补贴办法"
+    for quoted, split, other in product([True, False], repeat=3):
+        change = "现将" + (f"《{peer}》" if quoted else peer) + EVENT
+        docs = (
+            [source, notice(0, intro), notice(1, change)]
+            if split
+            else [source, notice(0, intro + change)]
+        )
+        if other:
+            docs.append(hit("另行公布。", peer))
+        for pool in (docs, docs[::-1]):
+            answer = GATE.assess(f"《{title}》何时开始施行？", pool)
+            if other:
+                assert answer.supported_chunk_ids == (title,)
+            else:
+                assert answer.reason == "conflicting_evidence" and not answer.supported_chunk_ids
+
+
+def test_random_renaming_never_creates_a_witness():
+    rng = Random(210021)
+    for _ in range(128):
+        tag = "".join(chr(rng.randrange(0x4E00, 0x9FA5)) for _ in range(rng.randrange(1, 24)))
+        candidate = tag + "补贴办法"
+        for name in (candidate, "补贴办法" + tag, f"《{candidate}》", f"《补贴办法{tag}》"):
+            scope = _scope()
+            scope.names.expand(f"《{A}》（下称补贴办法）已公布。")
+            assert _owner(scope, "现将" + name + EVENT) in (EventOwner.TARGET, EventOwner.UNCERTAIN)
+            assert set(scope.names.declarations) == {A}
+        assert _owner(_scope(candidate), f"现将《{candidate}》" + EVENT) is EventOwner.OTHER
+        assert _owner(_scope(candidate), f"现将《{candidate}》与《{A}》" + EVENT).blocks_old_date
+
+
+def test_only_an_event_subject_can_prove_exclusion():
+    for scope in (_scope(B), _scope()):
+        if B not in scope.names.titles:
+            scope.names.expand(f"《{B}》（下称乙办法）已印发。")
+        assert _owner(scope, f"现对《{B}》作如下调整") is EventOwner.OTHER
+        for text in (
+            f"请查阅《{B}》",
+            f"现将《{B}》《未知规定》" + EVENT,
+            f"现将《{A}》暨《{B}》" + EVENT,
+        ):
+            assert _owner(scope, text) is not EventOwner.OTHER
+        assert scope.title_owner(f"关于调整《{A}》和《{B}》施行日期的通知") is not EventOwner.OTHER
+    defined = _scope()
+    defined.names.expand(f"《{B}》（下称乙办法）已印发。")
+    assert _owner(defined, "现将乙办法" + EVENT) is EventOwner.OTHER
+    assert defined.exclusions[-1].identities == ((B, "declaration"),)
+
+
+def test_declarations_cannot_prove_an_earlier_occurrence():
+    body = INTRO + f"现将《{B}》" + EVENT + f"《{B}》（下称乙办法）已公布。"
+    assert GATE.assess(Q, [DIRECT, notice(0, body)]).reason == "conflicting_evidence"
+    assert GATE.assess(Q, [DIRECT, notice(0, body), hit("已公布。", B)]).supported_chunk_ids == (A,)
+
+
+def test_numbers_must_be_exact_unique_and_bound_to_the_event_subject():
+    source = hit(DIRECT.content, document_number=NUMBER)
+    scope = _scope(B, target=source)
+    assert _owner(scope, f"《{A}》（{FOREIGN}）" + EVENT) is EventOwner.OTHER
+    for text in (
+        f"《{A}》（晨财[２０２６]３号）",
+        f"《{A}》（〔2025〕3号）",
+        f"《{A}》参见{FOREIGN}",
+        f"《{A}》（{FOREIGN}）和《{B}》",
+        f"《{A}》（{FOREIGN}）（{NUMBER}）",
+        f"《{B}》（{NUMBER}）",
+    ):
+        assert _owner(scope, text + EVENT).blocks_old_date
+
+
+@pytest.mark.parametrize(
+    "metadata,expected",
+    [
+        ({"target_jurisdiction": "宁波市"}, None),
+        ({"document_number": FOREIGN}, None),
+        ({"target_document_number": "不详"}, None),
+        ({"target_document_version": "未知"}, None),
+        ({"target_document_version": "02"}, None),
+        ({"target_document_version": 1}, "target_document_version"),
+        ({"target_document_number": FOREIGN}, "target_document_number"),
+        ({"target_document_number": NUMBER, "target_document_version": 1}, None),
+    ],
+)
+def test_explicit_links_cannot_overrule_contradictory_or_joint_evidence(metadata, expected):
+    source = hit(DIRECT.content, document_number=NUMBER, document_version=2, jurisdiction="杭州市")
+    scope = _scope(target=source)
+    change = notice(0, f"《{A}》" + EVENT, **metadata)
+    assert scope.compatible(change) is (expected is None)
+    if expected:
+        (proof,) = scope.exclusions
+        assert proof.event == change.chunk_id and proof.identities[0][1] == expected
+    else:
+        assert not scope.exclusions
+    for text in (f"《{A}》（{NUMBER}）", f"《{A}》与《{B}》"):
+        assert scope.compatible(replace(change, content=text + EVENT))
+
+
+def test_known_name_inside_an_unverified_object_is_not_an_event_binding():
+    for other in ("浦东区补贴办法", "补贴办法操作规程"):
+        for prefix in ("甲", "自贸区", "辖区内新修订的"):
+            scope = _scope(other)
+            scope.names.expand(f"《{A}》（下称补贴办法）已印发。")
+            assert _owner(scope, f"现将{prefix}{other}" + EVENT) is EventOwner.UNCERTAIN
+            assert _owner(scope, f"现将{other}" + EVENT) is EventOwner.OTHER

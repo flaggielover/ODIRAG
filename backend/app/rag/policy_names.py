@@ -11,7 +11,6 @@ from collections.abc import Collection, Iterator
 from dataclasses import dataclass, field
 from enum import Enum, auto
 
-from app.policy_intelligence.extraction import _ORG
 from app.rag.notice_definitions import (
     QUOTED,
     Continuation,
@@ -73,6 +72,11 @@ class Mention:
     name: str
     identity: Identity
     role: Role
+
+
+def is_generic_kind(name: str) -> bool:
+    """A class noun embedded in a different title is not an alias occurrence."""
+    return bool(_END.fullmatch(name))
 
 
 def matches(name: str, title: str) -> bool:
@@ -179,15 +183,8 @@ def mentions(text: str, titles: Collection[str] = ()) -> Iterator[Mention]:
         )
 
 
-# Definitions are local to a notice. Never add them to the aliases accepted
-# by query matching or generated-answer validation.
-# For an unindexed title, require a competing designation AND a corresponding
-# subject. An arbitrary modifier of a declared alias supplies neither.
-_DIVISION = re.compile(r"[一-鿿]{2,12}?(?:省|市|州|县|区|镇|乡)")
-_GEOGRAPHIC = re.compile(r"[一-鿿][江河湖海湾港山岭州川岛]")
-_ISSUER = re.compile(_ORG)
-# Match the entire relationship from the alias to the event. An open
-# modifier span here could consume a conjunction and lose a joint owner.
+# Only used to separate process dates from policy commencement dates.
+# This never identifies another policy.
 _INSTRUMENT = re.compile(
     r"(?:配套(?:实施)?(?:方案|规定|办法|细则)|(?:配套)?(?:实施|执行|操作)细则|"
     r"(?:政策|官方|文字|图文)?解读|(?:常见问题|政策)(?:解答|问答)|"
@@ -195,86 +192,9 @@ _INSTRUMENT = re.compile(
 )
 
 
-def _deictic(name: str) -> bool:
-    return bool(re.match(r"[本该此我各全]", name))
-
-
-def _designation(name: str) -> bool:
-    if _deictic(name):
-        return False
-    return bool(_DIVISION.fullmatch(name) or _GEOGRAPHIC.fullmatch(name))
-
-
-def _different_jurisdiction(prefix: str, source: str) -> bool:
-    """An agency can issue the very policy under review. Require contrasting
-    named jurisdictions at the same level before separating their aliases.
-    """
-    place = _DIVISION.match(prefix)
-    original = _DIVISION.match(source)
-    return bool(
-        place
-        and original
-        and place[0][-1] == original[0][-1]
-        and not place[0].endswith(original[0])
-        and not original[0].endswith(place[0])
-        and _designation(place[0])
-        and not _deictic(original[0])
-    )
-
-
-def _common_tail_length(candidate: str, title: str) -> int:
-    common = 0
-    for left, right in zip(reversed(candidate), reversed(title), strict=False):
-        if left != right:
-            break
-        common += 1
-    return common
-
-
-def competing_designation(candidate: str, title: str, *, parallel_revision: bool = False) -> bool:
-    """Only a substitution that preserves a substantive topic can exclude."""
-    if candidate.startswith(title) or title.startswith(candidate):
-        return False
-    common = _common_tail_length(candidate, title)
-    if not (kind := _END.search(candidate)):
-        return False
-    # Require the substantive topic to survive, not just the document
-    # class. A second, explicitly named revision section can establish
-    # the contrast even for names with no geographic or issuer marker.
-    topic_size = common - len(kind[0])
-    prefix = candidate[:-common]
-    if topic_size < 2 or prefix in title or _deictic(prefix):
-        return False
-    if _REFERENCE.fullmatch(prefix + kind[0]) or prefix.endswith("的"):
-        return False
-    if parallel_revision and topic_size >= 4 and len(title) - common >= 2 and len(prefix) >= 2:
-        return True
-    # Common text can include the administrative level and department.
-    # Try each authority boundary that leaves the shared subject intact.
-    return any(_designation(candidate[:i]) for i in range(len(prefix), min(33, kind.start() - 1)))
-
-
-def independent_topic(candidate: str, title: str) -> bool:
-    """Require a different named authority and an independent subject."""
-    end = _END.search(candidate)
-    if not end:
-        return False
-    stem = candidate[: end.start()]
-    if any(stem[i : i + 2] in title for i in range(len(stem) - 1)):
-        return False
-    return any(_designation(stem[:i]) for i in range(2, min(33, len(stem) - 3)))
-
-
 def outside_instruments(text: str) -> str:
     """A process word inside a product name is not a separate process date."""
     return _INSTRUMENT.sub("", text)
-
-
-def _derivative(tail: str) -> str:
-    product = _INSTRUMENT.match(tail)
-    if not product or not _EVENT.match(tail[product.end() :]):
-        return ""
-    return product[0]
 
 
 @dataclass
@@ -283,7 +203,7 @@ class NoticeNames:
 
     titles: frozenset[str]
     aliases: dict[str, str] = field(default_factory=dict)
-    independent: set[str] = field(default_factory=set)
+    declarations: dict[str, Definition] = field(default_factory=dict)
     uncertain: dict[str, set[str]] = field(default_factory=dict)
     continuation: Continuation = field(default_factory=Continuation)
 
@@ -296,7 +216,9 @@ class NoticeNames:
         labels = definition.labels
         valid = all(s in self.titles or (_END.search(s) and not _END.fullmatch(s)) for s in sources)
         unique = len(set(sources)) == len(sources) == len(labels) == len(set(labels))
-        conflict = set(labels) & (adjacent | self.titles | self.independent | set(sources))
+        conflict = set(labels) & (
+            adjacent | self.titles | self.declarations.keys() | set(sources) | self.uncertain.keys()
+        )
         if not definition.ordered or not valid or not unique or conflict:
             self._retain_candidates(labels, sources)
             return
@@ -306,7 +228,7 @@ class NoticeNames:
         ):
             self._retain_candidates(labels, sources)
             return
-        self.independent.update(sources)
+        self.declarations.update(dict.fromkeys(sources, definition))
         self.aliases.update(mapping)
 
     def _retain_candidates(self, labels: tuple[str, ...], sources: tuple[str, ...]) -> None:
@@ -318,64 +240,75 @@ class NoticeNames:
         for label in labels:
             self.uncertain.setdefault(label, set()).update(candidates)
 
-    def _peer(self, prefix: str, name: str, source: str) -> bool:
-        if not prefix or prefix in source or _END.fullmatch(name):
-            return False
-        candidate = prefix + name
-        if _ISSUER.fullmatch(prefix):
-            if not _different_jurisdiction(prefix, source):
-                return False
-        elif not (_designation(prefix) or competing_designation(candidate, source)):
-            return False
-        # Another policy's alias may be embedded in a short form of the
-        # target itself. Its shared stem is veto evidence, not an exclusion.
-        possible = {t for t in self.titles if t.startswith(prefix)}
-        if possible:
-            self.uncertain.setdefault(candidate, set()).update(possible)
-        else:
-            self.independent.add(candidate)
-        return True
+    def _candidate(self, name: str, before: str) -> str:
+        """Preserve a possible overlap with another title as a veto only."""
+        source = self.aliases.get(name)
+        lead = re.search(r"\w+$", before)
+        if not source:
+            return name
+        if lead:
+            candidate = _PREFIX.sub("", lead[0]) + name
+            possible = {
+                t for t in self.titles if possible_alias(candidate, t) or matches(candidate, t)
+            }
+            if possible and candidate != name and candidate not in self.titles:
+                self.uncertain.setdefault(candidate, set()).update(possible | {source})
+                return candidate
+        return source
 
-    def _reference(self, before: str, name: str, tail: str) -> tuple[str, str, int]:
-        source = self.aliases[name]
-        lead = re.search(r"(?<!\w)\w+$", before)
-        frame = _PREFIX.match(lead[0]) if lead else None
-        if lead and frame and _EVENT.match(tail):
-            offset = lead.start() + frame.end()
-            prefix = before[offset:]
-            if self._peer(prefix, name, source):
-                return before[:offset], prefix + name, 0
-        suffix = _derivative(tail)
-        if suffix:
-            self.independent.add(name + suffix)
-            return before, name + suffix, len(suffix)
-        return before, source, 0
+    def _quoted_components(self, text: str) -> str:
+        """Resolve quotes around an alias inside a verified full name only."""
+        for match in reversed(list(re.finditer(QUOTED, text))):
+            alias = unquote(match[0])
+            if alias not in self.aliases:
+                continue
+            left, right = text[: match.start()], text[match.end() :]
+            for title in self.titles:
+                prefix, found, suffix = title.partition(alias)
+                if found and left.endswith(prefix) and right.startswith(suffix):
+                    text = left + alias + right
+                    break
+        return text
+
+    def _embedded_title(self, name: str, before: str) -> bool:
+        # A retrieved title inside a longer object is not proof that the
+        # complete object is that title. Keep the declared substring visible.
+        if name not in self.titles or not any(a in name for a in self.aliases):
+            return False
+        lead = re.search(r"\w+$", before)
+        if not lead or not (frame := _PREFIX.match(lead[0])):
+            return False
+        return frame.end() != len(lead[0])
 
     def _expand(self, text: str) -> str:
         if not self.aliases and not self.uncertain:
             return text
-        protected = self.titles | self.independent | self.aliases.keys() | self.uncertain.keys()
+        protected = (
+            self.titles | self.declarations.keys() | self.aliases.keys() | self.uncertain.keys()
+        )
         names = "|".join(map(re.escape, sorted(filter(None, protected), key=len, reverse=True)))
         tokens = re.compile(rf"{QUOTED}|{names}")
         result: list[str] = []
         start = 0
+        text = self._quoted_components(text)
         for match in tokens.finditer(text):
-            if match.start() < start:
-                continue
             name = unquote(match[0])
             before = text[start : match.start()]
-            if name in self.aliases:
-                before, source, consumed = self._reference(before, name, text[match.end() :])
-            elif name in protected:
-                source, consumed = name, 0
-            else:
+            if name not in protected:
                 continue
+            if name == match[0] and self._embedded_title(name, before):
+                # Preserve the literal compound for candidate discovery.
+                continue
+            source = self._candidate(name, before)
             result.extend((before, f"《{source}》"))
-            start = match.end() + consumed
+            start = match.end()
         return "".join([*result, text[start:]])
 
     def expand(self, text: str, index: int | None = None) -> str:
-        """Carry only definitions across a cut. Never replay an earlier event."""
+        return "".join(self.segments(text, index))
+
+    def segments(self, text: str, index: int | None = None) -> Iterator[str]:
+        """Resolve prior sentences before installing later declarations."""
         text, start = self.continuation.join(normalized(text), index)
         result: list[str] = []
         adjacent: set[str] = set()
@@ -385,15 +318,18 @@ class NoticeNames:
                     adjacent.update(definition.labels)
                 continue
             preceding = text[start : definition.start]
-            result.append(self._expand(preceding))
-            if re.search(r"[。；;！？]", preceding):
+            if breaks := list(re.finditer(r"[。；;！？]", preceding)):
+                cut = breaks[-1].end()
+                yield "".join(result) + self._expand(preceding[:cut])
+                result.clear()
+                preceding = preceding[cut:]
                 adjacent.clear()
+            result.append(self._expand(preceding))
             self._bind(definition, adjacent)
             adjacent.update(definition.labels)
             result.append(definition.titles)
             start = definition.end
-        result.append(self._expand(text[start:]))
-        return "".join(result)
+        yield "".join(result) + self._expand(text[start:])
 
 
 def normalize_owner(text: str, title: str, subject: str) -> str:

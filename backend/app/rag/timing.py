@@ -6,20 +6,20 @@ import re
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
-from itertools import groupby
+from itertools import chain, groupby
 
 from app.policy_intelligence.extraction import (
     PolicyFactExtractor,
     date_pattern,
     parse_calendar_date,
 )
-from app.policy_intelligence.identity import document_number_key, document_number_mentions
+from app.policy_intelligence.identity import NumberMention, document_number_mentions
 from app.rag.policy_names import (
+    Identity,
     Mention,
     NoticeNames,
     Role,
-    competing_designation,
-    independent_topic,
+    is_generic_kind,
     matches,
     mentions,
     outside_instruments,
@@ -184,20 +184,6 @@ def _changes_event(part: str, timing: Timing) -> bool:
     return any(d and d.isoformat() not in timing.values for d in days)
 
 
-def _compatible_target(notice: RetrievalHit, target: RetrievalHit) -> bool:
-    """Only target-specific metadata can disambiguate a notice from another version."""
-    number = document_number_key(target.metadata.get("document_number"))
-    referenced = document_number_key(notice.metadata.get("target_document_number"))
-    if number and referenced and number != referenced:
-        return False
-    for key in ("jurisdiction", "document_version"):
-        target_value = target.metadata.get(key)
-        notice_value = notice.metadata.get("target_" + key)
-        if target_value and notice_value and str(target_value) != str(notice_value):
-            return False
-    return True
-
-
 _ITEM = re.compile(
     r"^(?:第?[一二三四五六七八九十\d]+[、.项条]|[（(][一二三四五六七八九十\d]+[）)])"
 )
@@ -279,10 +265,34 @@ def _anchor_only(part: str, refs: list[Mention]) -> bool:
 
 
 @dataclass(frozen=True)
+class Exclusion:
+    """Event text (or linked chunk) and every identity with its evidence source."""
+
+    event: str
+    identities: tuple[tuple[str, str], ...]
+
+
+def _number(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    number = document_number_mentions(value.strip())
+    if len(number) == 1 and number[0].raw == value.strip():
+        return number[0].key
+    return None
+
+
+def _version(value: object) -> str | None:
+    if type(value) in (int, str) and str(value).isascii() and str(value).isdecimal():
+        return str(value).lstrip("0") or None
+    return None
+
+
+@dataclass
 class _NoticeScope:
     target: RetrievalHit
     names: NoticeNames
-    revision_titles: set[str] = field(default_factory=set)
+    exclusions: list[Exclusion] = field(default_factory=list)
+    active: bool = False
 
     def clauses(self, sentence: str) -> Iterator[tuple[str, EventOwner | None, bool]]:
         """None carries no new claim (e.g. ellipsis), distinct from a plausible link."""
@@ -291,54 +301,96 @@ class _NoticeScope:
             if _anchor_only(part, refs):
                 continue
             headings = [r for r in refs if r.role in {Role.HEADING, Role.REVISION_TARGET}]
-            subjects = headings or [r for r in refs if r.role is Role.SUBJECT]
-            owner = self._clause_owner(part, refs, subjects)
-            self.revision_titles.update(
-                r.name
-                for r in headings
-                if r.role is Role.REVISION_TARGET and f"《{r.name}》" in part
-            )
+            owner = self._owner(part, refs)
             # A weak link can carry a veto across a colon or a chunk break,
             # never evidence for switching to an unrelated section.
             opens = owner is not None and (
-                bool(headings) or (owner.blocks_old_date and not _BACKGROUND.search(part))
+                bool(headings) or (owner.blocks_old_date and _opens_topic(part, refs))
             )
+            if opens:
+                self.active = True
             yield part, owner, opens
 
-    def _clause_owner(
+    def title_owner(self, title: str) -> EventOwner | None:
+        return self._owner(title, list(mentions(title, self.names.titles)))
+
+    def compatible(self, hit: RetrievalHit) -> bool:
+        """Apply the same proof requirement to a whole-chunk target link."""
+        return self._owner(hit.chunk_id, [], hit) is not EventOwner.OTHER
+
+    def _owner(
+        self, part: str, refs: list[Mention], hit: RetrievalHit | None = None
+    ) -> EventOwner | None:
+        """Sole exclusion boundary for text, headings and target metadata.
+        No lexical decision can yield OTHER. Record the verified identities
+        and claim together before permitting the caller to ignore an event.
+        """
+        result = self._metadata_proof(hit) if hit is not None else self._claim(part, refs)
+        if not isinstance(result, Exclusion):
+            return result
+        if not result.identities or not result.event:
+            return EventOwner.UNCERTAIN
+        self.exclusions.append(result)
+        return EventOwner.OTHER
+
+    def _claim(self, part: str, refs: list[Mention]) -> EventOwner | Exclusion | None:
+        subjects = [r for r in refs if r.role not in (Role.BASIS, Role.MENTION)]
+        numbers = document_number_mentions(part)
+        key = _number(self.target.metadata.get("document_number"))
+        if key and any(n.key == key for n in numbers):
+            return EventOwner.TARGET
+        proof = self._number_proof(part, refs, numbers, key)
+        if proof:
+            return proof
+        if linked := self._target_link(part, refs, subjects):
+            return linked
+        if not subjects:
+            return EventOwner.UNCERTAIN if numbers and _EVENT.search(part) else None
+        return self._resolve_subjects(part, refs, subjects)
+
+    def _resolve_subjects(
+        self, part: str, refs: list[Mention], subjects: list[Mention]
+    ) -> EventOwner | Exclusion | None:
+        if proof := self._title_proof(part, subjects):
+            if any(r.role is Role.MENTION and f"《{r.name}》" in part for r in refs):
+                return EventOwner.UNCERTAIN
+            return proof
+        # An unverified candidate can preserve a veto. A standalone
+        # sentence with no target connection cannot introduce a new topic.
+        if self.active and any(r.identity is Identity.ENTITY for r in subjects):
+            return EventOwner.UNCERTAIN
+        if any(ref.name in self.names.uncertain for ref in subjects):
+            return EventOwner.UNCERTAIN
+        return None
+
+    def _target_link(
         self, part: str, refs: list[Mention], subjects: list[Mention]
     ) -> EventOwner | None:
-        if numbered := self._by_number(part):
-            return numbered
-        owner = self._by_title(part, subjects, any(r.role is Role.BASIS for r in refs))
-        if owner is EventOwner.TARGET:
-            return owner
+        if any(r.name == self.target.title for r in subjects):
+            return EventOwner.TARGET
+        if any(self._refers_to_target(r) for r in subjects):
+            return EventOwner.UNCERTAIN
         if not _BACKGROUND.search(part) and any(self._refers_to_target(r) for r in refs):
             return EventOwner.UNCERTAIN
-        return owner
+        if self.target.title in _NAMED.sub("", part) and not subjects:
+            return EventOwner.UNCERTAIN
+        return None
 
     def _refers_to_target(self, ref: Mention) -> bool:
         return ref.role is not Role.BASIS and (
             matches(ref.name, self.target.title) or self._possible_target(ref.name)
         )
 
-    def title_owner(self, title: str) -> EventOwner | None:
-        refs = list(mentions(title, self.names.titles))
-        names = [r for r in refs if r.role is not Role.BASIS]
-        return self._by_number(title) or self._by_title(title, names, len(names) != len(refs))
-
-    def _by_number(self, part: str) -> EventOwner | None:
-        number = document_number_key(self.target.metadata.get("document_number"))
-        keys = {m.key for m in document_number_mentions(part) if m.key}
-        if number and keys:
-            return EventOwner.TARGET if number in keys else EventOwner.OTHER
-        return None
-
     def _possible_target(self, name: str) -> bool:
         if any(matches(s, self.target.title) for s in self.names.uncertain.get(name, ())):
             return True
-        if name in self.names.titles or name in self.names.independent:
+        if name in self.names.titles or name in self.names.declarations:
             return False
+        if any(
+            alias in name and source == self.target.title and not is_generic_kind(alias)
+            for alias, source in self.names.aliases.items()
+        ):
+            return True
         # Plain names may be glued to the preceding predicate. Recover only
         # evidence-anchored suffixes, without widening generated-answer aliases.
         title = self.target.title
@@ -353,54 +405,106 @@ class _NoticeScope:
         suffix = name[start:]
         return matches(suffix, title) or possible_alias(suffix, title)
 
-    def _by_title(self, part: str, subjects: Sequence[Mention], basis: bool) -> EventOwner | None:
-        title = self.target.title
-        if any(r.name == title for r in subjects):
-            return EventOwner.TARGET
-        if any(self._refers_to_target(r) for r in subjects):
-            return EventOwner.UNCERTAIN
-        if not basis and title in _NAMED.sub("", part) and not subjects:
-            return EventOwner.UNCERTAIN
-        if subjects and self._other_subjects(part, subjects):
-            return EventOwner.OTHER
+    def _title_proof(self, part: str, subjects: Sequence[Mention]) -> Exclusion | None:
+        owners: dict[str, str] = {}
+        for ref in subjects:
+            name = ref.name
+            if ref.role in {Role.MENTION, Role.BASIS} or name in self.names.uncertain:
+                return None
+            if name in self.names.titles:
+                owners[name] = "retrieved_title"
+            elif name in self.names.declarations:
+                owners[name] = "declaration"
+        if not owners or not _single_event(part, subjects, owners):
+            return None
+        return Exclusion(part, tuple(owners.items()))
+
+    def _number_proof(
+        self, part: str, refs: list[Mention], numbers: list[NumberMention], key: str | None
+    ) -> Exclusion | None:
+        # A number in a basis, a list, or another assertion cannot take
+        # precedence over the actual event subject.
+        if not key or len(numbers) != 1 or len(refs) != 1:
+            return None
+        number = numbers[0]
+        ref = refs[0]
+        if not number.key or number.key == key or ref.name != self.target.title:
+            return None
+        if ref.role not in {Role.SUBJECT, Role.REVISION_TARGET}:
+            return None
+        before = part[: number.start]
+        if before.endswith((f"《{ref.name}》（", f"《{ref.name}》(")) and part[
+            number.end :
+        ].startswith(("）", ")")):
+            return Exclusion(part, ((number.key, "subject_number"),))
         return None
 
-    def _other_subjects(self, part: str, subjects: Sequence[Mention]) -> bool:
-        # A provision immediately following a resolved instrument belongs to
-        # it. Neither its generic noun nor a predicate inside that noun can
-        # introduce an independent event. Target links were checked first.
-        owners = [r for r in subjects if self._exclusive(r, part)]
-        for ref in subjects:
-            if ref in owners:
-                continue
-            if not any(f"《{head.name}》{ref.name}" in part for head in owners):
-                return False
-            # Only collapse an entire nominal provision. A verb followed
-            # by an anaphor may start a second assertion without punctuation.
-            if _EVENT.fullmatch(ref.name.removesuffix("规定")) and ref.name.endswith("规定"):
-                part = part.replace("》" + ref.name, "》")
-        # A predicate inside a verified name counts equally with or without
-        # quotes. Only a second assertion outside it can change the owner.
-        predicates = _NAMED.sub("", part)
-        for head in owners:
-            predicates = predicates.replace(head.name, "", 1)
-        return len(_EVENT.findall(predicates)) <= 1 or any(
-            r.role is Role.REVISION_TARGET for r in owners
-        )
+    def _single_target(self, hit: RetrievalHit, number: str | None) -> bool:
+        # A link on the whole notice must not hide a second policy's event.
+        if number and any(m.key == number for m in document_number_mentions(hit.content)):
+            return False
+        names = {r.name for r in mentions(hit.content) if r.identity is Identity.ENTITY}
+        return names == {self.target.title}
 
-    def _exclusive(self, ref: Mention, part: str) -> bool:
-        name = ref.name
-        parallel = (
-            ref.role is Role.REVISION_TARGET
-            and self.target.title in self.revision_titles
-            and f"《{name}》" in part
-        )
-        return (
-            name in self.names.titles
-            or name in self.names.independent
-            or competing_designation(name, self.target.title, parallel_revision=parallel)
-            or independent_topic(name, self.target.title)
-        )
+    def _metadata_proof(self, hit: RetrievalHit) -> Exclusion | None:
+        target = self.target.metadata
+        notice = hit.metadata
+        number = _number(target.get("document_number"))
+        linked = _number(notice.get("target_document_number"))
+        version = _version(target.get("document_version"))
+        other = _version(notice.get("target_document_version"))
+        # Only explicit target links are relevant. A notice's own version,
+        # number or jurisdiction says nothing about its subject.
+        if "target_document_number" not in notice and "target_document_version" not in notice:
+            return None
+        if not self._single_target(hit, number):
+            return None
+        if number and linked:
+            if linked == number or (version and version == other):
+                return None
+            return Exclusion(hit.chunk_id, ((linked, "target_document_number"),))
+        elif version and other and version != other:
+            return Exclusion(hit.chunk_id, ((other, "target_document_version"),))
+        return None
+
+
+def _opens_topic(part: str, refs: Sequence[Mention]) -> bool:
+    # A restatement of the original date or a background mention is not
+    # a revision heading for an unrelated sentence that follows.
+    if _BACKGROUND.search(part):
+        return False
+    if _EVENT_FIELD.search(part) or _CHANGE.search(part) or _CESSATION.search(part):
+        return True
+    return not _EVENT.search(part) and any(r.role is Role.SUBJECT for r in refs)
+
+
+def _provision_of(ref: Mention, part: str, owners: dict[str, str]) -> bool:
+    # Never absorb an arbitrary second title into a verified first title.
+    if not any(f"《{name}》{ref.name}" in part for name in owners):
+        return False
+    return bool(
+        _ARTICLE.match(ref.name)
+        or ref.identity is Identity.GENERIC
+        or (ref.name.endswith("规定") and _EVENT.fullmatch(ref.name.removesuffix("规定")))
+    )
+
+
+def _single_event(part: str, subjects: Sequence[Mention], owners: dict[str, str]) -> bool:
+    """All claim subjects must be proved. A provision of a resolved
+    document cannot introduce a second assertion."""
+    for ref in subjects:
+        if ref.name in owners:
+            continue
+        if f"《{ref.name}》" in part or not _provision_of(ref, part, owners):
+            return False
+        if _EVENT.fullmatch(ref.name.removesuffix("规定")) and ref.name.endswith("规定"):
+            part = part.replace("》" + ref.name, "》")
+    predicates = _NAMED.sub("", part)
+    for name in owners:
+        predicates = predicates.replace(name, "", 1)
+    return len(_EVENT.findall(predicates)) <= 1 or all(
+        r.role is Role.REVISION_TARGET for r in subjects
+    )
 
 
 def _last_intro(content: str, scope: _NoticeScope) -> EventOwner | None:
@@ -427,14 +531,14 @@ def _prior_chunks(
         pos = _position(other)
         if index is not None and pos is not None and pos >= index:
             continue
-        if not _compatible_target(other, scope.target):
+        if not scope.compatible(other):
             continue
         yield pos if pos is not None else -1, other
 
 
 def _notice_context(
     notice: RetrievalHit, scope: _NoticeScope, context: Sequence[RetrievalHit]
-) -> tuple[EventOwner | None, str]:
+) -> tuple[EventOwner | None, Iterator[str]]:
     """Carry definitions only across strictly ordered chunks of the same source."""
     index = _position(notice)
     topics: list[tuple[int, EventOwner]] = []
@@ -448,10 +552,12 @@ def _notice_context(
             local = (
                 scope if ordered else _NoticeScope(scope.target, NoticeNames(scope.names.titles))
             )
-            content = local.names.expand(hit.content, pos if ordered else None)
-            if (owner := _last_intro(content, local)) is not None:
-                topics.append((pos, owner))
-    return _latest_topic(topics, index), scope.names.expand(notice.content, index)
+            last = None
+            for content in local.names.segments(hit.content, pos if ordered else None):
+                last = _last_intro(content, local) or last
+            if last is not None:
+                topics.append((pos, last))
+    return _latest_topic(topics, index), scope.names.segments(notice.content, index)
 
 
 def _latest_topic(topics: list[tuple[int, EventOwner]], index: int | None) -> EventOwner | None:
@@ -465,10 +571,11 @@ def _latest_topic(topics: list[tuple[int, EventOwner]], index: int | None) -> Ev
 
 
 def _notice_parts(
-    content: str, scope: _NoticeScope, named: EventOwner | None, topic: EventOwner | None
+    content: Iterator[str], scope: _NoticeScope, named: EventOwner | None, topic: EventOwner | None
 ) -> Iterator[str]:
     """Resolve ellipsis from the local topic before applying the three-way veto."""
-    for sentence in _parts(content):
+    scope.active = topic is not None
+    for sentence in chain.from_iterable(map(_parts, content)):
         bound = named
         for part, owner, opens_section in scope.clauses(sentence):
             if opens_section:
@@ -490,10 +597,13 @@ def _notice_conflicts(
     notice: RetrievalHit, target: RetrievalHit, timing: Timing, context: Sequence[RetrievalHit]
 ) -> bool:
     """Related evidence may veto an answer but cannot supply a replacement date."""
-    if not _compatible_target(notice, target):
-        return False
     title = notice.title
-    scope = _NoticeScope(target, NoticeNames(frozenset(h.title for h in context)))
+    titles = frozenset(
+        h.title for h in context if h.document_id != notice.document_id and h.title != notice.title
+    )
+    scope = _NoticeScope(target, NoticeNames(titles))
+    if not scope.compatible(notice):
+        return False
     named = scope.title_owner(title) if _RELATED_TITLE.search(title) else None
     if (
         named is not None

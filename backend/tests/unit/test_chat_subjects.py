@@ -58,6 +58,9 @@ def test_insertions_and_source_order(name, scope, switch):
         rng.shuffle(pool)
         for ranked in (pool, pool[::-1]):
             decision = GATE.assess(Q, ranked)
+            if switch == "other":
+                assert decision.reason == "conflicting_evidence"
+                decision = GATE.assess(Q, [*ranked, hit("已公布。", B)])
             if separate or switch == "other":
                 assert decision.supported_chunk_ids == (A,), (parts, decision)
             else:
@@ -321,9 +324,15 @@ def test_bare_alias_does_not_claim_another_policy_or_a_time_anchor():
         "补贴办法配套规定",
     ):
         event = notice(1, f"现将{other}的施行日期调整为2027年8月1日。")
-        assert GATE.assess(Q, [DIRECT, definition, event]).supported_chunk_ids == (A,)
+        assert GATE.assess(Q, [DIRECT, definition, event]).reason == "conflicting_evidence"
+        title = other.replace("《", "").replace("》", "")
+        assert GATE.assess(
+            Q, [DIRECT, definition, event, hit("已印发。", title)]
+        ).supported_chunk_ids == (A,)
     anchor = notice(1, OTHER + "自补贴办法施行之日起，该办法同步施行。")
-    assert GATE.assess(Q, [DIRECT, definition, anchor]).supported_chunk_ids == (A,)
+    assert GATE.assess(Q, [DIRECT, definition, anchor, hit("已印发。", B)]).supported_chunk_ids == (
+        A,
+    )
 
 
 def test_coordinated_defined_names_and_longest_match():
@@ -379,7 +388,10 @@ def test_plain_definition_and_unrelated_names(policy):
         event = notice(1, "经研究决定将扶持新规（试行）的施行日期延期至2028年1月1日。")
         assert GATE.assess(query, [direct, event, definition]).reason == "conflicting_evidence"
         foreign = notice(1, "经研究决定将扶持新规实施细则的施行日期延期至2028年1月1日。")
-        assert GATE.assess(query, [direct, definition, foreign]).supported_chunk_ids == (policy,)
+        assert GATE.assess(query, [direct, definition, foreign]).reason == "conflicting_evidence"
+        assert GATE.assess(
+            query, [direct, definition, foreign, hit("已印发。", "扶持新规实施细则")]
+        ).supported_chunk_ids == (policy,)
 
 
 @pytest.mark.parametrize("cause", ["鉴于", "由于"])
@@ -449,7 +461,10 @@ def test_derivative_name_is_not_a_policy_event(suffix):
     definition = notice(0, f"《{A}》（以下简称补贴办法）已印发。")
     for name in ("补贴办法", "《补贴办法》"):
         event = notice(1, f"现通报{name}{suffix}的施行日期调整为2028年1月1日。")
-        assert GATE.assess(Q, [DIRECT, event, definition]).supported_chunk_ids == (A,)
+        assert GATE.assess(Q, [DIRECT, event, definition]).reason == "conflicting_evidence"
+        assert GATE.assess(
+            Q, [DIRECT, event, definition, hit("已印发。", "补贴办法" + suffix)]
+        ).supported_chunk_ids == (A,)
 
 
 def test_title_shields_declared_substring_even_after_unknown_predicate():

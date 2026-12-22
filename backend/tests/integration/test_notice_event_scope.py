@@ -66,7 +66,7 @@ def _mixed_cases():
     yield heading.replace(A, B) + event, False, False
     yield "\n\n".join(
         [INTRO + "申报材料增加《信用承诺书》。", PARA, heading.replace(A, B) + event]
-    ), False, False
+    ), False, True
 
 
 def _heading_and_reference_cases():
@@ -162,7 +162,8 @@ def _notice_title_cases():
             yield intro + gap + f"现通报补贴办法施行日期调整为{NEW}。", False, owner == A
         intro = f"《{A}》（以下简称补贴办法）已印发。"
         for suffix in ("申报指引", "操作规程"):
-            yield intro + gap + f"现将补贴办法{suffix}的施行日期调整为{NEW}。", False, False
+            # A product-shaped suffix cannot establish an independent identity.
+            yield intro + gap + f"现将补贴办法{suffix}的施行日期调整为{NEW}。", False, True
 
 
 def _provision_cases():
@@ -175,7 +176,7 @@ def _provision_cases():
                 f"现对本年度印发的补贴办法有关条款的施行日期作如下调整：延期至{NEW}。",
             ):
                 yield intro + gap + change, False, owner == A
-            yield intro + gap + f"现将补贴办法申报指引施行日期调整为{NEW}。", False, False
+            yield intro + gap + f"现将补贴办法申报指引施行日期调整为{NEW}。", False, owner == A
 
 
 def _parallel_cases():
