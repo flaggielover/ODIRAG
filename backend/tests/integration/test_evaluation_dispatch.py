@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
+import sys
 import uuid
 from datetime import UTC, datetime, timedelta
 
@@ -128,7 +130,7 @@ async def test_crash_then_stale_owner_recovery_excludes_inline_runs(
 )
 async def test_real_redis_redelivery_to_independent_workers(app, client, auth_headers, monkeypatch):
     questions = _questions(await _index_documents(app, client, auth_headers))
-    run_id = await abandoned_job(app, questions)
+    run_id = await crash_after_commit(app, questions)
     monkeypatch.setattr(tasks, "get_settings", lambda: app.state.settings)
     queue = f"wp-eng-{uuid.uuid4().hex}"
     with Celery(
@@ -146,9 +148,7 @@ async def test_real_redis_redelivery_to_independent_workers(app, client, auth_he
                 for message in messages:
                     assert message.headers["task"] == "odirag.evaluation.execute"
                     assert message.payload[:2] == [[run_id], OPTIONS]
-                outcomes = await asyncio.gather(
-                    *(tasks._execute(*m.payload[0], **m.payload[1]) for m in messages)
-                )
+                outcomes = await asyncio.gather(*(run_worker(app, m.payload) for m in messages))
                 assert sorted(r["status"] for r in outcomes) == [
                     "completed",
                     "skipped_not_claimable",
@@ -162,3 +162,85 @@ async def test_real_redis_redelivery_to_independent_workers(app, client, auth_he
         run = await session.get(EvaluationRun, run_id)
         assert run.completed_question_count == 2
         assert run.dispatch_after is None
+
+
+async def child(app, program, payload):
+    # Use real separate processes and pass the disposable DSN over stdin only.
+    process = await asyncio.create_subprocess_exec(
+        sys.executable, "-c", program, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE
+    )
+    data = json.dumps([app.state.settings.model_dump_json(), payload]).encode()
+    output, _ = await process.communicate(data)
+    return process.returncode, output
+
+
+async def crash_after_commit(app, questions):
+    code, _ = await child(
+        app,
+        """
+import asyncio, json, os, sys
+from app.api.routes.evaluations import build_evaluation_service
+from app.config import Settings
+from app.database.session import DatabaseManager
+from app.runtime import build_application_runtime
+from app.schemas.evaluation import EvaluationRunRequest
+
+raw, (questions, options) = json.load(sys.stdin)
+settings = Settings.model_validate_json(raw)
+async def submit():
+    async with DatabaseManager(settings).session_factory() as session:
+        service = build_evaluation_service(session, settings, build_application_runtime(settings))
+        request = EvaluationRunRequest.model_validate(dict(run_name="crashed", questions=questions))
+        await service.create_run(request, dispatch_options=options)
+        os._exit(73)
+asyncio.run(submit())
+""",
+        [questions, OPTIONS],
+    )
+    assert code == 73
+    async with app.state.database.session_factory() as session:
+        return (await session.scalars(select(EvaluationRun.id))).one()
+
+
+async def run_worker(app, payload):
+    code, output = await child(
+        app,
+        """
+import json, sys
+from app.config import Settings
+from app.tasks import evaluation
+raw, (args, kwargs, _) = json.load(sys.stdin)
+evaluation.get_settings = lambda: Settings.model_validate_json(raw)
+print(json.dumps(evaluation.execute_evaluation.run(*args, **kwargs)))
+""",
+        payload,
+    )
+    assert code == 0
+    return json.loads(output.splitlines()[-1])
+
+
+async def test_unconfirmed_external_work_requires_explicit_resume(
+    app, client, auth_headers, monkeypatch
+):
+    from app.services.chat import ChatService
+    from app.services.evaluation import EvaluationLeaseLostError
+
+    questions = _questions(await _index_documents(app, client, auth_headers))
+    run_id = await abandoned_job(app, questions)
+    calls = []
+
+    async def pause(*args, **kwargs):
+        calls.append(1)
+        assert (await _load(app, run_id)).dispatch_after is None
+        await _set(app, run_id, status="interrupted", execution_token=None)
+        raise ConnectionError("provider outcome unknown")
+
+    monkeypatch.setattr(ChatService, "answer", pause)
+    async with app.state.database.session_factory() as session:
+        with pytest.raises(EvaluationLeaseLostError):
+            await service(app, session).resume(run_id, generation=0)
+    assert await sweep(app) == []
+    async with app.state.database.session_factory() as session:
+        with pytest.raises(EvaluationNotClaimableError):
+            await service(app, session).resume(run_id, generation=0)
+    assert calls == [1]

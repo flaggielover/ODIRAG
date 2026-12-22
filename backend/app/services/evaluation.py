@@ -431,6 +431,11 @@ class EvaluationApplicationService:
                     )
                 await self.repository.commit()
                 await self.repository.refresh(run)
+            # A stale preflight is safe to redeliver. Once a case can call an
+            # external provider, an interrupted run needs explicit resume:
+            # its last uncheckpointed call may already have been charged.
+            await require_lease()
+            run.dispatch_after = None
             # Do not hold a pooled connection idle while cases run elsewhere.
             await self.repository.commit()
             result = await self._run_with_heartbeat(

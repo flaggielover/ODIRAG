@@ -46,9 +46,7 @@ class ChatRepository:
         if outcome is not None:
             statement = statement.where(QueryTrace.outcome == outcome)
         if failure_category is not None:
-            statement = statement.where(
-                QueryTrace.failure_category == failure_category
-            )
+            statement = statement.where(QueryTrace.failure_category == failure_category)
         if query_type is not None:
             statement = statement.where(QueryTrace.query_type == query_type)
         if refusal is not None:

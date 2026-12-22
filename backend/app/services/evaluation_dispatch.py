@@ -46,8 +46,8 @@ async def queue_resume(session: AsyncSession, run: EvaluationRun, options: dict[
         )
         .execution_options(synchronize_session=False)
     )
-    await session.commit()
     await session.refresh(run)
+    await session.commit()
     return getattr(result, "rowcount", 0) == 1
 
 
