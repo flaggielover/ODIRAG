@@ -6,6 +6,16 @@ implementation entries remain under `Unreleased`.
 
 ## Unreleased
 
+### Evaluation reliability
+
+- Phase 6 WP-ENG (#23) isolates SQLite request transactions, checks evaluation counts
+  against checkpoints, renews execution leases, persists asynchronous dispatch in migration
+  0016 and bounds optional Redis embedding cache operations. Uncertain external calls
+  require reconciliation before explicit resume.
+- E03 follow-up (N6) tolerates a cancelled renewal statement, an idle session timeout
+  or a read-only transaction only within the existing lease. Task cancellation is unchanged.
+- N6 test coverage now controls scheduler time and checks late wakeups at the lease boundary.
+
 ### Added
 
 - Phase 1-5 production-engineering closure: Redis-backed fail-closed rate limiting, live Bailian /

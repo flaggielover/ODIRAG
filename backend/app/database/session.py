@@ -1,17 +1,61 @@
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+import sqlite3
+import uuid
+import weakref
+from collections.abc import AsyncIterator, Callable
+from functools import cached_property
+from typing import TypeVar, overload
 
 from sqlalchemy import Engine, create_engine
+from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
     async_sessionmaker,
     create_async_engine,
 )
+from sqlalchemy.pool import AsyncAdaptedQueuePool
 
 from app.config import Settings
 from app.database.base import Base
+
+_Cursor = TypeVar("_Cursor", bound=sqlite3.Cursor)
+
+
+class _SQLiteConnection(sqlite3.Connection):
+    """Finalize interrupted statements on the driver thread before closing.
+
+    SQLAlchemy 2.0 + aiosqlite may invalidate a connection without closing a
+    cancelled RETURNING cursor (upstream #13831). SQLite defers releasing its
+    locks while the traceback keeps that statement alive. Track only live
+    cursors and close them at the connection boundary, even on cancellation.
+    """
+
+    @cached_property
+    def _cursors(self) -> weakref.WeakSet[sqlite3.Cursor]:
+        return weakref.WeakSet()
+
+    @overload
+    def cursor(self, factory: None = None) -> sqlite3.Cursor: ...
+
+    @overload
+    def cursor(self, factory: Callable[[sqlite3.Connection], _Cursor]) -> _Cursor: ...
+
+    def cursor(
+        self, factory: Callable[[sqlite3.Connection], sqlite3.Cursor] | None = None
+    ) -> sqlite3.Cursor:
+        cursor = super().cursor() if factory is None else super().cursor(factory)
+        self._cursors.add(cursor)
+        return cursor
+
+    def close(self) -> None:
+        try:
+            for cursor in list(self._cursors):
+                cursor.close()
+            self._cursors.clear()
+        finally:
+            super().close()
 
 
 class DatabaseManager:
@@ -22,13 +66,25 @@ class DatabaseManager:
             "echo": settings.database_echo,
             "pool_pre_ping": True,
         }
-        if not settings.database_url.startswith("sqlite"):
+        url = make_url(settings.database_url)
+        self._anchor: sqlite3.Connection | None = None
+        if url.get_backend_name() == "sqlite" and url.database in (None, "", ":memory:"):
+            # StaticPool hands concurrent transactions the *same* connection.
+            # SQLite's memdb VFS shares the database, not the transaction.
+            # Keep it alive even if cancellation invalidates the last checkout.
+            name = f"file:/odirag-{uuid.uuid4().hex}"
+            self._anchor = sqlite3.connect(f"{name}?vfs=memdb", uri=True, check_same_thread=False)
+            url = url.set(database=name).update_query_dict({"vfs": "memdb", "uri": "true"})
+            engine_options["poolclass"] = AsyncAdaptedQueuePool
+        if url.get_backend_name() != "sqlite" or self._anchor is not None:
             engine_options.update(
                 pool_size=settings.database_pool_size,
                 max_overflow=settings.database_max_overflow,
             )
+        if url.drivername == "sqlite+aiosqlite":
+            engine_options["connect_args"] = {"factory": _SQLiteConnection}
         self.async_engine: AsyncEngine = create_async_engine(
-            settings.database_url,
+            url,
             **engine_options,
         )
         self.session_factory = async_sessionmaker(
@@ -37,7 +93,11 @@ class DatabaseManager:
             class_=AsyncSession,
             autoflush=False,
         )
-        self._sync_database_url = settings.sync_database_url
+        self._sync_database_url = (
+            url.set(drivername="sqlite+pysqlite").render_as_string()
+            if self._anchor is not None
+            else settings.sync_database_url
+        )
         self._database_echo = settings.database_echo
         self._sync_engine: Engine | None = None
 
@@ -67,3 +127,5 @@ class DatabaseManager:
         await self.async_engine.dispose()
         if self._sync_engine is not None:
             self._sync_engine.dispose()
+        if self._anchor is not None:
+            self._anchor.close()

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -15,6 +15,8 @@ from app.models import (
     EvaluationRun,
     Experiment,
 )
+
+DISPATCH_INTERVAL = timedelta(seconds=60)
 
 
 class EvaluationRepository:
@@ -78,6 +80,13 @@ class EvaluationRepository:
         average_latency_ms: float,
         result_path: str,
     ) -> EvaluationRun:
+        await self.refresh_progress(run)
+        if (
+            run.completed_question_count + run.failed_question_count != aggregate["question_count"]
+            or run.failed_question_count != aggregate["evaluation_error_count"]
+        ):
+            raise RuntimeError("checkpoint count does not match evaluation report")
+        run.dispatch_after = None
         run.finished_at = datetime.now(UTC)
         run.question_count = int(aggregate["question_count"])
         run.recall_at_1 = _decimal(aggregate["recall_at_1"])
@@ -145,6 +154,16 @@ class EvaluationRepository:
         row.error_type = error_type[:128] if error_type else None
         row.result_json = result_json
         await self.session.flush()
+        await self.refresh_progress(run)
+        return row
+
+    async def refresh_progress(self, run: EvaluationRun) -> None:
+        """Caller holds the owner row lock from renew_lease until commit.
+
+        Only the durable unique checkpoints count, including on resume. Refresh
+        first so ORM dirty checking cannot suppress a correction to a stale row.
+        """
+        await self.session.refresh(run, ["completed_question_count", "failed_question_count"])
         counts = await self.session.execute(
             select(EvaluationQuestionResult.status, func.count())
             .where(EvaluationQuestionResult.evaluation_run_id == run.id)
@@ -155,7 +174,6 @@ class EvaluationRepository:
         run.failed_question_count = by_status.get("failed", 0)
         run.heartbeat_at = datetime.now(UTC)
         await self.session.flush()
-        return row
 
     async def claim_run(
         self,
@@ -164,6 +182,7 @@ class EvaluationRepository:
         token: str,
         claimable_statuses: Sequence[str],
         stale_before: datetime,
+        generation: int | None = None,
     ) -> bool:
         """Atomically take ownership of a run (compare-and-set).
 
@@ -175,10 +194,22 @@ class EvaluationRepository:
         """
 
         now = datetime.now(UTC)
+        # A delayed broker message must never start a failed run or supersede
+        # newer resume options. Direct callers still use the regular resume API.
+        guards = (
+            ()
+            if generation is None
+            else (
+                EvaluationRun.dispatch_generation == generation,
+                EvaluationRun.status != "failed",
+                or_(EvaluationRun.status == "queued", EvaluationRun.dispatch_after.is_not(None)),
+            )
+        )
         result = await self.session.execute(
             update(EvaluationRun)
             .where(
                 EvaluationRun.id == run_id,
+                *guards,
                 or_(
                     EvaluationRun.status.in_(tuple(claimable_statuses)),
                     and_(
@@ -255,6 +286,7 @@ class EvaluationRepository:
             )
             .values(
                 status=status,
+                dispatch_after=EvaluationRun.dispatch_after if status == "interrupted" else None,
                 error_summary=error_summary,
                 heartbeat_at=datetime.now(UTC),
             )

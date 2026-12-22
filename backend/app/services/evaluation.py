@@ -5,7 +5,7 @@ import json
 import re
 import shutil
 import uuid
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Coroutine
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
@@ -15,6 +15,9 @@ from typing import Any
 
 import structlog
 from sqlalchemy import inspect
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import TimeoutError as PoolTimeout
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.evaluation import (
     ChatResult,
@@ -47,7 +50,7 @@ from app.evaluation.runner import (
 )
 from app.metrics import classify_error
 from app.models import DataLineage, EvaluationQuestion, EvaluationRun
-from app.repositories.evaluation import EvaluationRepository
+from app.repositories.evaluation import DISPATCH_INTERVAL, EvaluationRepository
 from app.repositories.observability import ObservabilityRepository
 from app.retrieval import RetrievalMode
 from app.schemas.evaluation import (
@@ -69,6 +72,31 @@ RESUMABLE_STATUSES = frozenset({RUN_STATUS_QUEUED, RUN_STATUS_FAILED, RUN_STATUS
 
 
 ChatServiceFactory = Callable[[], AbstractAsyncContextManager[ChatService]]
+
+
+def _renewal_can_retry(exc: Exception) -> bool:
+    # asyncpg connect errors can escape directly (SQLAlchemy 2.0) or be
+    # wrapped by the dialect (2.1). Classify both by the server's SQLSTATE.
+    cause = exc.orig if isinstance(exc, DBAPIError) else exc
+    state = getattr(cause, "sqlstate", None) or getattr(cause, "pgcode", None)
+    if state:
+        return state in {
+            "08000",
+            "08001",
+            "08003",
+            "08006",  # connection loss
+            "25006",  # read-only transaction during failover
+            "40001",
+            "40P01",
+            "55P03",  # transaction conflict or lock contention
+            "53300",  # connection slots exhausted
+            "57014",  # statement timeout / server-side query cancellation
+            "57P01",
+            "57P02",
+            "57P03",  # shutdown or recovery
+            "57P05",  # idle session timeout
+        }
+    return isinstance(exc, (DBAPIError, PoolTimeout, OSError))
 
 
 class EvaluationConfigMismatchError(ValueError):
@@ -162,6 +190,7 @@ class EvaluationApplicationService:
         run_metadata: dict[str, object] | None = None,
         additional_filters: dict[str, Any] | None = None,
         status: str = RUN_STATUS_QUEUED,
+        dispatch_options: dict[str, Any] | None = None,
     ) -> EvaluationRun:
         """Resolve questions and persist a run with its full configuration snapshot."""
 
@@ -177,6 +206,7 @@ class EvaluationApplicationService:
             run_metadata=run_metadata,
             additional_filters=additional_filters,
             status=status,
+            dispatch_options=dispatch_options,
         )
 
     def deployment_config(self) -> dict[str, Any]:
@@ -206,6 +236,7 @@ class EvaluationApplicationService:
         run_metadata: dict[str, object] | None,
         additional_filters: dict[str, Any] | None,
         status: str,
+        dispatch_options: dict[str, Any] | None = None,
     ) -> EvaluationRun:
         top_k = self.resolved_top_k(request)
         pipeline = pipeline_config(self.chat_service)
@@ -228,6 +259,8 @@ class EvaluationApplicationService:
             "request": request.model_dump(mode="json", exclude={"questions"}),
         }
         now = _utc_now()
+        if dispatch_options is not None:
+            config["dispatch_options"] = dispatch_options
         run = await self.repository.create_run(
             EvaluationRun(
                 run_name=request.run_name,
@@ -240,6 +273,7 @@ class EvaluationApplicationService:
                 started_at=now if status == RUN_STATUS_RUNNING else None,
                 heartbeat_at=now if status == RUN_STATUS_RUNNING else None,
                 status=status,
+                dispatch_after=now + DISPATCH_INTERVAL if dispatch_options is not None else None,
                 protocol=request.protocol.value,
                 config_json=config,
                 config_fingerprint=canonical_fingerprint(measured),
@@ -258,6 +292,7 @@ class EvaluationApplicationService:
         *,
         options: EvaluationExecutionOptions | None = None,
         allow_config_change: bool = False,
+        generation: int | None = None,
     ) -> EvaluationRun:
         """Run (or resume) the questions of a persisted run.
 
@@ -307,6 +342,7 @@ class EvaluationApplicationService:
             run_id,
             token=token,
             claimable_statuses=tuple(RESUMABLE_STATUSES),
+            generation=generation,
             stale_before=_utc_now() - timedelta(seconds=self.stale_after_seconds),
         )
         if not claimed:
@@ -350,7 +386,22 @@ class EvaluationApplicationService:
                 "on the current corpus"
             )
 
+        # The runner serializes these two callbacks on the same lock. Only
+        # the first outstanding call closes the replay window. Only the last
+        # successful checkpoint can reopen it, in that same transaction.
+        durable = run.dispatch_after is not None
+        outstanding = 0
+
+        async def before_case() -> None:
+            nonlocal outstanding
+            if not outstanding:
+                await require_lease()
+                run.dispatch_after = None
+                await self.repository.commit()
+            outstanding += 1
+
         async def checkpoint(result: EvaluationQuestionResult) -> None:
+            nonlocal outstanding
             await require_lease()
             if corpus_changed():
                 await invalidate_and_stop()
@@ -363,6 +414,10 @@ class EvaluationApplicationService:
                 error_type=result.error,
                 result_json=question_result_to_json(result),
             )
+            if durable:
+                outstanding -= 1
+                if not outstanding and not run.failed_question_count:
+                    run.dispatch_after = _utc_now() + DISPATCH_INTERVAL
             await self.repository.commit()
 
         adapter = _ChatEvaluationAdapter(
@@ -380,6 +435,7 @@ class EvaluationApplicationService:
             max_attempts=options.max_attempts,
             retry_backoff_seconds=options.retry_backoff_seconds,
             on_result=checkpoint,
+            before_case=before_case if durable else None,
         )
         publishing = False
         try:
@@ -422,30 +478,37 @@ class EvaluationApplicationService:
                     )
                 await self.repository.commit()
                 await self.repository.refresh(run)
-            result = await runner.run(
-                cases,
-                run_name=run.run_name,
-                completed=completed,
-                metadata={
-                    "evaluation_run_id": run.id,
-                    "retrieval_version": run.retrieval_version or "",
-                    "prompt_version": run.prompt_version or "",
-                    "embedding_model": run.embedding_model or "",
-                    "rerank_model": run.rerank_model or "",
-                    **dict(config.get("run_metadata") or {}),
-                    "retrieval_mode": config["retrieval_mode"],
-                    "retrieval_top_k": run.top_k,
-                    "protocol": protocol.value,
-                    "protocol_description": PROTOCOL_DESCRIPTIONS[protocol],
-                    "config_fingerprint": run.config_fingerprint or "",
-                    "dataset_version": run.dataset_version or "",
-                    "corpus_version": run.corpus_version or "",
-                    "corpus_version_scope": CORPUS_VERSION_DESCRIPTION,
-                    "vector_store_verified": False,
-                    "code_version": run.code_version or "",
-                    "resumed_question_count": len(completed),
-                    "execution": asdict(options),
-                },
+            await require_lease()
+            # Do not hold a pooled connection idle while cases run elsewhere.
+            await self.repository.commit()
+            result = await self._run_with_heartbeat(
+                run_id,
+                token,
+                runner.run(
+                    cases,
+                    run_name=run.run_name,
+                    completed=completed,
+                    metadata={
+                        "evaluation_run_id": run.id,
+                        "retrieval_version": run.retrieval_version or "",
+                        "prompt_version": run.prompt_version or "",
+                        "embedding_model": run.embedding_model or "",
+                        "rerank_model": run.rerank_model or "",
+                        **dict(config.get("run_metadata") or {}),
+                        "retrieval_mode": config["retrieval_mode"],
+                        "retrieval_top_k": run.top_k,
+                        "protocol": protocol.value,
+                        "protocol_description": PROTOCOL_DESCRIPTIONS[protocol],
+                        "config_fingerprint": run.config_fingerprint or "",
+                        "dataset_version": run.dataset_version or "",
+                        "corpus_version": run.corpus_version or "",
+                        "corpus_version_scope": CORPUS_VERSION_DESCRIPTION,
+                        "vector_store_verified": False,
+                        "code_version": run.code_version or "",
+                        "resumed_question_count": len(completed),
+                        "execution": asdict(options),
+                    },
+                ),
             )
             await reload_if_expired()
             if corpus_changed():
@@ -468,13 +531,6 @@ class EvaluationApplicationService:
                 result_path=str(artifacts.json_path.resolve()),
             )
             run.status = RUN_STATUS_COMPLETED
-            run.completed_question_count = sum(
-                not question.sample.evaluation_failed for question in result.questions
-            )
-            run.failed_question_count = sum(
-                question.sample.evaluation_failed for question in result.questions
-            )
-            run.heartbeat_at = _utc_now()
             publishing = True
             await self.repository.commit()
         except BaseException as exc:
@@ -488,11 +544,66 @@ class EvaluationApplicationService:
         _prune_unpublished_executions(self.artifact_root / str(run_id), keep=token)
         return run
 
+    async def _renew_heartbeat(self, run_id: int, token: str) -> None:
+        async with AsyncSession(self.repository.session.bind) as session:
+            if not await EvaluationRepository(session).renew_lease(run_id, token=token):
+                raise EvaluationLeaseLostError(f"evaluation run {run_id} lost its lease")
+            await session.commit()
+
+    async def _heartbeat(self, run_id: int, token: str) -> None:
+        # A zero-row update is definitive. A failed connection is inconclusive.
+        # Use the *start* of the last confirmed renewal, never the time of a
+        # failed attempt, to bound both backoff and a hung DB checkout/commit.
+        clock = asyncio.get_running_loop().time
+        interval = min(60.0, self.stale_after_seconds / 3)
+        deadline = clock() + self.stale_after_seconds
+        delay = interval
+        while True:
+            try:
+                async with asyncio.timeout_at(deadline):
+                    await asyncio.sleep(delay)
+                    started = clock()
+                    if started >= deadline:
+                        raise TimeoutError
+                    await self._renew_heartbeat(run_id, token)
+            except Exception as exc:
+                if not _renewal_can_retry(exc):
+                    raise
+                if clock() >= deadline:
+                    raise EvaluationLeaseLostError("heartbeat renewal deadline elapsed") from exc
+                _logger.warning(
+                    "evaluation_heartbeat_deferred", run_id=run_id, error_type=type(exc).__name__
+                )
+                delay = min(1.0, interval / 2)
+            else:
+                deadline = started + self.stale_after_seconds
+                delay = interval
+
+    async def _run_with_heartbeat(
+        self,
+        run_id: int,
+        token: str,
+        evaluation: Coroutine[Any, Any, EvaluationRunResult],
+    ) -> EvaluationRunResult:
+        """Stop in-flight work on lease loss. Drain both tasks before releasing ownership."""
+        work = asyncio.create_task(evaluation)
+        heartbeat = asyncio.create_task(self._heartbeat(run_id, token))
+        try:
+            done, _ = await asyncio.wait((work, heartbeat), return_when=asyncio.FIRST_COMPLETED)
+            if heartbeat in done:
+                heartbeat.result()
+            return work.result()
+        finally:
+            work.cancel()
+            heartbeat.cancel()
+            await asyncio.gather(work, heartbeat, return_exceptions=True)
+
     async def resume(
         self,
         run_id: int,
         *,
         options: EvaluationExecutionOptions | None = None,
+        generation: int | None = None,
     ) -> EvaluationRun:
         run = await self.repository.get_run(run_id)
         if run is None:
@@ -502,7 +613,7 @@ class EvaluationApplicationService:
         # "running" and failed with a generic error). The atomic claim in
         # execute() is the only decision; it also admits a "running" run whose
         # worker died (stale heartbeat).
-        return await self.execute(run, options=options)
+        return await self.execute(run, options=options, generation=generation)
 
     async def mark_stale_runs_interrupted(self, *, stale_before: datetime) -> list[int]:
         """Runs whose worker stopped sending heartbeats become resumable."""
@@ -586,9 +697,7 @@ class EvaluationApplicationService:
         if options.concurrency > 1 and self.chat_service_factory is None:
             raise ValueError("concurrency > 1 requires a per-case chat service factory")
         if options.case_timeout_seconds is not None:
-            # Heartbeats are written per finished question. If one question may
-            # legitimately take longer than the stale window, a healthy worker
-            # would be presumed dead and its run taken over.
+            # Retain the existing explicit timeout budget as a second guard.
             backoff = sum(
                 options.retry_backoff_seconds * (2**attempt)
                 for attempt in range(options.max_attempts - 1)

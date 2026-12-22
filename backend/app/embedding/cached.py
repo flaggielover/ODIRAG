@@ -74,6 +74,8 @@ class CachedQueryEmbeddingProvider:
                 "query_embedding_cache_read_failed",
                 error_type=exc.__class__.__name__,
             )
+            # Do not pay for a second timeout on a broken cache.
+            return await self.provider.embed_query(text)
         if cached is not None and self._valid(cached):
             return list(cached)
 
