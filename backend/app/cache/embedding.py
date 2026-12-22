@@ -9,7 +9,8 @@ from contextlib import asynccontextmanager
 from typing import Protocol
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from redis.asyncio import BlockingConnectionPool, Redis
+from redis.asyncio import BlockingConnectionPool
+from redis.asyncio import Redis as RedisClient
 
 from app.providers import ProviderUnavailableError
 
@@ -53,6 +54,37 @@ class InMemoryEmbeddingCache:
         self.values[key] = list(vector)
 
 
+class Redis:
+    """Build a cache client that owns its bounded pool and closes it on aclose."""
+
+    @staticmethod
+    def from_url(redis_url: str, *, timeout_seconds: float) -> RedisClient:
+        # redis-py gives URL options priority over kwargs. A shared Redis
+        # URL must not override the optional embedding cache's own budget.
+        parts = urlsplit(redis_url)
+        reserved = {
+            "socket_connect_timeout",
+            "socket_timeout",
+            "max_connections",
+            "timeout",
+            "retry_on_timeout",
+        }
+        query = [
+            (k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k not in reserved
+        ]
+        url = urlunsplit(parts._replace(query=urlencode(query)))
+        pool = BlockingConnectionPool.from_url(
+            url,
+            decode_responses=True,
+            socket_connect_timeout=timeout_seconds,
+            socket_timeout=timeout_seconds,
+            retry_on_timeout=False,
+            max_connections=16,
+            timeout=timeout_seconds / 2,  # reserve time for actual I/O
+        )
+        return RedisClient.from_pool(pool)
+
+
 class RedisEmbeddingCache:
     """Redis-backed vector cache.
 
@@ -67,45 +99,23 @@ class RedisEmbeddingCache:
     ) -> None:
         if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
             raise ValueError("cache timeout must be positive and finite")
-        # redis-py gives URL options priority over kwargs. A shared Redis
-        # URL must not override the optional embedding cache's own budget.
-        parts = urlsplit(redis_url)
-        reserved = {
-            "socket_connect_timeout",
-            "socket_timeout",
-            "max_connections",
-            "timeout",
-            "retry_on_timeout",
-        }
-        query = [
-            (k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k not in reserved
-        ]
-        self.redis_url = urlunsplit(parts._replace(query=urlencode(query)))
+        self.redis_url = redis_url
         self.timeout_seconds = timeout_seconds
         self.ttl_seconds = ttl_seconds
-        self._clients: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, Redis] = (
+        self._clients: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, RedisClient] = (
             weakref.WeakKeyDictionary()
         )
 
-    def _client(self) -> Redis:
+    def _client(self) -> RedisClient:
         loop = asyncio.get_running_loop()
         client = self._clients.get(loop)
         if client is None:
-            pool = BlockingConnectionPool.from_url(
-                self.redis_url,
-                decode_responses=True,
-                socket_connect_timeout=self.timeout_seconds,
-                socket_timeout=self.timeout_seconds,
-                retry_on_timeout=False,
-                max_connections=16,
-                timeout=self.timeout_seconds / 2,  # reserve time for actual I/O
-            )
-            client = Redis.from_pool(pool)
+            client = Redis.from_url(self.redis_url, timeout_seconds=self.timeout_seconds)
             self._clients[loop] = client
         return client
 
     @asynccontextmanager
-    async def _operation(self) -> AsyncIterator[Redis]:
+    async def _operation(self) -> AsyncIterator[RedisClient]:
         # Include checkout, DNS, handshake, writes and the complete reply.
         try:
             async with asyncio.timeout(self.timeout_seconds):
