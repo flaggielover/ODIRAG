@@ -1,0 +1,20 @@
+[
+ {
+  "from": "snapshot_v2.json",
+  "to": "snapshot_v3.json",
+  "work_package": "PI-2a",
+  "changes": [
+   {
+    "source": "contract",
+    "id": "c-pi-s1",
+    "change": "output_changed",
+    "fields": [
+     "fact:validity_inconsistent",
+     "fact_names_in_write_order"
+    ],
+    "fix": "PI-S1",
+    "reason": "施行日加 5 年得到 2024-12-31，与明示到期日 2022-12-31 矛盾，新增 validity_inconsistent；原有事实的值不变"
+   }
+  ]
+ }
+]

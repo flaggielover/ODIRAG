@@ -14,6 +14,9 @@ The knowledge base never claims more than the corpus states:
   implies repeal - they produce an uncertainty note instead;
 * an end date derived from 有效期N年 is a nominal end under one counting
   convention: dates within ``VALIDITY_MARGIN_DAYS`` of it are ``unknown``;
+* documents of one policy that disagree on a date or period, and a period that
+  contradicts the stated expiry, are not resolved: days on which the readings
+  differ are ``unknown`` (see ``merge``);
 * same-titled policies of different issuers or regions are different policies
   (see ``identity``); an ambiguous title gives ``unknown`` instead of a merge;
 * "in effect" is reported as ``effective_no_end_stated`` or
@@ -29,6 +32,7 @@ from enum import StrEnum
 from typing import Any
 
 from app.policy_intelligence.extraction import DOCUMENT_NUMBER, jurisdiction, normalize_title
+from app.policy_intelligence.fact_extraction.values import VALIDITY_MARGIN_DAYS
 from app.policy_intelligence.identity import (
     NATIONAL,
     Identity,
@@ -37,6 +41,7 @@ from app.policy_intelligence.identity import (
     document_number_mentions,
     same_document_number,
 )
+from app.policy_intelligence.merge import canonical_order, merge_records
 from app.policy_intelligence.models import (
     EffectModality,
     Evidence,
@@ -49,10 +54,11 @@ from app.policy_intelligence.models import (
     TargetIdentity,
 )
 
-CORPUS_CAVEAT = "本库未见废止或修改声明；语料并不完整，不能据此断定该文件现行有效"
-# a derived end (effective date + 有效期) depends on a counting convention and on
-# which date the period runs from; dates this close to it are not decided
-VALIDITY_MARGIN_DAYS = 15
+_INCOMPLETE = "语料并不完整，不能据此断定该文件现行有效"
+CORPUS_CAVEAT = f"本库未见废止或修改声明；{_INCOMPLETE}"
+# PI-2 (S6): the corpus does hold such statements; the notes before this one name them
+UNRESOLVED_CAVEAT = f"另有未能认定的废止声明，见上；{_INCOMPLETE}"
+DECLARED_CAVEAT = f"另有涉及本文件的废止或修改声明，见上；{_INCOMPLETE}"
 _STILL_IN_FORCE = {"within_stated_validity", "effective_no_end_stated", "unknown"}
 
 
@@ -107,12 +113,15 @@ class ComparisonRow:
     subject: str
     field: str
     fact: PolicyFact | None
+    conflict: PolicyFact | None = None  # why there is no usable value, when statements disagree
 
     def as_dict(self) -> dict[str, Any]:
+        conflict = {} if self.conflict is None else {"conflict": self.conflict.as_dict()}
         return {
             "subject": self.subject,
             "field": self.field,
             "fact": None if self.fact is None else self.fact.as_dict(),
+            **conflict,
         }
 
 
@@ -162,7 +171,7 @@ class PolicyKnowledgeBase:
     def identities(self, title: str) -> tuple[list[Identity], list[PolicyRecord]]:
         """Distinct policies behind ``title`` and the records that fit more than one."""
 
-        return cluster(self.find(title))
+        return cluster(canonical_order(self.find(title)))
 
     def link(self, question: str, *, top: int = 3) -> list[tuple[str, float]]:
         """Rank subjects for a free-text question: ``(title, score)`` pairs.
@@ -247,17 +256,15 @@ class PolicyKnowledgeBase:
     def merged(
         self, title: str, *, number: str | None = None, jurisdiction: str | None = None
     ) -> PolicyRecord | None:
-        """One record per policy: the first stated value of each field wins.
+        """One record per policy (see ``merge``); disagreeing values are kept as conflicts.
 
-        ``None`` when the title is unknown or names several policies (see
-        ``resolve``). Conflicting values are not resolved here - see
-        ``conflicts.detect_conflicts``.
+        ``None`` when the title is unknown or names several policies (see ``resolve``).
         """
 
         identity, _ = self.resolve(title, number=number, jurisdiction=jurisdiction)
         if identity is None or not identity.records:
             return None
-        return _merge(identity.records)
+        return merge_records(identity.records)
 
     def incoming(
         self, record: PolicyRecord, *, members: tuple[PolicyRecord, ...] = ()
@@ -281,7 +288,7 @@ class PolicyKnowledgeBase:
         region = record.value("jurisdiction")
         found: list[tuple[PolicyRecord, PolicyRelation]] = []
         refused: list[str] = []
-        for other in self.records:
+        for other in canonical_order(self.records):
             if other is record:
                 continue
             member = any(other is item for item in members)
@@ -335,7 +342,9 @@ class PolicyKnowledgeBase:
             return StatusAssessment(
                 title, as_of, TemporalStatus.UNKNOWN, FactStatus.UNKNOWN, (), notes_found
             )
-        record = None if identity is None or not identity.records else _merge(identity.records)
+        record = (
+            None if identity is None or not identity.records else merge_records(identity.records)
+        )
         stub = record is None
         if record is None:
             # not a document of the corpus, but another document may speak about it
@@ -381,7 +390,7 @@ class PolicyKnowledgeBase:
                     f"《{source.subject}》在本文件基础上制定或修订，但未见明示废止，不能推定本文件已失效"
                 )
 
-        own = self._own_status(record, as_of, notes)
+        own = _own_status(record, as_of, notes, _caveat(incoming, unresolved))
         if unresolved and own.status.value in _STILL_IN_FORCE:
             return StatusAssessment(
                 record.subject,
@@ -476,124 +485,6 @@ class PolicyKnowledgeBase:
             (*notes, *repeal_notes),
         )
 
-    @staticmethod
-    def _own_status(record: PolicyRecord, as_of: date, notes: list[str]) -> StatusAssessment:
-        effective = record.get("effective_on")
-        expires = record.get("expires_on")
-        window = record.get("validity_window")
-        effect_conflict = record.get("effective_on_conflict")
-        period_conflict = record.get("validity_period_conflict")
-        expiry_conflict = record.get("expires_on_conflict")
-        if effect_conflict is None and effective is not None and as_of < effective.value:
-            return StatusAssessment(
-                record.subject,
-                as_of,
-                TemporalStatus.NOT_YET_EFFECTIVE,
-                effective.status,
-                effective.evidence,
-                tuple(notes),
-            )
-        conflicts = tuple(
-            fact for fact in (effect_conflict, period_conflict, expiry_conflict) if fact
-        )
-        if conflicts:
-            if effect_conflict is not None:
-                notes.append(
-                    f"本文件的施行条款给出不同日期，未选取：{'、'.join(effect_conflict.value)}"
-                )
-            if period_conflict is not None:
-                notes.append("本文件载有互相冲突的有效期，无法判断是否仍在有效期内")
-            if expiry_conflict is not None:
-                notes.append("本文件载有互相冲突的到期日，无法确定到期日")
-            return StatusAssessment(
-                record.subject,
-                as_of,
-                TemporalStatus.UNKNOWN,
-                FactStatus.UNKNOWN,
-                _unique(tuple(ev for fact in conflicts for ev in fact.evidence)),
-                tuple(notes),
-            )
-        if effective is None:
-            for name, wording in (
-                ("proposed_effective_on", "仅载明拟施行日期（草案或拟议），尚未确定施行"),
-                ("conditional_effective_on", "施行日期附有条件，条件是否满足未知"),
-            ):
-                if (fact := record.get(name)) is not None:
-                    notes.append(f"{wording}：{fact.value.isoformat()}")
-            if record.get("effective_rule") is not None:
-                notes.append("文件规定自印发/发布/公布之日起施行，但未载明该日期")
-            evidence = () if expires is None else expires.evidence
-            if expires is not None and as_of > expires.value:
-                return StatusAssessment(
-                    record.subject,
-                    as_of,
-                    TemporalStatus.EXPIRED_PER_VALIDITY,
-                    expires.status,
-                    evidence,
-                    (*notes, "施行日期未载明"),
-                )
-            return StatusAssessment(
-                record.subject,
-                as_of,
-                TemporalStatus.UNKNOWN,
-                FactStatus.UNKNOWN,
-                evidence,
-                (*notes, "原文未载明施行日期"),
-            )
-        if expires is not None:
-            if as_of > expires.value:
-                return StatusAssessment(
-                    record.subject,
-                    as_of,
-                    TemporalStatus.EXPIRED_PER_VALIDITY,
-                    _weakest(effective.status, expires.status),
-                    effective.evidence + expires.evidence,
-                    tuple(notes),
-                )
-            return StatusAssessment(
-                record.subject,
-                as_of,
-                TemporalStatus.WITHIN_STATED_VALIDITY,
-                _weakest(effective.status, expires.status),
-                effective.evidence + expires.evidence,
-                (*notes, CORPUS_CAVEAT),
-            )
-        if window is not None:
-            end: date = window.value["nominal_end"]
-            margin = timedelta(days=VALIDITY_MARGIN_DAYS)
-            assumption = (
-                f"到期日为推算值（生效日加有效期，名义末日{end.isoformat()}），"
-                "原文未写明到期日和期间计算规则"
-            )
-            if as_of > end + margin:
-                status = TemporalStatus.EXPIRED_PER_VALIDITY
-                extra: tuple[str, ...] = (assumption,)
-            elif as_of < end - margin:
-                status = TemporalStatus.WITHIN_STATED_VALIDITY
-                extra = (assumption, CORPUS_CAVEAT)
-            else:
-                status = TemporalStatus.UNKNOWN
-                extra = (
-                    assumption,
-                    f"查询日期距名义末日不足{VALIDITY_MARGIN_DAYS}天，取决于未载明的计算规则",
-                )
-            return StatusAssessment(
-                record.subject,
-                as_of,
-                status,
-                FactStatus.UNKNOWN if status is TemporalStatus.UNKNOWN else FactStatus.DERIVED,
-                window.evidence,
-                (*notes, *extra),
-            )
-        return StatusAssessment(
-            record.subject,
-            as_of,
-            TemporalStatus.EFFECTIVE_NO_END_STATED,
-            effective.status,
-            effective.evidence,
-            (*notes, "原文未载明有效期", CORPUS_CAVEAT),
-        )
-
     def filter_as_of(self, as_of: date) -> dict[TemporalStatus, list[str]]:
         """Temporal retrieval support: partition policies by their status on ``as_of``.
 
@@ -628,16 +519,19 @@ class PolicyKnowledgeBase:
         notes: list[str] = []
         for title in titles:
             identity, why = self.resolve(title)
-            record = None if identity is None or not identity.records else _merge(identity.records)
+            record = (
+                None
+                if identity is None or not identity.records
+                else merge_records(identity.records)
+            )
             fact = None if record is None else record.get(field_name)
+            conflict = None if record is None else record.get(f"{field_name}_conflict")
             subject = title if record is None else record.subject
-            rows.append(ComparisonRow(subject, field_name, fact))
+            rows.append(ComparisonRow(subject, field_name, fact, conflict))
             if record is None:
                 notes.extend(why or (f"语料中没有《{title}》",))
-            elif fact is None:
-                notes.append(f"《{record.subject}》未载明 {field_name}")
-            elif fact.status is FactStatus.DERIVED:
-                notes.append(f"《{record.subject}》的 {field_name} 为推算值（{fact.rule}）")
+            elif (note := _value_note(rows[-1])) is not None:
+                notes.append(note)
         order: tuple[str, ...] | None = None
         if all(row.fact is not None for row in rows):
             try:
@@ -648,25 +542,177 @@ class PolicyKnowledgeBase:
         return Comparison(field_name, tuple(rows), order, tuple(notes))
 
 
-def _merge(records: list[PolicyRecord]) -> PolicyRecord:
-    merged = PolicyRecord(records[0].document_id, records[0].subject)
-    for record in records:
-        for name, fact in record.facts.items():
-            current = merged.facts.get(name)
-            if current is None or (
-                current.status is FactStatus.DERIVED and fact.status is FactStatus.STATED
-            ):
-                merged.facts[name] = fact
-        merged.relations.extend(record.relations)
-    for conflict, suppressed in (
-        ("effective_on_conflict", ("effective_on", "validity_window")),
-        ("expires_on_conflict", ("expires_on", "validity_window")),
-        (
-            "validity_period_conflict",
-            ("validity_period", "validity_years", "validity_window"),
-        ),
+def _value_note(row: ComparisonRow) -> str | None:
+    """What limits the use of a compared value."""
+
+    if row.conflict is not None:
+        return f"《{row.subject}》的 {row.field} 有互相冲突的陈述，未选取"
+    if row.fact is None:
+        return f"《{row.subject}》未载明 {row.field}"
+    if row.fact.status is FactStatus.DERIVED:
+        return f"《{row.subject}》的 {row.field} 为推算值（{row.fact.rule}）"
+    return None
+
+
+def _caveat(incoming: list[tuple[PolicyRecord, PolicyRelation]], unresolved: list[Evidence]) -> str:
+    """What may be said about repeals and changes next to an in-force status."""
+
+    if unresolved:
+        return UNRESOLVED_CAVEAT
+    declared = {RelationKind.REPEALS, RelationKind.REVISES}
+    if any(relation.kind in declared for _, relation in incoming):
+        return DECLARED_CAVEAT
+    return CORPUS_CAVEAT
+
+
+def _own_status(
+    record: PolicyRecord, as_of: date, notes: list[str], caveat: str
+) -> StatusAssessment:
+    """The status from the policy's own dates; ``notes`` may be added to."""
+
+    effective = record.get("effective_on")
+    if (
+        effective is not None
+        and record.get("effective_on_conflict") is None
+        and as_of < effective.value
     ):
-        if conflict in merged.facts:
-            for field_name in suppressed:
-                merged.facts.pop(field_name, None)
-    return merged
+        return StatusAssessment(
+            record.subject,
+            as_of,
+            TemporalStatus.NOT_YET_EFFECTIVE,
+            effective.status,
+            effective.evidence,
+            tuple(notes),
+        )
+    if (conflicting := _conflicting_dates(record, as_of, notes)) is not None:
+        return conflicting
+    if effective is None:
+        return _without_commencement(record, as_of, notes)
+    if (contradictory := _contradictory_ends(record, as_of, notes)) is not None:
+        return contradictory
+    if (expires := record.get("expires_on")) is not None:
+        expired = as_of > expires.value
+        return StatusAssessment(
+            record.subject,
+            as_of,
+            (
+                TemporalStatus.EXPIRED_PER_VALIDITY
+                if expired
+                else TemporalStatus.WITHIN_STATED_VALIDITY
+            ),
+            _weakest(effective.status, expires.status),
+            effective.evidence + expires.evidence,
+            tuple(notes) if expired else (*notes, caveat),
+        )
+    if (window := record.get("validity_window")) is not None:
+        return _within_nominal_window(record.subject, window, as_of, notes, caveat)
+    return StatusAssessment(
+        record.subject,
+        as_of,
+        TemporalStatus.EFFECTIVE_NO_END_STATED,
+        effective.status,
+        effective.evidence,
+        (*notes, "原文未载明有效期", caveat),
+    )
+
+
+def _conflicting_dates(
+    record: PolicyRecord, as_of: date, notes: list[str]
+) -> StatusAssessment | None:
+    effect_conflict = record.get("effective_on_conflict")
+    period_conflict = record.get("validity_period_conflict")
+    expiry_conflict = record.get("expires_on_conflict")
+    if effect_conflict is not None:
+        notes.append(f"本文件的施行条款给出不同日期，未选取：{'、'.join(effect_conflict.value)}")
+    if period_conflict is not None:
+        notes.append("本文件载有互相冲突的有效期，无法判断是否仍在有效期内")
+    if expiry_conflict is not None:
+        notes.append("本文件载有互相冲突的到期日，无法确定到期日")
+    conflicts = [fact for fact in (effect_conflict, period_conflict, expiry_conflict) if fact]
+    if not conflicts:
+        return None
+    return StatusAssessment(
+        record.subject,
+        as_of,
+        TemporalStatus.UNKNOWN,
+        FactStatus.UNKNOWN,
+        tuple(ev for fact in conflicts for ev in fact.evidence),
+        tuple(notes),
+    )
+
+
+def _without_commencement(record: PolicyRecord, as_of: date, notes: list[str]) -> StatusAssessment:
+    for name, wording in (
+        ("proposed_effective_on", "仅载明拟施行日期（草案或拟议），尚未确定施行"),
+        ("conditional_effective_on", "施行日期附有条件，条件是否满足未知"),
+    ):
+        if (fact := record.get(name)) is not None:
+            notes.append(f"{wording}：{fact.value.isoformat()}")
+    if record.get("effective_rule") is not None:
+        notes.append("文件规定自印发/发布/公布之日起施行，但未载明该日期")
+    expires = record.get("expires_on")
+    if expires is not None and as_of > expires.value:
+        return StatusAssessment(
+            record.subject,
+            as_of,
+            TemporalStatus.EXPIRED_PER_VALIDITY,
+            expires.status,
+            expires.evidence,
+            (*notes, "施行日期未载明"),
+        )
+    return StatusAssessment(
+        record.subject,
+        as_of,
+        TemporalStatus.UNKNOWN,
+        FactStatus.UNKNOWN,
+        () if expires is None else expires.evidence,
+        (*notes, "原文未载明施行日期"),
+    )
+
+
+def _contradictory_ends(
+    record: PolicyRecord, as_of: date, notes: list[str]
+) -> StatusAssessment | None:
+    """S1: undecided only on the days when the two stated ends disagree."""
+
+    fact = record.get("validity_inconsistent")
+    if fact is None:
+        return None
+    nominal: date = fact.value["nominal_end"]
+    expires: date = fact.value["expires_on"]
+    margin = timedelta(days=VALIDITY_MARGIN_DAYS)
+    stated = (
+        f"按施行日加有效期推算的名义末日{nominal.isoformat()}"
+        f"与载明的到期日{expires.isoformat()}不一致"
+    )
+    ended = as_of > expires and as_of > nominal + margin
+    if ended or (as_of <= expires and as_of < nominal - margin):
+        notes.append(f"{stated}，两者对查询日期的结论相同")
+        return None
+    return StatusAssessment(
+        record.subject,
+        as_of,
+        TemporalStatus.UNKNOWN,
+        FactStatus.UNKNOWN,
+        fact.evidence,
+        (*notes, f"{stated}，未选取其一，无法判断查询日期是否仍在有效期内"),
+    )
+
+
+def _within_nominal_window(
+    subject: str, window: PolicyFact, as_of: date, notes: list[str], caveat: str
+) -> StatusAssessment:
+    end: date = window.value["nominal_end"]
+    margin = timedelta(days=VALIDITY_MARGIN_DAYS)
+    extra = [
+        f"到期日为推算值（生效日加有效期，名义末日{end.isoformat()}），"
+        "原文未写明到期日和期间计算规则"
+    ]
+    status, basis = TemporalStatus.EXPIRED_PER_VALIDITY, FactStatus.DERIVED
+    if as_of < end - margin:
+        status = TemporalStatus.WITHIN_STATED_VALIDITY
+        extra.append(caveat)
+    elif as_of <= end + margin:
+        status, basis = TemporalStatus.UNKNOWN, FactStatus.UNKNOWN
+        extra.append(f"查询日期距名义末日不足{VALIDITY_MARGIN_DAYS}天，取决于未载明的计算规则")
+    return StatusAssessment(subject, as_of, status, basis, window.evidence, (*notes, *extra))

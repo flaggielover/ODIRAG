@@ -8,6 +8,10 @@ from datetime import date
 
 from app.policy_intelligence.fact_extraction.patterns import _CN_DIGIT, _CN_DIGITS, date_pattern
 
+# A nominal end (commencement + 有效期) depends on a counting convention and on which
+# date the period runs from; dates this close to it are not decided.
+VALIDITY_MARGIN_DAYS = 15
+
 
 def normalize_title(title: str) -> str:
     text = re.sub(r"\s+", "", title.strip("《》"))
@@ -68,7 +72,7 @@ def add_period_minus_one_day(start: date, years: int, months: int) -> date:
     """Nominal last day of a period that counts the start day (start + period - 1 day).
 
     This is one counting convention, not a rule stated by the documents; callers
-    must treat dates near it as uncertain (see ``temporal.VALIDITY_MARGIN_DAYS``).
+    must treat dates near it as uncertain (see ``VALIDITY_MARGIN_DAYS``).
     """
 
     return date.fromordinal(add_period(start, years, months).toordinal() - 1)

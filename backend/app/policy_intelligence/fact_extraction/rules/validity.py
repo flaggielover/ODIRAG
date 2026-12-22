@@ -1,8 +1,14 @@
-"""How long the subject is valid: its period, a stated expiry, or a nominal window."""
+"""How long the subject is valid: its period, a stated expiry, or a nominal window.
+
+PI-2 (S1): when the subject states both a period and an expiry, the two are compared.
+They may differ by a counting convention; beyond ``VALIDITY_MARGIN_DAYS`` they
+contradict each other, which is recorded as ``validity_inconsistent``.
+"""
 
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 
 from app.policy_intelligence.fact_extraction.binding import SubjectBinder
 from app.policy_intelligence.fact_extraction.candidates import Candidate, DatedStatement, FactView
@@ -10,6 +16,7 @@ from app.policy_intelligence.fact_extraction.context import ExtractionContext
 from app.policy_intelligence.fact_extraction.patterns import _VALID_UNTIL, _VALIDITY
 from app.policy_intelligence.fact_extraction.resolution import settle
 from app.policy_intelligence.fact_extraction.values import (
+    VALIDITY_MARGIN_DAYS,
     add_period_minus_one_day,
     cn_number,
     match_date,
@@ -29,12 +36,40 @@ def validity(ctx: ExtractionContext, facts: FactView) -> list[Candidate]:
         ],
     )
     if expiry is not None:
-        return [*candidates, expiry]
-    period = next((item for item in candidates if item.name == "validity_period"), None)
-    effective = facts.get("effective_on")
-    if effective is not None and period is not None:
-        candidates.append(_nominal_window(effective, period))
+        candidates.append(expiry)
+        if expiry.name != "expires_on":  # its own statements already disagree
+            return candidates
+    known = {item.name: item.as_fact() for item in candidates}
+    if (effective := facts.get("effective_on")) is not None:
+        known["effective_on"] = effective
+    if (derived := derived_validity(known)) is not None:
+        candidates.append(derived)
     return candidates
+
+
+def derived_validity(facts: Mapping[str, PolicyFact]) -> Candidate | None:
+    """What commencement and period say about the end: a nominal window, or that it
+    contradicts the stated expiry. Also applied to records merged from several documents."""
+
+    effective, period = facts.get("effective_on"), facts.get("validity_period")
+    if effective is None or period is None:
+        return None
+    window = _nominal_window(effective, period)
+    expiry = facts.get("expires_on")
+    if expiry is None:
+        return window
+    nominal_end = window.value["nominal_end"]
+    if abs((expiry.value - nominal_end).days) <= VALIDITY_MARGIN_DAYS:
+        return None
+    return Candidate(
+        "validity_inconsistent",
+        {"nominal_end": nominal_end, "expires_on": expiry.value},
+        (*window.evidence, *expiry.evidence),
+        "period_contradicts_expiry",
+        "commencement plus period and the stated expiry give different ends; none is chosen",
+        window.attributes,
+        FactStatus.UNKNOWN,
+    )
 
 
 def _duration(match: re.Match[str]) -> tuple[int, int] | None:
@@ -89,7 +124,7 @@ def _period(ctx: ExtractionContext, binder: SubjectBinder) -> list[Candidate]:
     return candidates
 
 
-def _nominal_window(effective: PolicyFact, period: Candidate) -> Candidate:
+def _nominal_window(effective: PolicyFact, period: PolicyFact) -> Candidate:
     years, months = period.value["years"], period.value["months"]
     return Candidate(
         "validity_window",
