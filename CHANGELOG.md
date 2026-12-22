@@ -6,10 +6,6 @@ implementation entries remain under `Unreleased`.
 
 ## Unreleased
 
-### Generated answer checks
-
-- WP-AP separates citation checks, output safety and answer verification into a request-local pipeline.
-
 ### Evaluation reliability
 
 - Phase 6 WP-ENG (#23) isolates SQLite request transactions, checks evaluation counts
@@ -21,6 +17,7 @@ implementation entries remain under `Unreleased`.
 
 ### Added
 
+- WP-AP separates citation checks, output safety and answer verification into a request-local pipeline.
 - Phase 1-5 production-engineering closure: Redis-backed fail-closed rate limiting, live Bailian /
   Cohere / DeepSeek provider checks, PostgreSQL/Qdrant/Redis/attachment recovery, Prometheus /
   Grafana / Alertmanager, immutable GHCR releases with SPDX SBOM and BuildKit provenance,

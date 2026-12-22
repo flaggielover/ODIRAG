@@ -1,11 +1,5 @@
 # ODIRAG Implementation Status
 
-> **Public-copy note.** Local workstation paths are replaced by descriptive placeholders:
-> `<workstation-repo-root>` (the development workstation's repository directory) and
-> `%LOCALAPPDATA%` (the Windows per-user application-data directory). The public service domain,
-> loopback addresses, reserved test address ranges and image digests are kept: they are public or
-> non-secret and are part of the technical evidence.
-
 ## Phase 6 answer processing
 
 WP-AP stages citation coverage, output safety, primary verification and shadow
@@ -13,6 +7,12 @@ recording per generated answer. Run
 `python -m pytest -q tests/unit/test_answer_pipeline_snapshot.py` from backend.
 The [contract](docs/v2/WP_AP_ACCEPTANCE.md) covers refusal and trace equivalence.
 No new verifier is enabled.
+
+> **Public-copy note.** Local workstation paths are replaced by descriptive placeholders:
+> `<workstation-repo-root>` (the development workstation's repository directory) and
+> `%LOCALAPPDATA%` (the Windows per-user application-data directory). The public service domain,
+> loopback addresses, reserved test address ranges and image digests are kept: they are public or
+> non-secret and are part of the technical evidence.
 
 ## Phase 6 evaluation reliability (development)
 
