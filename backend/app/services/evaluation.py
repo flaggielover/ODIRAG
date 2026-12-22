@@ -5,7 +5,7 @@ import json
 import re
 import shutil
 import uuid
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Coroutine
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
@@ -15,6 +15,7 @@ from typing import Any
 
 import structlog
 from sqlalchemy import inspect
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.evaluation import (
     ChatResult,
@@ -422,30 +423,36 @@ class EvaluationApplicationService:
                     )
                 await self.repository.commit()
                 await self.repository.refresh(run)
-            result = await runner.run(
-                cases,
-                run_name=run.run_name,
-                completed=completed,
-                metadata={
-                    "evaluation_run_id": run.id,
-                    "retrieval_version": run.retrieval_version or "",
-                    "prompt_version": run.prompt_version or "",
-                    "embedding_model": run.embedding_model or "",
-                    "rerank_model": run.rerank_model or "",
-                    **dict(config.get("run_metadata") or {}),
-                    "retrieval_mode": config["retrieval_mode"],
-                    "retrieval_top_k": run.top_k,
-                    "protocol": protocol.value,
-                    "protocol_description": PROTOCOL_DESCRIPTIONS[protocol],
-                    "config_fingerprint": run.config_fingerprint or "",
-                    "dataset_version": run.dataset_version or "",
-                    "corpus_version": run.corpus_version or "",
-                    "corpus_version_scope": CORPUS_VERSION_DESCRIPTION,
-                    "vector_store_verified": False,
-                    "code_version": run.code_version or "",
-                    "resumed_question_count": len(completed),
-                    "execution": asdict(options),
-                },
+            # Do not hold a pooled connection idle while cases run elsewhere.
+            await self.repository.commit()
+            result = await self._run_with_heartbeat(
+                run_id,
+                token,
+                runner.run(
+                    cases,
+                    run_name=run.run_name,
+                    completed=completed,
+                    metadata={
+                        "evaluation_run_id": run.id,
+                        "retrieval_version": run.retrieval_version or "",
+                        "prompt_version": run.prompt_version or "",
+                        "embedding_model": run.embedding_model or "",
+                        "rerank_model": run.rerank_model or "",
+                        **dict(config.get("run_metadata") or {}),
+                        "retrieval_mode": config["retrieval_mode"],
+                        "retrieval_top_k": run.top_k,
+                        "protocol": protocol.value,
+                        "protocol_description": PROTOCOL_DESCRIPTIONS[protocol],
+                        "config_fingerprint": run.config_fingerprint or "",
+                        "dataset_version": run.dataset_version or "",
+                        "corpus_version": run.corpus_version or "",
+                        "corpus_version_scope": CORPUS_VERSION_DESCRIPTION,
+                        "vector_store_verified": False,
+                        "code_version": run.code_version or "",
+                        "resumed_question_count": len(completed),
+                        "execution": asdict(options),
+                    },
+                ),
             )
             await reload_if_expired()
             if corpus_changed():
@@ -480,6 +487,33 @@ class EvaluationApplicationService:
             raise
         _prune_unpublished_executions(self.artifact_root / str(run_id), keep=token)
         return run
+
+    async def _heartbeat(self, run_id: int, token: str) -> None:
+        while True:
+            await asyncio.sleep(min(60.0, self.stale_after_seconds / 3))
+            async with AsyncSession(self.repository.session.bind) as session:
+                if not await EvaluationRepository(session).renew_lease(run_id, token=token):
+                    raise EvaluationLeaseLostError(f"evaluation run {run_id} lost its lease")
+                await session.commit()
+
+    async def _run_with_heartbeat(
+        self,
+        run_id: int,
+        token: str,
+        evaluation: Coroutine[Any, Any, EvaluationRunResult],
+    ) -> EvaluationRunResult:
+        """Stop in-flight work on lease loss. Drain both tasks before releasing ownership."""
+        work = asyncio.create_task(evaluation)
+        heartbeat = asyncio.create_task(self._heartbeat(run_id, token))
+        try:
+            done, _ = await asyncio.wait((work, heartbeat), return_when=asyncio.FIRST_COMPLETED)
+            if heartbeat in done:
+                heartbeat.result()
+            return work.result()
+        finally:
+            work.cancel()
+            heartbeat.cancel()
+            await asyncio.gather(work, heartbeat, return_exceptions=True)
 
     async def resume(
         self,
@@ -579,9 +613,7 @@ class EvaluationApplicationService:
         if options.concurrency > 1 and self.chat_service_factory is None:
             raise ValueError("concurrency > 1 requires a per-case chat service factory")
         if options.case_timeout_seconds is not None:
-            # Heartbeats are written per finished question. If one question may
-            # legitimately take longer than the stale window, a healthy worker
-            # would be presumed dead and its run taken over.
+            # Retain the existing explicit timeout budget as a second guard.
             backoff = sum(
                 options.retry_backoff_seconds * (2**attempt)
                 for attempt in range(options.max_attempts - 1)

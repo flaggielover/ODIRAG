@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 from collections import Counter
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
 
+import pytest
 from sqlalchemy import select, text
 
 from app.api.routes.chat import get_chat_service
@@ -13,10 +15,15 @@ from app.api.routes.evaluations import build_evaluation_service
 from app.models import EvaluationQuestionResult, EvaluationRun
 from app.services import health
 from app.services.chat import ChatService
-from app.services.evaluation import EvaluationExecutionOptions, EvaluationNotClaimableError
+from app.services.evaluation import (
+    EvaluationExecutionOptions,
+    EvaluationLeaseLostError,
+    EvaluationNotClaimableError,
+)
 
 from .test_evaluation_execution_lease import _load, _queued_run
 from .test_evaluation_reproducibility import _index_documents, _questions
+from .test_evaluation_stale_sweep import _set
 
 
 async def test_metrics_probe_timeout_preserves_admin_transaction(
@@ -105,3 +112,56 @@ async def test_workers_retries_and_concurrent_checkpoints(app, client, auth_head
         assert {r.question_id: (r.status, r.attempts) for r in rows} == {
             q["question_id"]: ("completed", 2) for q in questions
         }
+
+
+async def test_long_case_renews_while_blocked(app, client, auth_headers, monkeypatch):
+    questions = _questions(await _index_documents(app, client, auth_headers))
+    run_id = await _queued_run(app, questions, "slow")
+    started = asyncio.Event()
+    finish = asyncio.Event()
+    original = ChatService.answer
+
+    async def blocked(self, *args, **kwargs):
+        started.set()
+        await finish.wait()
+        return await original(self, *args, **kwargs)
+
+    monkeypatch.setattr(ChatService, "answer", blocked)
+    async with app.state.database.session_factory() as session:
+        service = build_evaluation_service(session, app.state.settings, app.state.runtime)
+        service.stale_after_seconds = 1
+        worker = asyncio.create_task(service.resume(run_id))
+        try:
+            await asyncio.wait_for(started.wait(), 5)
+            await asyncio.sleep(1.2)
+            async with app.state.database.session_factory() as other:
+                sweep = build_evaluation_service(other, app.state.settings, app.state.runtime)
+                cutoff = datetime.now(UTC) - timedelta(seconds=1)
+                assert await sweep.mark_stale_runs_interrupted(stale_before=cutoff) == []
+        finally:
+            finish.set()
+            await asyncio.gather(worker, return_exceptions=True)
+        assert worker.result().completed_question_count == 2
+
+
+async def test_heartbeat_lost_cancels_inflight_work(app, client, auth_headers, monkeypatch):
+    questions = _questions(await _index_documents(app, client, auth_headers))
+    run_id = await _queued_run(app, questions, "lost")
+    stopped = asyncio.Event()
+
+    async def lose_ownership(*args, **kwargs):
+        await _set(app, run_id, execution_token="successor")
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+
+    monkeypatch.setattr(ChatService, "answer", lose_ownership)
+    async with app.state.database.session_factory() as session:
+        service = build_evaluation_service(session, app.state.settings, app.state.runtime)
+        service.stale_after_seconds = 1
+        with pytest.raises(EvaluationLeaseLostError):
+            await asyncio.wait_for(service.resume(run_id), 5)
+    assert stopped.is_set()
+    run = await _load(app, run_id)
+    assert (run.execution_token, run.completed_question_count) == ("successor", 0)
