@@ -4,8 +4,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 base=f39409401e7d3812a6f7bac15172a961577446d3
-mkdir -p backend/.test-data
-probe=$(mktemp -d "$PWD/backend/.test-data/wp-eng-before.XXXXXXXX")
+mkdir -p .test-data
+probe=$(mktemp -d "$PWD/.test-data/wp-eng-before.XXXXXXXX")
 git archive "$base" backend/app backend/tests backend/pyproject.toml config | tar -x -C "$probe"
 cp backend/tests/integration/{test_wp_eng,test_embedding_cache_faults}.py "$probe/backend/tests/integration/"
 cd "$probe/backend"

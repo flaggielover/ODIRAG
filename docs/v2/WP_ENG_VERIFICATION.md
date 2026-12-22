@@ -32,7 +32,7 @@
 
 ## 复验步骤
 
-在仓库根目录，按 [PostgreSQL 工作流](../../.github/workflows/postgres-integration.yml) 建立两套 Python 3.12 环境。每套独立执行下列命令。仅使用可创建和删除测试库的隔离 PostgreSQL 16 管理 URL，以及专用 Redis 测试库。旧版本脚本会解包固定基线到 backend/.test-data 下，预期 pytest 失败。脚本只捕获测试数据库语句前缀，不应与生产数据混用。
+在仓库根目录，按 [PostgreSQL 工作流](../../.github/workflows/postgres-integration.yml) 建立两套 Python 3.12 环境。每套独立执行下列命令。仅使用可创建和删除测试库的隔离 PostgreSQL 16 管理 URL，以及专用 Redis 测试库。旧版本脚本会解包固定基线到 .test-data 下，预期 pytest 失败。脚本只捕获测试数据库语句前缀，不应与生产数据混用。
 
 ```bash
 bash scripts/dev/wp_eng_before.sh
