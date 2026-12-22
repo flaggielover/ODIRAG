@@ -215,6 +215,7 @@ def _embedding_cache(settings: Settings) -> EmbeddingCache:
     return RedisEmbeddingCache(
         settings.redis_url,
         ttl_seconds=settings.embedding_cache_ttl_seconds,
+        timeout_seconds=min(0.25, settings.dependency_timeout_seconds),
     )
 
 

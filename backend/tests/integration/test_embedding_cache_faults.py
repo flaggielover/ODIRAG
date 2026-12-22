@@ -1,0 +1,147 @@
+"""Bound the optional cache without bypassing retrieval, grounding or evidence."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import uuid
+from contextlib import asynccontextmanager
+
+import pytest
+from redis.asyncio import Redis
+
+from app.cache import RedisEmbeddingCache
+from app.providers import ProviderUnavailableError
+
+from .test_evaluation_reproducibility import _index_documents, _questions
+
+
+@asynccontextmanager
+async def broken_cache(mode):
+    accepted = []
+
+    async def peer(reader, writer):
+        accepted.append(writer)
+        try:
+            if mode == "silent":
+                await reader.read()
+            else:
+                await reader.read(1)
+                writer.transport.abort()
+        finally:
+            writer.close()
+
+    server = await asyncio.start_server(peer, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    if mode == "refused":
+        server.close()
+    cache = RedisEmbeddingCache(f"redis://127.0.0.1:{port}?max_connections=999&socket_timeout=30")
+    try:
+        yield cache, accepted
+    finally:
+        await cache.close()
+        server.close()
+        await server.wait_closed()
+        for writer in accepted:
+            writer.close()
+
+
+async def test_silent_cache_has_a_deadline():
+    async with broken_cache("silent") as (cache, accepted):
+        for operation in (
+            cache.get("k"),
+            cache.get_many(["k"]),
+            cache.set("k", [1.0]),
+            cache.set_many([("k", [1.0])]),
+        ):
+            with pytest.raises(ProviderUnavailableError):
+                await asyncio.wait_for(operation, 1.5)
+        assert len(accepted) == 4
+
+
+async def test_saturation_never_opens_more_than_pool_budget():
+    async with broken_cache("silent") as (cache, accepted):
+        async with asyncio.timeout(2):
+            outcomes = await asyncio.gather(
+                *(cache.get(str(i)) for i in range(48)), return_exceptions=True
+            )
+        assert all(isinstance(exc, ProviderUnavailableError) for exc in outcomes)
+        assert 0 < len(accepted) <= 16
+        assert not cache._client().connection_pool._in_use_connections
+
+
+@pytest.mark.parametrize("mode", ["refused", "silent", "disconnect"])
+async def test_chat_with_cache_failure(app, client, auth_headers, monkeypatch, mode):
+    docs = await _index_documents(app, client, auth_headers)
+    questions = _questions(docs)
+    provider = app.state.runtime.query_embedding_provider
+    calls = []
+    original = provider.provider.embed_query
+
+    async def calculate(text):
+        calls.append(text)
+        return await original(text)
+
+    monkeypatch.setattr(provider.provider, "embed_query", calculate)
+    async with broken_cache(mode) as (cache, accepted):
+        monkeypatch.setattr(provider, "cache", cache)
+
+        async def ask(question):
+            response = await client.post(
+                "/api/chat", headers=auth_headers, json={"query": question["question"]}
+            )
+            assert response.status_code == 200
+            return response.json()
+
+        async with asyncio.timeout(5):
+            good, bad = await asyncio.gather(*(ask(q) for q in questions))
+        assert len(calls) == 2
+        if mode != "refused":
+            assert len(accepted) == 2
+        assert not good["refusal"]
+        assert good["evidence_sufficiency"]["sufficient"]
+        assert docs[0][0] in {c["document_id"] for c in good["citations"]}
+        assert "research funding" in good["answer"]
+        assert bad["refusal"] and not bad["citations"]
+        assert not bad["evidence_sufficiency"]["sufficient"]
+
+
+@pytest.mark.skipif(not os.getenv("ODIRAG_TEST_REDIS_URL"), reason="requires disposable Redis")
+async def test_real_redis_recovers_after_connection_loss(app, client, auth_headers, monkeypatch):
+    docs = await _index_documents(app, client, auth_headers)
+    url = os.environ["ODIRAG_TEST_REDIS_URL"]
+    cache = RedisEmbeddingCache(url)
+    admin = Redis.from_url(url)
+    provider = app.state.runtime.query_embedding_provider
+    monkeypatch.setattr(provider, "cache", cache)
+    monkeypatch.setattr(provider, "version", uuid.uuid4().hex)
+    calls = []
+    original = provider.provider.embed_query
+
+    async def calculate(text):
+        calls.append(text)
+        return await original(text)
+
+    monkeypatch.setattr(provider.provider, "embed_query", calculate)
+    question = _questions(docs)[0]["question"]
+    try:
+
+        async def ask():
+            response = await client.post(
+                "/api/chat", headers=auth_headers, json={"query": question}
+            )
+            assert response.status_code == 200
+            return response.json()["citations"]
+
+        citations = await ask()
+        assert citations and len(calls) == 1
+        identity = await cache._client().client_id()
+        assert await admin.client_kill_filter(_id=identity) == 1
+        assert await ask() == citations
+        assert await ask() == citations
+        assert len(calls) == 1
+    finally:
+        await cache.close()
+        for item in calls:
+            await admin.delete(provider._key(item))
+        await admin.aclose()
