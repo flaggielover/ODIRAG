@@ -165,3 +165,23 @@ async def test_real_redis_recovers_after_connection_loss(app, client, auth_heade
         for item in calls:
             await admin.delete(provider._key(item))
         await admin.aclose()
+
+
+@pytest.mark.skipif(not os.getenv("ODIRAG_TEST_REDIS_URL"), reason="requires disposable Redis")
+async def test_healthy_cache_burst_waits_within_existing_deadline():
+    cache = RedisEmbeddingCache(os.environ["ODIRAG_TEST_REDIS_URL"])
+    key = f"burst-{uuid.uuid4().hex}"
+    client = cache._client()
+    pool = client.connection_pool
+    try:
+        await cache.set(key, [1.0])
+        held = [await pool.get_connection() for _ in range(16)]
+        reads = [asyncio.create_task(cache.get(key)) for _ in range(64)]
+        await asyncio.sleep(0.005)
+        for connection in held:
+            await pool.release(connection)
+        assert await asyncio.gather(*reads) == [[1.0]] * 64
+        assert not pool._in_use_connections
+    finally:
+        await client.delete(key)
+        await cache.close()

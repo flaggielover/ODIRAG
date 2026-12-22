@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 from typing import Protocol
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from redis.asyncio import Redis
+from redis.asyncio import BlockingConnectionPool, Redis
 
 from app.providers import ProviderUnavailableError
 
@@ -74,6 +74,7 @@ class RedisEmbeddingCache:
             "socket_connect_timeout",
             "socket_timeout",
             "max_connections",
+            "timeout",
             "retry_on_timeout",
         }
         query = [
@@ -90,14 +91,16 @@ class RedisEmbeddingCache:
         loop = asyncio.get_running_loop()
         client = self._clients.get(loop)
         if client is None:
-            client = Redis.from_url(
+            pool = BlockingConnectionPool.from_url(
                 self.redis_url,
                 decode_responses=True,
                 socket_connect_timeout=self.timeout_seconds,
                 socket_timeout=self.timeout_seconds,
                 retry_on_timeout=False,
                 max_connections=16,
+                timeout=None,  # the enclosing operation owns the total deadline
             )
+            client = Redis.from_pool(pool)
             self._clients[loop] = client
         return client
 
