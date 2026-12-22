@@ -40,7 +40,6 @@ import json
 import subprocess
 import sys
 import tempfile
-import types
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -62,7 +61,7 @@ SNAPSHOT = SNAPSHOT_DIR / "snapshot_v2.json"
 # v1 (no output document_id) is kept frozen for comparison; see explain_v1().
 SNAPSHOT_V1 = SNAPSHOT_DIR / "snapshot_v1.json"
 SCHEMA = "odirag-policy-snapshot-v2"
-EXTRACTION = BACKEND / "app" / "policy_intelligence" / "extraction.py"
+PACKAGE = BACKEND / "app" / "policy_intelligence"
 
 # Unit-test files whose extract() calls are captured (the L0 suite). The PI-0
 # files are not captured: the snapshot and CLI tests run the snapshot itself, and
@@ -80,6 +79,7 @@ CAPTURE_FILES = (
 )
 NOT_CAPTURED = (
     "tests/unit/test_policy_behaviour_contract.py",
+    "tests/unit/test_policy_extraction_structure.py",
     "tests/unit/test_policy_offline_cli.py",
     "tests/unit/test_policy_snapshot.py",
 )
@@ -301,6 +301,7 @@ def explain_v1(v1: dict[str, Any], current: dict[str, Any]) -> dict[str, Any]:
 class Mutation:
     name: str
     description: str
+    path: str  # the mutated file, relative to app/policy_intelligence
     apply: Callable[[str], str]
 
 
@@ -310,101 +311,154 @@ def _replace_once(source: str, old: str, new: str) -> str:
     return source.replace(old, new)
 
 
-def _swap_blocks(source: str, a_start: str, a_end: str, b_start: str, b_end: str) -> str:
-    """Swap two consecutive-or-not blocks ``[a_start, a_end)`` and ``[b_start, b_end)``."""
+def _swap(source: str, first: str, second: str) -> str:
+    """Exchange the texts ``first`` and ``second``; what stands between them stays."""
 
-    positions = []
-    for marker in (a_start, a_end, b_start, b_end):
+    for marker in (first, second):
         if source.count(marker) != 1:
             raise LookupError(f"mutation anchor not found exactly once: {marker[:60]!r}")
-        positions.append(source.index(marker))
-    i, j, k, m = positions
-    if not i < j <= k < m:
+    i, j = source.index(first), source.index(second)
+    if not i + len(first) <= j:
         raise LookupError("mutation blocks are not in the expected order")
-    return source[:i] + source[k:m] + source[j:k] + source[i:j] + source[m:]
+    between = source[i + len(first) : j]
+    return source[:i] + second + between + first + source[j + len(second) :]
 
 
+def _block(source: str, start: str, end: str) -> str:
+    """The text from ``start`` up to the next ``end`` (excluded)."""
+
+    if source.count(start) != 1 or end not in source[source.index(start) :]:
+        raise LookupError(f"mutation block not found exactly once: {start[:60]!r}")
+    begin = source.index(start)
+    return source[begin : source.index(end, begin)]
+
+
+# The first five are the PI-0 mutations with the same intent. PI-1 turned the order of the
+# issuer rules into a priority table, so the two "stage swap" mutations swap ranks in it.
+# The last one swaps two real stages, which now matters through what a stage reads.
 MUTATIONS = (
     Mutation(
         "last_writer_wins",
-        "put() overwrites an existing fact instead of keeping the first writer",
+        "a later candidate overwrites an existing fact instead of keeping the first one",
+        "fact_extraction/assembly.py",
         lambda s: _replace_once(
             s,
-            "            if name not in record.facts:\n"
-            "                record.facts[name] = PolicyFact(",
-            "            if True:\n                record.facts[name] = PolicyFact(",
+            "if kept is None or _rank(name, candidate.rule) < _rank(name, kept.rule):",
+            "if True:",
         ),
     ),
     Mutation(
         "conditional_before_proposed",
         "without a definite date, a conditional date outranks a proposed one",
-        lambda s: _replace_once(
+        "fact_extraction/rules/effect.py",
+        lambda s: _swap(
             s,
-            '                (EffectModality.PROPOSED, "proposed_effective_on"),\n'
-            '                (EffectModality.CONDITIONAL, "conditional_effective_on"),\n',
-            '                (EffectModality.CONDITIONAL, "conditional_effective_on"),\n'
-            '                (EffectModality.PROPOSED, "proposed_effective_on"),\n',
+            '    (EffectModality.PROPOSED, "proposed_effective_on"),\n',
+            '    (EffectModality.CONDITIONAL, "conditional_effective_on"),\n',
         ),
     ),
     Mutation(
         "signature_issuer_before_notice_header",
-        "stage swap: the signature-block issuer rule runs before the notice-header issuer rule",
-        lambda s: _swap_blocks(
+        "priority swap: the signature-block issuer outranks the notice-header issuer",
+        "fact_extraction/assembly.py",
+        lambda s: _swap(
             s,
-            "        for match in _HEADER_NOTICE.finditer(text[:600]):",
-            "        if (match := _LEAD_NOTICE.search(",
-            "        signatures = [",
-            "        events: dict[str, list[",
+            '            "notice_header_issuer",\n',
+            '            "signature_issuer",\n',
         ),
     ),
     Mutation(
         "document_id_reassigned",
         "the returned record carries another document id (evidence unchanged)",
+        "extraction.py",
         lambda s: _replace_once(
             s,
-            "        record.relations = [replace(item, issuers=issuers_value) for item in "
-            "record.relations]\n        return record\n",
-            "        record.relations = [replace(item, issuers=issuers_value) for item in "
-            "record.relations]\n        record.document_id = 'mutant-' + record.document_id\n"
-            "        return record\n",
+            "return PolicyRecord(document_id, ",
+            "return PolicyRecord('mutant-' + document_id, ",
         ),
     ),
     Mutation(
         "issuer_verb_before_notice_header",
-        "stage swap: the 'X印发《…》' issuer rule runs before the notice-header issuer rule",
-        lambda s: _swap_blocks(
+        "priority swap: the 'X印发《…》' issuer outranks the notice-header issuer",
+        "fact_extraction/assembly.py",
+        lambda s: _swap(
             s,
-            "        for match in _HEADER_NOTICE.finditer(text[:600]):",
-            "        if (match := _LEAD_NOTICE.search(",
-            "        for match in _ISSUER_VERB.finditer(text):",
-            "        if (match := _PAGE_PUBLISHED.search(text))",
+            '            "notice_header_issuer",\n',
+            '            "issuer_verb",\n',
+        ),
+    ),
+    Mutation(
+        "effect_stage_before_events",
+        "stage swap: effective dates are read before the events that date them",
+        "fact_extraction/stages.py",
+        lambda s: _swap(
+            s,
+            _block(
+                s,
+                '    Stage(\n        "narrated_events",',
+                '    Stage(\n        "issuer_verb_and_page",',
+            ),
+            _block(
+                s,
+                '    Stage(\n        "effective_dates",',
+                '    Stage(\n        "validity",',
+            ),
         ),
     ),
 )
 
+_MUTANT_PACKAGE = "_policy_extraction_mutant"
 
-def mutant_factory(source: str) -> Factory:
-    """The extractor class compiled from mutated source, in a private module."""
 
-    module = types.ModuleType("_policy_extraction_mutant")
-    module.__file__ = str(EXTRACTION)
-    sys.modules[module.__name__] = module  # dataclasses resolve annotations through it
-    try:
-        exec(
-            compile(source, str(EXTRACTION), "exec"), module.__dict__
-        )  # trusted: the repository's own source
-    finally:
-        del sys.modules[module.__name__]
+def extractor_sources() -> dict[str, str]:
+    """Every source file of the extractor: the entry module and its components."""
+
+    files = [
+        PACKAGE / "extraction.py",
+        *sorted((PACKAGE / "fact_extraction").rglob("*.py")),
+    ]
+    return {
+        path.relative_to(PACKAGE).as_posix(): path.read_text(encoding="utf-8") for path in files
+    }
+
+
+def mutant_factory(sources: dict[str, str]) -> Factory:
+    """The extractor class built from ``sources`` in a private package.
+
+    Imports between the extractor's own files are redirected into that package, so
+    a mutated component is really the one used; the data model and the 文号 identity
+    module are the repository's.
+    """
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp) / _MUTANT_PACKAGE
+        for relative, source in sources.items():
+            target = root / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            for name in ("extraction", "fact_extraction"):
+                source = source.replace(
+                    f"app.policy_intelligence.{name}", f"{_MUTANT_PACKAGE}.{name}"
+                )
+            target.write_text(source, encoding="utf-8")
+        (root / "__init__.py").touch()
+        sys.path.insert(0, tmp)
+        importlib.invalidate_caches()
+        try:  # trusted: the repository's own source
+            module = importlib.import_module(f"{_MUTANT_PACKAGE}.extraction")
+        finally:
+            sys.path.remove(tmp)
+            for name in [n for n in sys.modules if n.split(".")[0] == _MUTANT_PACKAGE]:
+                del sys.modules[name]
     return module.PolicyFactExtractor  # type: ignore[no-any-return]
 
 
 def run_mutations(baseline: dict[str, Any], **paths: Any) -> list[dict[str, Any]]:
-    source = EXTRACTION.read_text(encoding="utf-8")
+    sources = extractor_sources()
     results = []
     for mutation in MUTATIONS:
         try:
-            mutated = mutation.apply(source)
-        except LookupError as exc:
+            mutated = {**sources, mutation.path: mutation.apply(sources[mutation.path])}
+        except LookupError as exc:  # also a missing file (KeyError)
             results.append({"mutation": mutation.name, "applied": False, "detail": str(exc)})
             continue
         differences = compare(baseline, generate(mutant_factory(mutated), **paths))

@@ -1,0 +1,140 @@
+"""Binding a clause to its subject: the policy itself, another document, or unknown.
+
+A date, period or scope counts only when its clause is bound to the subject. The
+binder is built from the context and the subject's own 文号, which is known once the
+``document_number`` stage has run; it keeps no other state.
+"""
+
+from __future__ import annotations
+
+import re
+from enum import Enum, auto
+from typing import Literal
+
+from app.policy_intelligence.fact_extraction.candidates import FactView
+from app.policy_intelligence.fact_extraction.context import ExtractionContext
+from app.policy_intelligence.fact_extraction.patterns import (
+    _ANAPHOR,
+    _ANY_TITLE,
+    _ATTACHMENT,
+    _BRACKET_NUMBER,
+    _BRACKETED,
+    _CLAUSE_EDGE,
+    _CLAUSE_NOISE,
+    _EXPLICIT_SELF,
+    _FORMER_BEFORE,
+    _NUMBER,
+    _OTHER_DOCUMENT,
+    _SELF_REFERENCE,
+    _SELF_START,
+)
+from app.policy_intelligence.fact_extraction.values import normalize_title
+from app.policy_intelligence.identity import document_number_key
+
+
+class SubjectBinding(Enum):
+    SELF = auto()
+    OTHER = auto()
+    UNKNOWN = auto()
+
+
+def _cited_number(after: str) -> re.Match[str] | None:
+    """The 文号 written right after a title, in brackets or bare."""
+
+    if bracket := _BRACKET_NUMBER.match(after):
+        return _NUMBER.search(bracket.group("n"))
+    return _NUMBER.match(after.lstrip())
+
+
+class SubjectBinder:
+    def __init__(self, ctx: ExtractionContext, own_number: str | None) -> None:
+        self._ctx = ctx
+        self._own_key = document_number_key(own_number)
+
+    @classmethod
+    def of(cls, ctx: ExtractionContext, facts: FactView) -> SubjectBinder:
+        number = facts.get("document_number")
+        return cls(ctx, None if number is None else number.value)
+
+    def is_subject(self, position: int) -> bool:
+        return self.clause(position) is SubjectBinding.SELF
+
+    def clause(self, position: int) -> SubjectBinding:
+        """Bind a clause to the nearest topic, retaining unresolved references."""
+
+        start = self._ctx.hard_sentence_start(position)
+        for begin, segment in reversed(self._clauses(start, position)):
+            topic = self._topic(segment)
+            if topic == "anaphor":
+                return self._referent(begin)
+            if topic is not None:
+                return topic
+        # A policy's own bare clauses can omit a subject. This fallback
+        # is reached only when there was no title, topic or anaphor.
+        return SubjectBinding.SELF
+
+    def title(self, before: str, title: re.Match[str], after: str) -> SubjectBinding:
+        """Bind one 《title》 by its name, the words before it and the 文号 after it."""
+
+        if (
+            normalize_title(title.group("t")) not in self._ctx.mentions
+            or _FORMER_BEFORE.search(before)
+            or _ATTACHMENT.match(before.lstrip())
+        ):
+            return SubjectBinding.OTHER
+        found = _cited_number(after)
+        key = document_number_key(found.group(0)) if found else None
+        if key is None:
+            return SubjectBinding.SELF
+        if key in self._ctx.repealed_numbers:
+            return SubjectBinding.OTHER
+        if key == self._own_key:
+            return SubjectBinding.SELF
+        return SubjectBinding.UNKNOWN if self._own_key is None else SubjectBinding.OTHER
+
+    def _referent(self, position: int) -> SubjectBinding:
+        """Look for an antecedent in this sentence or the preceding one."""
+
+        start = self._ctx.hard_sentence_start(position)
+        floor = self._ctx.hard_sentence_start(start - 1) if start > 0 else 0
+        for _, segment in reversed(self._clauses(floor, position)):
+            topic = self._topic(segment)
+            if isinstance(topic, SubjectBinding):
+                return topic
+        return SubjectBinding.UNKNOWN
+
+    def _topic(self, segment: str) -> SubjectBinding | Literal["anaphor"] | None:
+        """Return the named topic, an anaphor, or None for no topic."""
+
+        titles = list(_ANY_TITLE.finditer(segment))
+        if titles:
+            last = titles[-1]
+            binding = self.title(segment[: last.start()], last, segment[last.end() :])
+            if binding is not SubjectBinding.SELF:
+                return binding
+            segment = segment[last.end() :]
+        rest = _BRACKETED.sub("", segment)
+        rest = _CLAUSE_NOISE.sub("", _CLAUSE_NOISE.sub("", rest))
+        if _ATTACHMENT.match(rest):
+            return SubjectBinding.OTHER
+        if not titles and _ANAPHOR.match(rest):
+            return "anaphor"
+        if _EXPLICIT_SELF.search(rest) or _SELF_START.match(rest):
+            return SubjectBinding.SELF
+        if rest and _SELF_REFERENCE.match(rest):
+            return SubjectBinding.SELF
+        if (titles and rest == "的通知") or normalize_title(rest) in self._ctx.mentions:
+            return SubjectBinding.SELF
+        if _OTHER_DOCUMENT.match(rest):
+            return SubjectBinding.OTHER
+        return SubjectBinding.SELF if titles else None
+
+    def _clauses(self, start: int, end: int) -> list[tuple[int, str]]:
+        text = self._ctx.text
+        parts = []
+        for match in _CLAUSE_EDGE.finditer(text, start, end):
+            if match.lastgroup == "edge":
+                parts.append((start, text[start : match.start()]))
+                start = match.end()
+        parts.append((start, text[start:end]))
+        return parts

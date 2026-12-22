@@ -1,6 +1,6 @@
 """PI-0: differential behaviour snapshot of PolicyFactExtractor (L2) and its mutation check (L4).
 
-A pure refactor of ``extraction.py`` must leave the committed snapshot unchanged.
+A pure refactor of the extractor must leave the committed snapshot unchanged.
 A semantic fix regenerates it (``scripts/dev/policy_snapshot.py generate``) and
 lists every changed entry in its pull request.
 """
@@ -95,8 +95,9 @@ def test_inputs_are_synthetic_and_unique(tool: ModuleType) -> None:
 def test_identity_mutant_is_indistinguishable(tool: ModuleType, committed: dict[str, Any]) -> None:
     """Control for L4: the mutation harness itself introduces no difference."""
 
-    source = tool.EXTRACTION.read_text(encoding="utf-8")
-    assert tool.compare(committed, tool.generate(tool.mutant_factory(source))) == []
+    factory = tool.mutant_factory(tool.extractor_sources())
+    assert factory.__module__ != tool._default_factory().__module__
+    assert tool.compare(committed, tool.generate(factory)) == []
 
 
 def test_every_mutation_still_applies_and_is_detected(
@@ -104,13 +105,20 @@ def test_every_mutation_still_applies_and_is_detected(
 ) -> None:
     """L4: reordering stages or priorities changes output *values*, so it is caught.
 
-    After the PI-1 refactor the anchors move; this test then fails on purpose and the
-    mutations must be re-expressed against the new structure (same intent).
+    PI-1 re-expressed the five PI-0 mutations against the split extractor (same intent)
+    and added a real stage swap. When a later refactor moves an anchor, this test fails
+    on purpose and the mutation must be re-expressed again, never dropped.
     """
 
     results = tool.run_mutations(committed)
-    assert len(results) >= 5
-    assert "document_id_reassigned" in {row["mutation"] for row in results}
+    assert [row["mutation"] for row in results] == [
+        "last_writer_wins",
+        "conditional_before_proposed",
+        "signature_issuer_before_notice_header",
+        "document_id_reassigned",
+        "issuer_verb_before_notice_header",
+        "effect_stage_before_events",
+    ]
     for row in results:
         assert row["applied"], row
         assert row["detected"], row

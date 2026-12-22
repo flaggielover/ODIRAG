@@ -39,8 +39,6 @@
   "backend/app/parsers/html.py::HtmlParser.parse": 19,
   "backend/app/parsers/pdf.py::_remove_repeated_headers_and_footers": 18,
   "backend/app/policy_intelligence/conflicts.py::detect_conflicts": 17,
-  "backend/app/policy_intelligence/extraction.py::PolicyFactExtractor._relations": 20,
-  "backend/app/policy_intelligence/extraction.py::PolicyFactExtractor.extract": 123,
   "backend/app/policy_intelligence/identity.py::_issuer_bounds": 17,
   "backend/app/policy_intelligence/temporal.py::PolicyKnowledgeBase._own_status": 25,
   "backend/app/policy_intelligence/temporal.py::PolicyKnowledgeBase._repeal": 16,

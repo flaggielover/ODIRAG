@@ -1,0 +1,249 @@
+"""Patterns and lookup tables of the policy fact rules.
+
+Moved from ``extraction.py`` without edits (PI-1): a change to any pattern here is
+a change of extraction behaviour and must show up in the differential snapshot.
+"""
+
+from __future__ import annotations
+
+import re
+
+CJK = "一-鿿"
+_CN_DIGIT = "〇零一二三四五六七八九"
+_CN_SMALL = r"(?:[一二三]?十[一二三四五六七八九]?|[一二三四五六七八九])"
+
+
+def date_pattern(tag: str = "", *, iso: bool = False) -> str:
+    """A date regex whose group names carry ``tag`` (patterns may hold several dates)."""
+
+    arabic = rf"(?P<y{tag}>\d{{4}})\s*年\s*(?P<m{tag}>\d{{1,2}})\s*月\s*(?P<d{tag}>\d{{1,2}})\s*日"
+    chinese = (
+        rf"(?P<cy{tag}>[{_CN_DIGIT}]{{4}})年(?P<cm{tag}>{_CN_SMALL})月(?P<cd{tag}>{_CN_SMALL})日"
+    )
+    numeric = rf"|(?P<iy{tag}>\d{{4}})-(?P<im{tag}>\d{{1,2}})-(?P<id{tag}>\d{{1,2}})" if iso else ""
+    return rf"(?:{arabic}|{chinese}{numeric})"
+
+
+DATE = date_pattern()
+ISO = r"(?P<iy>\d{4})-(?P<im>\d{1,2})-(?P<id>\d{1,2})"
+_DATE = re.compile(DATE)
+_TITLE = re.compile(r"《(?P<t>[^《》]{2,80})》")
+_ALIAS = re.compile(
+    r"《(?P<t>[^《》]{2,80})》\s*[（(]"
+    r"(?P<paren>[^（）()]{0,80}?以下(?:简称|统称)[^（）()]{0,30})[）)]"
+)
+# A 文号 as written. Besides the tortoise-shell brackets (U+3014/U+3015) the year
+# may stand in square, lenticular (U+3010/U+3011) or round brackets or their
+# full-width forms, with a space here and there; ``identity.normalize_document_number`` folds
+# these variants for comparison, the raw text is kept (round 6).
+_GAP = r"[ \u3000]?"
+_NUMBER = re.compile(
+    rf"[{CJK}]{{1,12}}{_GAP}[〔\[［【(（\ufe5d]{_GAP}\d{{4}}{_GAP}[〕\]］】)）\ufe5e]{_GAP}\d+{_GAP}号"
+    rf"|[{CJK}]{{2,14}}令第{_GAP}\d+{_GAP}号"
+    r"|[DＤ][BＢ]\d+[/／][TＴ]\s?\d+[-－]\d{4}"
+)
+DOCUMENT_NUMBER = _NUMBER
+_JOINER = re.compile(r"(?<=[会厅室局府行心院部委署司办）)])(?:和|会同|联合|牵头)")
+_ORG_SUFFIX = (
+    r"(?:委员会|办公厅|办公室|总局|政府|银行|分行|中心|分院|部|厅|局|委|署|司|办)(?![法理])"
+)
+_ORG = rf"[{CJK}（）()]{{2,30}}?{_ORG_SUFFIX}"
+_ORG_NOTE = r"(?:[（(][^（）()]{1,12}[）)])?"  # a bracketed alias after a body name
+_ORG_LIST = rf"{_ORG}{_ORG_NOTE}(?:\s*[、和与及]?\s*{_ORG}{_ORG_NOTE}){{0,24}}"
+_EFFECTIVE = re.compile(
+    rf"(?:(?:自|于|将于|从)\s*{date_pattern('a', iso=True)}\s*(?:起)?"
+    rf"|{date_pattern('b', iso=True)}\s*起)"
+    r"\s*(?:正式)?(?:开始)?(?P<verb>施行|实施|执行|生效|试行)"
+    rf"|(?P<label>施行|实施|生效)(?:日期|时间)\s*(?:为|是|：|:)\s*{date_pattern('c', iso=True)}"
+)
+_EFFECTIVE_ON_ISSUE = re.compile(r"自(?P<event>印发|发布|公布)之日起(?:施行|实施|执行|生效)")
+_EVENT_FIELD = {
+    "印发": "issued_on",
+    "颁布": "issued_on",
+    "出台": "issued_on",
+    "发布": "released_on",
+    "公布": "promulgated_on",
+}
+# effect modality: cues in the clause before an effect or repeal statement
+_PROPOSED_CUE = re.compile(r"拟|计划于|预计|暂定")
+_DRAFT = re.compile(r"征求意见稿|草案|送审稿|讨论稿")
+_CONDITION_CUE = re.compile(
+    r"(?P<c>经[^。；，,]{1,30}?(?:批准|同意|审定|审议通过|备案)后"
+    r"|待[^。；]{1,40}?后|(?:如|若(?!干)|一旦)[^。；，,《》]{1,30}?(?:的|时|后)(?=[，,])"
+    r"|满足[^。；]{1,30}?(?:后|时)"
+    r"|在[^。；]{1,30}?(?:条件下|前提下))"
+)
+_SELF_REFERENCE = re.compile(
+    r"^(?:本|该|此|这一|新|修订后的|新修订的)?(?:实施)?"
+    r"(?:办法|规定|细则|通知|方案|标准|意见|条例|决定|公告|指南|措施|规范|制度|计划|规划|准则"
+    r"|规则|文件|政策|规程|目录|清单)?$"
+)
+# "…的通知 本办法自…": an explicit 本/该/此 reference closing the clause prefix
+_EXPLICIT_SELF = re.compile(
+    r"(?:^|的通知|的决定|的公告|如下|全文)本(?:实施)?(?:办法|规定|细则|通知|方案|标准|意见"
+    r"|条例|决定|公告|指南|措施|规范|制度|计划|规划|准则|规则|文件|政策|规程|目录|清单)$"
+)
+_SELF_START = re.compile(
+    r"^本(?:实施)?(?:办法|规定|细则|通知|方案|标准|意见|条例|决定|公告|指南|措施|规范"
+    r"|制度|计划|规划|准则|规则|文件|政策|规程|目录|清单)"
+)
+# a clause opening with another document or version: 相关配套细则, 修订前的办法, 原办法
+_OTHER_DOCUMENT = re.compile(
+    rf"^[{CJK}]{{0,10}}?(?:办法|规定|细则|通知|方案|标准|意见|条例|决定|公告|指南|措施|规范"
+    r"|制度|规则|文件|政策|规程)"
+)
+_CLAUSE_NOISE = re.compile(
+    r"第[一二三四五六七八九十百零〇\d]+条|\s+|[“”\"'（）()]|(?:将|并|且|均|统一|正式|拟|计划|预计|于|暂定)+$"
+)
+_BRACKETED = re.compile(r"[（(][^（）()]{0,40}[）)]")
+# Round 7 (review): binding a clause to its subject.
+# any 《…》, one character or more: a short title is still another document's
+_ANY_TITLE = re.compile(r"《(?P<t>[^《》]{1,80})》")
+_CLAUSE_EDGE = re.compile(
+    r"《[^《》]{1,80}》|[（(][^（）()]{0,80}[）)]|(?P<edge>[，,：:\n。；！？])"
+)
+# a qualifier before a title that names a former or repealed version of it
+_FORMER_BEFORE = re.compile(r"(?:原|旧|原来的?|修订前的?|(?:已|被)?废止的)\s*$")
+# a clause naming its topic only by an anaphor: the referent is the nearest title
+_ANAPHOR = re.compile(r"^(?:该|此|上述|前述|上列|所述|这一|这个|这份)")
+# a clause about an attachment speaks about that attachment, not the subject
+_ATTACHMENT = re.compile(r"^附件")
+_BRACKET_NUMBER = re.compile(r"^\s*[（(](?P<n>[^（）()]{1,80})[）)]")
+_SCOPE_EXCLUDED = re.compile(
+    r"(?:不|不再)适用于(?P<x>[^。；;，,]{2,40})"
+    r"|(?P<y>[^。；;，,：:《》\s]{2,30}?)不适用本(?:办法|规定|细则|方案|标准|意见|条例|通知)"
+    r"|(?:[，,]\s*)(?:但|其中)?(?P<z>[^但。；;，,]{2,30}?)除外"
+)
+_PROVINCES = {
+    "北京": "北京",
+    "天津": "天津",
+    "上海": "上海",
+    "重庆": "重庆",
+    "河北": "河北",
+    "山西": "山西",
+    "辽宁": "辽宁",
+    "吉林": "吉林",
+    "黑龙江": "黑龙江",
+    "江苏": "江苏",
+    "浙江": "浙江",
+    "安徽": "安徽",
+    "福建": "福建",
+    "江西": "江西",
+    "山东": "山东",
+    "河南": "河南",
+    "湖北": "湖北",
+    "湖南": "湖南",
+    "广东": "广东",
+    "海南": "海南",
+    "四川": "四川",
+    "贵州": "贵州",
+    "云南": "云南",
+    "陕西": "陕西",
+    "甘肃": "甘肃",
+    "青海": "青海",
+    "内蒙古": "内蒙古",
+    "广西": "广西",
+    "西藏": "西藏",
+    "宁夏": "宁夏",
+    "新疆": "新疆",
+    "成都": "四川",
+}
+_NUMBER_PREFIX = {
+    "川": "四川",
+    "渝": "重庆",
+    "黔": "贵州",
+    "滇": "云南",
+    "云": "云南",
+    "粤": "广东",
+    "京": "北京",
+    "沪": "上海",
+    "津": "天津",
+    "冀": "河北",
+    "晋": "山西",
+    "辽": "辽宁",
+    "吉": "吉林",
+    "黑": "黑龙江",
+    "苏": "江苏",
+    "浙": "浙江",
+    "皖": "安徽",
+    "闽": "福建",
+    "赣": "江西",
+    "鲁": "山东",
+    "豫": "河南",
+    "鄂": "湖北",
+    "湘": "湖南",
+    "琼": "海南",
+    "陕": "陕西",
+    "甘": "甘肃",
+    "青": "青海",
+    "蒙": "内蒙古",
+    "桂": "广西",
+    "藏": "西藏",
+    "宁": "宁夏",
+    "新": "新疆",
+    "DB51": "四川",
+    "DB50": "重庆",
+}
+_VERSION = re.compile(
+    r"[（(](?P<v>试行|暂行|征求意见稿|\d{4}年(?:修订)?版|修订版|\d{4}年本)[）)]|(?P<w>暂行)"
+)
+_NUM = r"\d{1,3}|[一二两三四五六七八九十]{1,3}"
+_VALIDITY = re.compile(
+    rf"有效期(?:为|是)?\s*(?:(?P<y>{_NUM})\s*年(?P<half>半)?)?\s*(?:零)?"
+    rf"(?:(?P<m>{_NUM})\s*个(?:月)?)?"
+)
+_VALID_UNTIL = re.compile(rf"有效期(?:至|到)\s*{DATE}")
+_PAGE_PUBLISHED = re.compile(rf"发布时间[：:]\s*{ISO}")
+_SIGNATURE_DATE = re.compile(rf"{DATE}(?=\s*(?:$|[{CJK}《]|（))")
+_NARRATIVE_ISSUE = re.compile(
+    rf"{DATE}\s*[，,]?\s*(?P<issuer>{_ORG_LIST})?\s*"
+    rf"(?:等[\d一二三四五六七八九十]+(?:个)?部门(?:[（(][^）)]{{0,6}}[）)])?)?"
+    rf"(?:联合|正式)?(?:公告)?(?P<verb>颁布|印发|发布|出台|公布)了?[^。《]{{0,24}}《(?P<t>[^《》]{{2,80}})》"
+)
+_ISSUER_VERB = re.compile(
+    rf"(?P<issuer>{_ORG_LIST})(?:[^，。《》]{{0,24}}?)"
+    rf"(?:联合)?(?:印发|制定|出台|修订|颁布|发布)了?(?:[^。《]{{0,6}})《(?P<t>[^《》]{{2,80}})》"
+)
+_HEADER_NOTICE = re.compile(r"关于(?:联合)?印发\s*《(?P<t>[^《》]{2,80})》")
+_INTRODUCER = re.compile(r"(?:制定|印发|出台|颁布|发布|修订)了?[^。《]{0,24}$")
+_LEAD_NOTICE = re.compile(r"(?:等[\d一二三四五六七八九十]+(?:个)?部门)?关于")
+_SUBJECT_NOTICE = re.compile(
+    r"(?:关于印发\s*|(?:制定|编制|起草|修订)了?)《(?P<t>[^《》]{2,80})》(?:的通知|[，,]?\s*现(?:予|将其)?印发)"
+    r"|《(?P<t2>[^《》]{2,80})》[^。《]{0,20}?现(?:予|将其)?印发给你们"
+)
+_INTERPRETER = re.compile(rf"由(?P<x>{_ORG})(?:负责)?(?:归口和|归口)?解释|(?P<y>{_ORG})负责解释")
+_SCOPE = re.compile(r"(?<![不再])适用于(?P<x>[^。；;]{2,60})")
+_PRECEDENCE = re.compile(
+    r"(?:与|同)(?P<other>[^。]{0,40}?)(?:规定)?不一致的[^。]{0,10}?以(?P<winner>[^。，,]{2,40}?)为准"
+)
+_PARTS = (
+    r"第[一二三四五六七八九十百零〇\d]+[条款项](?:[、和及至]第?[一二三四五六七八九十百零〇\d]+[条款项])*"
+    r"|中[^。；《》]{0,40}?(?:的规定|的条款|的内容|有关规定|相关规定)|(?:的)?(?:有关|相关)(?:规定|条款)"
+)
+_REPEAL = re.compile(
+    r"(?:原)?《(?P<t>[^《》]{2,80})》\s*(?:[（(](?P<paren>[^（）()]{0,80})[）)])?\s*"
+    rf"(?P<parts>{_PARTS})?\s*(?:(?:已经?)?(?:自|从|于){date_pattern('r')}起?\s*)?"
+    r"(?:同时|即行|自行|一并|相应)?(?:予以)?(?P<verb>废止|失效|停止执行)"
+)
+_REPEAL_DATE_BEFORE = re.compile(rf"(?:自|从|于){date_pattern('p')}起?\s*[，,]?\s*(?:原)?$")
+_INTERPRETATION = re.compile(r"解读|答记者问|问答")
+_REPORT_CUE = re.compile(r"已于|已经|已被|据悉|日前|此前已|业已")
+_TRANSITION = re.compile(
+    r"仍(?:按|依照|按照|适用|执行)|继续(?:执行|适用|有效)|过渡期|此前已[^。]{0,30}?的"
+)
+_BASED_ON = re.compile(
+    r"在[^。]{0,24}?《(?P<t>[^《》]{2,80})》\s*(?:[（(](?P<paren>[^（）()]{0,80})[）)])?"
+    r"[^。]{0,24}?基础上"
+)
+_REVISES = re.compile(r"(?:修订了|新修订的|修订后的)\s*《(?P<t>[^《》]{2,80})》")
+_BASIS = re.compile(
+    r"(?:根据|依据|按照|贯彻落实)[^。《，,；;]{0,30}?《(?P<t>[^《》]{2,80})》"
+    r"\s*(?:[（(](?P<paren>[^（）()]{0,80})[）)])?"
+)
+_CN_DIGITS = dict(zip("一二两三四五六七八九", (1, 2, 2, 3, 4, 5, 6, 7, 8, 9), strict=True))
+_CN_DIGITS["零"] = 0
+_PROVINCIAL = re.compile(r"省|自治区|^(?:北京|上海|天津|重庆)市|^[^部]{2,8}厅$|四川|兵团")
+_MUNICIPAL = re.compile(r"(?<!城)市(?!场)|州(?:人民)?政府|成都")
+_NATIONAL = re.compile(
+    r"^(?:国务院|中共中央|全国|国家|中国|海关总署)|部(?:办公厅)?$|总局$|总署$|国资委"
+)
