@@ -182,7 +182,7 @@ class IndexRepository:
                     Chunk.content,
                     Document.source_url,
                     Document.source_id,
-                    Source.name,
+                    Source.name.label("source_name"),
                     Source.official_status,
                     Document.region,
                     Document.city,
@@ -190,7 +190,7 @@ class IndexRepository:
                     Document.issuing_authority,
                     Document.document_number,
                     Document.publish_date,
-                    Document.version,
+                    Document.version.label("document_version"),
                     Chunk.section_path,
                     Chunk.section_title,
                     Chunk.page_number,
@@ -206,32 +206,8 @@ class IndexRepository:
                 )
                 .order_by(Document.id, Chunk.chunk_index)
             )
-        ).all()
-        return [
-            IndexedChunkRecord(
-                chunk_id=row[0],
-                document_id=row[1],
-                title=row[2],
-                content=row[3],
-                source_url=row[4],
-                source_id=row[5],
-                source_name=row[6],
-                official_status=row[7],
-                region=row[8],
-                city=row[9],
-                document_type=row[10],
-                issuing_authority=row[11],
-                document_number=row[12],
-                publish_date=row[13],
-                document_version=row[14],
-                section_path=row[15],
-                section_title=row[16],
-                page_number=row[17],
-                chunk_index=row[18],
-                attachment_id=row[19],
-            )
-            for row in rows
-        ]
+        ).mappings()
+        return [IndexedChunkRecord(**dict(row)) for row in rows]
 
     async def commit(self) -> None:
         await self.session.commit()
