@@ -243,3 +243,45 @@ async def test_heartbeat_database_fault_is_bounded_by_lease(
             assert cancelled.is_set()
             assert len(attempts) == 1 if failure == "hang" else 2 <= len(attempts) <= 5
             assert (await _load(app, run_id)).completed_question_count == 0
+
+
+@pytest.mark.parametrize("memory", [True, False])
+async def test_cancel_during_sqlite_insert_releases_writer(tmp_path, memory):
+    import threading
+
+    from app.config import Settings
+    from app.database.session import DatabaseManager
+
+    url = "sqlite+aiosqlite:///" + (":memory:" if memory else str(tmp_path / "cancel.db"))
+    db = DatabaseManager(Settings(_env_file=None, environment="test", database_url=url))
+    loop = asyncio.get_running_loop()
+    entered = asyncio.Event()
+    release = threading.Event()
+
+    def pause():
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(5)
+        return 2
+
+    async def write():
+        async with db.async_engine.begin() as conn:
+            raw = await conn.get_raw_connection()
+            await raw.driver_connection.create_function("pause", 0, pause)
+            await conn.execute(text("INSERT INTO cancel_probe VALUES (1)"))
+            await conn.execute(text("INSERT INTO cancel_probe VALUES (pause()) RETURNING i"))
+
+    try:
+        async with db.async_engine.begin() as conn:
+            await conn.execute(text("CREATE TABLE cancel_probe (i INTEGER)"))
+        worker = asyncio.create_task(write())
+        await asyncio.wait_for(entered.wait(), 5)
+        worker.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await worker
+        async with db.async_engine.begin() as conn:
+            await conn.execute(text("INSERT INTO cancel_probe VALUES (3)"))
+            assert (await conn.execute(text("SELECT i FROM cancel_probe"))).scalars().all() == [3]
+    finally:
+        release.set()
+        await db.dispose()

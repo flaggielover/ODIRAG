@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import sqlite3
 import uuid
-from collections.abc import AsyncIterator
+import weakref
+from collections.abc import AsyncIterator, Callable
+from functools import cached_property
+from typing import TypeVar, overload
 
 from sqlalchemy import Engine, create_engine
 from sqlalchemy.engine import make_url
@@ -16,6 +19,43 @@ from sqlalchemy.pool import AsyncAdaptedQueuePool
 
 from app.config import Settings
 from app.database.base import Base
+
+_Cursor = TypeVar("_Cursor", bound=sqlite3.Cursor)
+
+
+class _SQLiteConnection(sqlite3.Connection):
+    """Finalize interrupted statements on the driver thread before closing.
+
+    SQLAlchemy 2.0 + aiosqlite may invalidate a connection without closing a
+    cancelled RETURNING cursor (upstream #13831). SQLite defers releasing its
+    locks while the traceback keeps that statement alive. Track only live
+    cursors and close them at the connection boundary, even on cancellation.
+    """
+
+    @cached_property
+    def _cursors(self) -> weakref.WeakSet[sqlite3.Cursor]:
+        return weakref.WeakSet()
+
+    @overload
+    def cursor(self, factory: None = None) -> sqlite3.Cursor: ...
+
+    @overload
+    def cursor(self, factory: Callable[[sqlite3.Connection], _Cursor]) -> _Cursor: ...
+
+    def cursor(
+        self, factory: Callable[[sqlite3.Connection], sqlite3.Cursor] | None = None
+    ) -> sqlite3.Cursor:
+        cursor = super().cursor() if factory is None else super().cursor(factory)
+        self._cursors.add(cursor)
+        return cursor
+
+    def close(self) -> None:
+        try:
+            for cursor in list(self._cursors):
+                cursor.close()
+            self._cursors.clear()
+        finally:
+            super().close()
 
 
 class DatabaseManager:
@@ -41,6 +81,8 @@ class DatabaseManager:
                 pool_size=settings.database_pool_size,
                 max_overflow=settings.database_max_overflow,
             )
+        if url.drivername == "sqlite+aiosqlite":
+            engine_options["connect_args"] = {"factory": _SQLiteConnection}
         self.async_engine: AsyncEngine = create_async_engine(
             url,
             **engine_options,
