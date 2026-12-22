@@ -57,3 +57,31 @@ async def test_title_does_not_authorize_an_invented_date():
     good, bad = await asyncio.gather(run(DAY), run(SECOND))
     assert not good.refusal and good.answer_support_validated and DAY in good.citations[0].quote
     assert bad.refusal and not bad.citations and SECOND not in bad.answer
+
+
+@pytest.mark.parametrize(
+    "followup",
+    [
+        "每户补助几千元",
+        "补助标准是什么",
+        "封顶数是什么",
+        "可获几何",
+        "奖励标准怎样",
+        "资助力度如何",
+        "资金怎么分配",
+        "企业能拿到什么支持",
+        "申请条件有哪些",
+        "还有什么义务",
+    ],
+)
+@pytest.mark.parametrize("extra", ["", "每户给予补助资金50万元。"])
+@pytest.mark.parametrize("extract", [True, False])
+async def test_commencement_exemption_requires_the_entire_predicate(followup, extra, extract):
+    service = await _service(
+        AnswerResult(answer=LINE, cited_chunk_ids=["0"]),
+        documents=[("0", LINE + extra, TITLE, "https://example.gov/0")],
+    )
+    if extract:
+        service.orchestrator = None
+    answer = await service.answer(f"《{TITLE}》何时施行，{followup}？")
+    assert answer.refusal and not answer.citations and DAY not in answer.answer
