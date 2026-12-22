@@ -356,3 +356,29 @@ async def test_heartbeat_postgres_startup_sqlstate(app, monkeypatch, error, retr
         assert attempts == [(42, "holder")] * (2 if retry else 1)
         if not retry:
             assert caught.value is fault
+
+
+async def test_http_error_returns_session_before_response_finishes(app, client, auth_headers):
+    pool = app.state.database.async_engine.pool
+    assert (await client.get("/api/auth/me", headers=auth_headers)).status_code == 200
+    assert pool.checkedout() == 0
+    response = await client.post(
+        "/api/auth/login", json={"username": "admin", "password": "incorrect"}
+    )
+    assert response.status_code == 401
+    assert pool.checkedout() == 0
+
+
+@pytest.mark.parametrize("failure", [ValueError, asyncio.CancelledError])
+async def test_dependency_releases_connection_on_exceptional_exit(app, failure):
+    from app.dependencies import get_db_session
+
+    database = app.state.database
+    pool = database.async_engine.pool
+    with pytest.raises(failure):
+        async with asynccontextmanager(get_db_session)(database) as session:
+            await session.execute(text("SELECT 1"))
+            assert pool.checkedout() == 1
+            raise failure()
+    # No sleep or GC. The request owns cleanup even if the event loop ends here.
+    assert pool.checkedout() == 0

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Annotated, cast
 
 from fastapi import Depends, Request
@@ -34,7 +35,9 @@ def get_application_runtime(request: Request) -> ApplicationRuntime:
 async def get_db_session(
     manager: Annotated[DatabaseManager, Depends(get_database_manager)],
 ) -> AsyncIterator[AsyncSession]:
-    async for session in manager.session():
+    # Forward exceptions into the session owner and await cleanup. An async
+    # for loop can leave the inner generator open until GC on request errors.
+    async with asynccontextmanager(manager.session)() as session:
         yield session
 
 
