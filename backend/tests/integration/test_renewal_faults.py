@@ -74,6 +74,24 @@ async def test_one_pg_renewal_fault_does_not_cancel_long_case(
     )
 
 
+def _lease_clock(monkeypatch, *, first_wakeup=None):
+    """Drive sleep and asyncio.timeout_at from the same monotonic clock."""
+    loop = asyncio.get_running_loop()
+    start = now = loop.time()
+    sleep = asyncio.sleep
+
+    async def advance(delay):
+        nonlocal now
+        if now == start and first_wakeup is not None:
+            delay = max(delay, first_wakeup)
+        now += delay
+        await sleep(0)  # let the loop deliver any expired timeout
+
+    monkeypatch.setattr(loop, "time", lambda: now)
+    monkeypatch.setattr(asyncio, "sleep", advance)
+    return lambda: now - start
+
+
 @pytest.mark.parametrize("wrapped", [False, True])
 @pytest.mark.parametrize(
     ("fault", "transient"),
@@ -88,11 +106,12 @@ async def test_one_pg_renewal_fault_does_not_cancel_long_case(
 async def test_persistent_renewal_fault_respects_original_deadline(
     app, monkeypatch, fault, transient, wrapped
 ):
+    elapsed = _lease_clock(monkeypatch)
     attempts = []
     error = OperationalError(None, None, fault()) if wrapped else fault()
 
     async def fail(*args, **kwargs):
-        attempts.append(1)
+        attempts.append(elapsed())
         raise error
 
     monkeypatch.setattr(EvaluationRepository, "renew_lease", fail)
@@ -102,6 +121,29 @@ async def test_persistent_renewal_fault_respects_original_deadline(
         with pytest.raises(EvaluationLeaseLostError if transient else type(error)):
             await service._heartbeat(12, "holder")
     assert 2 <= len(attempts) <= 5 if transient else len(attempts) == 1
+    assert all(0 < when < 1 for when in attempts)
+    if transient:
+        assert 1 <= elapsed() < 1 + 1 / 6 + 1e-6
+
+
+@pytest.mark.parametrize(("wakeup", "count"), [(0.91, 1), (1.01, 0)])
+async def test_late_wakeup_never_borrows_from_next_lease(app, monkeypatch, wakeup, count):
+    elapsed = _lease_clock(monkeypatch, first_wakeup=wakeup)
+    attempts = []
+
+    async def fail(*args, **kwargs):
+        attempts.append(elapsed())
+        raise asyncpg.QueryCanceledError()
+
+    monkeypatch.setattr(EvaluationRepository, "renew_lease", fail)
+    async with app.state.database.session_factory() as session, asyncio.timeout(3):
+        service = build_evaluation_service(session, app.state.settings, app.state.runtime)
+        service.stale_after_seconds = 1
+        with pytest.raises(EvaluationLeaseLostError):
+            await service._heartbeat(12, "holder")
+    assert len(attempts) == count
+    assert all(when < 1 for when in attempts)
+    assert 1 <= elapsed() < 1.1
 
 
 async def test_task_cancellation_still_stops_renewal(app, monkeypatch):

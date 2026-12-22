@@ -20,7 +20,10 @@ with the two SQLAlchemy environments from the PostgreSQL integration workflow. R
 on a disposable PostgreSQL instance via ODIRAG_TEST_POSTGRES_URL. The server faults use
 a transaction-local statement timeout and a read-only transaction. Idle session timeout
 is injected at the driver boundary. Live failover and production load remain unverified.
-These changes have not been deployed.
+The injected retry-count test uses a controlled event loop clock. A late wakeup
+may leave too little time for a second attempt. Cases at 0.91 and 1.01 seconds
+cover one and zero attempts under the same one-second lease. Real server tests
+still use the system clock. These changes have not been deployed.
 
 ## Production Engineering Closure (2026-08-17, latest authoritative)
 
