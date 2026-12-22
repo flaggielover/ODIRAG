@@ -6,6 +6,10 @@ implementation entries remain under `Unreleased`.
 
 ## Unreleased
 
+### Generated answer checks
+
+- WP-AP separates citation checks, output safety and answer verification into a request-local pipeline.
+
 ### Evaluation reliability
 
 - Phase 6 WP-ENG (#23) isolates SQLite request transactions, checks evaluation counts

@@ -86,3 +86,29 @@ async def test_answer_pipeline_trace(monkeypatch, case):
     capture = await _capture(case)
     raw = json.dumps(capture, sort_keys=True, ensure_ascii=False, default=str).encode()
     assert hashlib.sha256(raw).hexdigest() == FROZEN[case], raw.decode()
+
+
+async def test_interleaved_requests_keep_primary_and_shadow_results_separate():
+    import asyncio
+
+    ready = asyncio.Barrier(2)
+
+    class SynchronizedReject(_AlwaysReject):
+        async def verify(self, request):
+            await ready.wait()
+            return await super().verify(request)
+
+    services = [
+        await _service(AnswerResult(answer=text, cited_chunk_ids=["chunk-1"]))
+        for text in (BENIGN, BENIGN + "500万元。")
+    ]
+    for service in services:
+        service.shadow_verifiers = (SynchronizedReject(), _Raising())
+    good, bad = await asyncio.gather(*(service.answer(QUERY) for service in services))
+    assert not good.refusal and good.answer == BENIGN and good.citations
+    assert bad.refusal and not bad.citations
+    for service, result in zip(services, (good, bad), strict=True):
+        trace = service.repository.trace
+        assert trace.trace_id == result.trace_id and trace.refusal is result.refusal
+        payload = trace.evidence_decision_json["shadow_verification"]
+        assert payload["primary"]["accepted"] is not result.refusal
