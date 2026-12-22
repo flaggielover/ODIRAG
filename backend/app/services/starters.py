@@ -28,6 +28,7 @@ from app.database.session import DatabaseManager
 from app.models import Chunk, DataLineage, Document, DocumentVersion, Source, StructuredKnowledge
 from app.policy_intelligence.extraction import date_pattern, parse_calendar_date
 from app.providers import ProviderUnavailableError
+from app.rag.policy_names import TITLE_MODIFIER
 from app.rag.untrusted_content import screen_text
 from app.rag.verification import CompositeAnswerVerifier, VerificationInput
 from app.retrieval import RetrievalHit
@@ -89,7 +90,7 @@ _LIMIT = re.compile(
     r"(?:对|按)(?:符合条件的)?([\u4e00-\u9fff]{2,12})(?:给予|予以)(补贴|补助|奖励)"
     r"[，,]([\u4e00-\u9fff]{2,8})最高(?:不超过)?\s*\d+(?:\.\d+)?\s*(万元|元)"
 )
-_SUFFIX = re.compile(r"(?:管理|支持|实施|暂行|试行)?(?:办法|细则|规定|方案|条例|指引|通知|指南)$")
+_SUFFIX = re.compile(rf"{TITLE_MODIFIER}?(?:办法|细则|规定|方案|条例|指引|通知|指南)$")
 
 
 def propose(row: Evidence) -> Candidate | None:

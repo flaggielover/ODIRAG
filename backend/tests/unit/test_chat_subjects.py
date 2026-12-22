@@ -58,6 +58,9 @@ def test_insertions_and_source_order(name, scope, switch):
         rng.shuffle(pool)
         for ranked in (pool, pool[::-1]):
             decision = GATE.assess(Q, ranked)
+            if switch == "other":
+                assert decision.reason == "conflicting_evidence"
+                decision = GATE.assess(Q, [*ranked, hit("已公布。", B)])
             if separate or switch == "other":
                 assert decision.supported_chunk_ids == (A,), (parts, decision)
             else:
@@ -248,9 +251,229 @@ def test_defined_name_respects_source_and_order(alias):
         replace(definition, metadata={**definition.metadata, "document_version": 4}),
         notice(4, definition.content),
     ):
-        assert GATE.assess(Q, [DIRECT, change, isolated]).supported_chunk_ids == (A,)
+        # Cross-source declarations have no effect. A formal title can
+        # be an independent identity even without a local declaration.
+        assert GATE.assess(Q, [DIRECT, change, isolated]) == GATE.assess(Q, [DIRECT, change])
+        local = notice(2, f"《{B}》（下称《{alias}》）已印发。")
+        assert GATE.assess(Q, [DIRECT, change, isolated, local]).supported_chunk_ids == (A,)
 
 
 def test_kind_alone_cannot_identify_another_policy():
     for name in ("办法", "细则", "通知"):
         assert next(mentions(f"《{name}》")).identity is Identity.NAME
+
+
+@pytest.mark.parametrize("owner", [A, B])
+@pytest.mark.parametrize(
+    "definition", ["（以下简称“补贴办法”）", "(下称补贴办法)", "（简称《补贴办法》）"]
+)
+@pytest.mark.parametrize(
+    "frame",
+    [
+        "经研究决定将",
+        "市政府决定将",
+        "本次将",
+        "现予调整",
+        "另对",
+        "现把",
+        "对于",
+        "针对",
+        "就",
+        "拟将",
+        "",
+    ],
+)
+def test_declared_object_owns_only_its_event(owner, definition, frame):
+    intro = f"《{owner}》{definition}已印发。"
+    for alias in ("补贴办法", "“补贴办法”", "《补贴办法》", '"补贴办法"'):
+        change = f"（一）{frame}{alias}的施行日期调整为2027年8月1日。"
+        for chunks in ([notice(0, intro + change)], [notice(2, change), notice(0, intro)]):
+            result = GATE.assess(Q, [DIRECT, *chunks])
+            if owner == A:
+                assert result.reason == "conflicting_evidence"
+            else:
+                assert result.supported_chunk_ids == (A,)
+
+
+@pytest.mark.parametrize("alias", ["专项办法", "办法", "新规"])
+def test_bare_alias_scope_and_redefinition(alias):
+    def define(owner, index):
+        return notice(index, f"《{owner}》（以下简称{alias}）已印发。")
+
+    first, second = define(A, 0), define(B, 1)
+    event = notice(2, f"现将{alias}的施行日期调整为2027年8月1日。")
+    for isolated in (
+        replace(first, document_id="other"),
+        notice(0, first.content, attachment_id=2),
+        replace(first, metadata={**first.metadata, "document_version": 4}),
+        define(A, 3),
+        define(A, 2),
+    ):
+        assert GATE.assess(Q, [DIRECT, event, isolated, second]).supported_chunk_ids == (A,)
+    # Neither retrieval order nor a later definition can reassign an earlier event.
+    for chunks in ([first, second, event], [event, second, first]):
+        assert GATE.assess(Q, [DIRECT, *chunks]).supported_chunk_ids == (A,)
+    for chunks in ([define(B, 0), define(A, 1), event], [event, define(B, 3), first]):
+        assert GATE.assess(Q, [DIRECT, *chunks]).reason == "conflicting_evidence"
+
+
+def test_bare_alias_does_not_claim_another_policy_or_a_time_anchor():
+    definition = notice(0, f"《{A}》（以下简称补贴办法）已印发。")
+    for other in (
+        B,
+        "星河补贴办法",
+        "《星河补贴办法》",
+        "补贴办法实施细则",
+        "《补贴办法》实施细则",
+        "补贴办法配套规定",
+    ):
+        event = notice(1, f"现将{other}的施行日期调整为2027年8月1日。")
+        assert GATE.assess(Q, [DIRECT, definition, event]).reason == "conflicting_evidence"
+        title = other.replace("《", "").replace("》", "")
+        assert GATE.assess(
+            Q, [DIRECT, definition, event, hit("已印发。", title)]
+        ).supported_chunk_ids == (A,)
+    anchor = notice(1, OTHER + "自补贴办法施行之日起，该办法同步施行。")
+    assert GATE.assess(Q, [DIRECT, definition, anchor, hit("已印发。", B)]).supported_chunk_ids == (
+        A,
+    )
+
+
+def test_coordinated_defined_names_and_longest_match():
+    intro = f"《{A}》（下称补贴办法）和《{B}》（下称补贴）已印发。"
+    for names in ("补贴和补贴办法", "补贴办法与补贴", "补贴、补贴办法"):
+        event = f"现对{names}作如下调整：施行日期延期至2027年8月1日。"
+        assert GATE.assess(Q, [DIRECT, notice(0, intro + event)]).reason == "conflicting_evidence"
+    other = "现将补贴的施行日期调整为2027年8月1日。"
+    assert GATE.assess(Q, [DIRECT, notice(0, intro + other)]).supported_chunk_ids == (A,)
+
+
+@pytest.mark.parametrize("owner", [A, B])
+@pytest.mark.parametrize("quotes", ["「」", "『』", "‘’", "“”", '""', "《》"])
+def test_notice_definition_and_reference_styles(owner, quotes):
+    alias = "扶持办法"
+    quoted = quotes[0] + alias + quotes[1]
+    for name in (quoted, alias):
+        definition = f"附件一：《{owner}》(以下简称{quoted})已印发。"
+        for change in (
+            f"经市政府批准现决定废止{name}。",
+            f"市政府已宣布{name}（试行）的生效日期调整为2028年1月1日。",
+            f"现决定推迟{name}的实施日期至2027年1月1日。",
+            f"市政府将{name}的施行日期推迟至2027年1月1日。",
+        ):
+            event = notice(2, change)
+            for chunks in ([notice(0, definition), event], [replace(event, title=definition)]):
+                result = GATE.assess(Q, [DIRECT, *chunks])
+                if owner == A:
+                    assert result.reason == "conflicting_evidence", (name, change, chunks)
+                else:
+                    assert result.supported_chunk_ids == (A,)
+
+
+def test_ambiguous_suffix_cannot_validate_old_date_or_transfer_a_definition():
+    event = notice(1, "现将补贴办法的施行日期调整为2027年8月1日。")
+    foreign = notice(0, f"《{B}》（以下简称补贴办法）已印发。")
+    for context in (
+        [],
+        [replace(foreign, document_id="another")],
+        [notice(0, foreign.content, attachment_id=9)],
+        [replace(foreign, metadata={**foreign.metadata, "document_version": 2})],
+    ):
+        assert GATE.assess(Q, [DIRECT, event, *context]).reason == "conflicting_evidence"
+    assert GATE.assess(Q, [DIRECT, event, foreign]).supported_chunk_ids == (A,)
+
+
+@pytest.mark.parametrize("policy", ["远山产业创新条例", "云岭绿色发展规定"])
+def test_plain_definition_and_unrelated_names(policy):
+    direct = hit("本" + policy[-2:] + START + "。", policy)
+    query = f"《{policy}》何时开始施行？"
+    for label in ("以下称", "简称为", "以下简称："):
+        definition = notice(0, f"{policy}({label}扶持新规)已公布。")
+        event = notice(1, "经研究决定将扶持新规（试行）的施行日期延期至2028年1月1日。")
+        assert GATE.assess(query, [direct, event, definition]).reason == "conflicting_evidence"
+        foreign = notice(1, "经研究决定将扶持新规实施细则的施行日期延期至2028年1月1日。")
+        assert GATE.assess(query, [direct, definition, foreign]).reason == "conflicting_evidence"
+        assert GATE.assess(
+            query, [direct, definition, foreign, hit("已印发。", "扶持新规实施细则")]
+        ).supported_chunk_ids == (policy,)
+
+
+@pytest.mark.parametrize("cause", ["鉴于", "由于"])
+@pytest.mark.parametrize("owner", [A, B])
+def test_causal_clause_changes_its_own_policy(cause, owner):
+    definition = notice(0, f"《{owner}》（以下简称扶持办法）已印发。")
+    for subject in (f"《{owner}》", "扶持办法", "“扶持办法”"):
+        event = notice(1, f"{cause}{subject}施行日期延期至2027年8月1日，特此通知。")
+        result = GATE.assess(Q, [DIRECT, definition, event])
+        if owner == A:
+            assert result.reason == "conflicting_evidence"
+        else:
+            assert result.supported_chunk_ids == (A,)
+    anchor = notice(1, "本通知于《扶持办法》施行之日起执行。")
+    assert GATE.assess(Q, [DIRECT, definition, anchor]).supported_chunk_ids == (A,)
+
+
+@pytest.mark.parametrize(
+    "target,other,alias",
+    [
+        (A, B, "补贴办法"),
+        ("海川人才引进实施细则", "西岭人才引进实施细则", "引才细则"),
+    ],
+)
+@pytest.mark.parametrize(
+    "verb",
+    [
+        "通报",
+        "告知",
+        "公示",
+        "批复",
+        "核准",
+        "转发",
+        "研究确定",
+        "认定",
+        "商定",
+        "核定",
+        "备案",
+        "提请",
+        "敬告",
+        "重新明确",
+        "同意将",
+        "会同有关部门将",
+        "发文明确",
+        "明确将",
+        "联合会商后公布",
+        "经集体审议确认",
+    ],
+)
+def test_declared_name_is_independent_of_predicate(target, other, alias, verb):
+    query = f"《{target}》何时开始施行？"
+    direct = hit("本" + target[-2:] + START + "。", target)
+    for owner in (target, other):
+        intro = f'《{owner}》（以下简称"{alias}"）已印发。'
+        for name in (alias, f"「{alias}」"):
+            text = f"现{verb}{name}施行日期调整为2026年9月1日。"
+            for chunks in ([notice(0, intro + text)], [notice(1, text), notice(0, intro)]):
+                result = GATE.assess(query, [direct, *chunks])
+                if owner == target:
+                    assert result.reason == "conflicting_evidence"
+                else:
+                    assert result.supported_chunk_ids == (target,)
+
+
+@pytest.mark.parametrize("suffix", ["申报指引", "操作规程", "配套工作手册", "实施细则"])
+def test_derivative_name_is_not_a_policy_event(suffix):
+    definition = notice(0, f"《{A}》（以下简称补贴办法）已印发。")
+    for name in ("补贴办法", "《补贴办法》"):
+        event = notice(1, f"现通报{name}{suffix}的施行日期调整为2028年1月1日。")
+        assert GATE.assess(Q, [DIRECT, event, definition]).reason == "conflicting_evidence"
+        assert GATE.assess(
+            Q, [DIRECT, event, definition, hit("已印发。", "补贴办法" + suffix)]
+        ).supported_chunk_ids == (A,)
+
+
+def test_title_shields_declared_substring_even_after_unknown_predicate():
+    definition = notice(0, f"《{A}》（以下简称补贴办法）已印发。")
+    event = notice(1, f"现公示{B}的施行日期调整为2028年1月1日。")
+    assert GATE.assess(
+        Q, [DIRECT, event, definition, hit("其他内容。", B)]
+    ).supported_chunk_ids == (A,)

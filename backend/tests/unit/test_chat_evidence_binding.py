@@ -37,7 +37,7 @@ def notice(index, content, **extra):
     ],
 )
 def test_intervening_topic_and_event(text, block):
-    decision = GATE.assess(Q, [notice(0, text), DIRECT])
+    decision = GATE.assess(Q, [notice(0, text), DIRECT, hit("已印发。", B)])
     assert decision.sufficient is not block
     assert decision.supported_chunk_ids == (() if block else (A,))
 
@@ -57,7 +57,7 @@ def test_intervening_topic_and_event(text, block):
 )
 def test_retrieval_rank_is_not_source_order(previous, block):
     source = hit(DIRECT.content, document_version=2)
-    pool = [notice(3, CHANGE), source, *previous]
+    pool = [notice(3, CHANGE), source, *previous, hit("已印发。", B)]
     for hits in (pool, pool[::-1]):
         result = GATE.assess(Q, hits)
         assert result.sufficient is not block
@@ -115,6 +115,9 @@ def test_title_does_not_override_more_recent_section():
     first = replace(notice(0, OTHER), title=title)
     second = replace(notice(1, CHANGE), title=title)
     assert GATE.assess(Q, [second, DIRECT, first]).supported_chunk_ids == (A,)
+    plain = replace(first, content=OTHER.replace("《", "").replace("》", ""))
+    assert GATE.assess(Q, [second, DIRECT, plain]).reason == "conflicting_evidence"
+    assert GATE.assess(Q, [second, DIRECT, first, hit("已印发。", B)]).supported_chunk_ids == (A,)
 
 
 def test_revision_within_original_invalidates_old_provision():

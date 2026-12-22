@@ -140,12 +140,115 @@ def _revision_object_cases():
     yield f"对于《{A}》申报材料，现作如下调整：申报截止日期延期至{NEW}。", False, False
 
 
+def _defined_object_cases():
+    # NEW-15: vary the notice's owner, never the question or the old-date citation.
+    for owner in (A, B):
+        for gap in ("", f"\n\n{PARA}\n\n一、"):
+            for definition, clause in (
+                ('"补贴办法"', f"现将补贴办法的施行日期调整为{NEW}。"),
+                ('"补贴办法"', f'现将"补贴办法"的施行日期调整为{NEW}。'),
+                ('"补贴办法"', f"现对补贴办法的施行日期作如下调整：延期至{NEW}。"),
+                ("补贴办法", f"经研究，把补贴办法施行日期推迟到{NEW}。"),
+                ("补贴办法", f"补贴办法施行日期延期至{NEW}。"),
+            ):
+                intro = f"《{owner}》（以下简称{definition}）已印发。"
+                yield intro + gap + clause, False, owner == A
+
+
+def _notice_title_cases():
+    for gap in ("", f"\n\n{PARA}\n\n一、"):
+        for owner in (A, B):
+            intro = f'《{owner}》（以下简称"补贴办法"）已印发。'
+            yield intro + gap + f"现通报补贴办法施行日期调整为{NEW}。", False, owner == A
+        intro = f"《{A}》（以下简称补贴办法）已印发。"
+        for suffix in ("申报指引", "操作规程"):
+            # A product-shaped suffix cannot establish an independent identity.
+            yield intro + gap + f"现将补贴办法{suffix}的施行日期调整为{NEW}。", False, True
+
+
+def _provision_cases():
+    # Combine an intervening modifier and a provision with a change of owner.
+    for gap in ("", f"\n\n{PARA}\n\n一、"):
+        for owner in (A, B):
+            intro = f'《{owner}》（以下简称"补贴办法"）已印发。'
+            for change in (
+                f"现将补贴办法第二十条规定的施行日期调整为{NEW}。",
+                f"现对本年度印发的补贴办法有关条款的施行日期作如下调整：延期至{NEW}。",
+            ):
+                yield intro + gap + change, False, owner == A
+            yield intro + gap + f"现将补贴办法申报指引施行日期调整为{NEW}。", False, owner == A
+
+
+def _parallel_cases():
+    for gap in ("", f"\n\n{PARA}\n\n一、"):
+        for order in ((A, B), (B, A)):
+            first, second = order
+            intro = f"《{first}》《{second}》（以下分别简称“晨光办法”“星河办法”）已印发。"
+            for alias, owner in zip(("晨光办法", "星河办法"), order, strict=True):
+                yield intro + gap + f"现将{alias}施行日期调整为{NEW}。", False, owner == A
+        ambiguous = f"《{A}》《{B}》（依次简称“新规”“新规”）已印发。"
+        yield ambiguous + gap + f"现将新规施行日期调整为{NEW}。", False, True
+
+
+def _linked_cases():
+    for name in (A, B):
+        yield f"对于《{name}》的施行日期，现调整为{NEW}。", False, name == A
+        yield f"鉴于《{name}》配套系统尚未建成，其施行日期延期至{NEW}。", False, name == A
+        yield f"《{name}》随本通知印发，自{NEW}起施行。", False, name == A
+        yield f"《{B}》施行日期调整为{NEW}，《{name}》同步调整。", False, name == A
+        intro = f"现对《{B}》作如下调整。"
+        yield intro + f"鉴于《{name}》配套系统尚未建成，其施行日期延期至{NEW}。", False, name == A
+        yield intro + f"《{name}》随本通知印发，自{NEW}起施行。", False, name == A
+    for kind in ("办法", "细则", "规定"):
+        yield f"现将《暂行管理{kind}》的施行日期调整为{NEW}。", False, True
+
+
+def _reference_cases():
+    for gap in ("", f"\n\n{PARA}\n\n"):
+        start = f"《{B}》施行日期调整为{NEW}。" + gap
+        yield start + f"《{A}》同步调整。", False, True
+        yield start + f"上述调整同时适用于《{A}》。", False, True
+        yield start + f"《{A}》施行日期保持不变。", False, False
+        yield start + f"《{A}》申报截止时间同步调整。", False, False
+        for target in (A, B):
+            clause = f"《{target}》执行中存在衔接问题，施行日期延期至{NEW}。"
+            yield OTHER + gap + clause, False, target == A
+    for name in (A, B):
+        yield f"鉴于《{name}》尚待完善，决定将其施行日期推迟至{NEW}。", False, name == A
+    for kind in ("办法", "规定"):
+        yield f"现将《有关{kind}》的施行日期调整为{NEW}。", False, True
+
+
+def _relation_cases():
+    event = f"《{B}》施行日期调整为{NEW}。"
+    third = "远山科技创新促进规定"
+    dependency = f"《{A}》的施行日期以《{third}》为准。"
+    sync = f"《{third}》与《{B}》同步施行。"
+    for gap in ("", f"\n\n{PARA}\n\n"):
+        yield dependency + gap + event, False, False
+        yield dependency + sync + gap + event, False, True
+        yield event + gap + sync + dependency, False, True
+        yield event + gap + f"《{A}》补贴金额为3000元，施行时间同步推后。", False, True
+        yield event + gap + f"《{A}》仍自{OLD}起施行。", False, False
+        yield event + gap + f"本次调整不涉及《{A}》。", False, False
+        yield f"《{A}》不受影响。" + gap + event + dependency + sync, False, True
+        yield event + gap + f"《{A}》具体安排另行研究。", False, True
+    yield f"鉴于《{B}》尚待完善，经研究，其施行日期推迟至{NEW}。", False, False
+
+
 CASES = [
     *_cases(),
     *_mixed_cases(),
     *_heading_and_reference_cases(),
     *_alias_cases(),
     *_revision_object_cases(),
+    *_defined_object_cases(),
+    *_notice_title_cases(),
+    *_provision_cases(),
+    *_parallel_cases(),
+    *_linked_cases(),
+    *_reference_cases(),
+    *_relation_cases(),
 ]
 matrix = pytest.mark.parametrize(
     "body,with_b,conflict",

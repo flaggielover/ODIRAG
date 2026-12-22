@@ -1,77 +1,39 @@
-"""Narrow policy commencement evidence for chat, without inferring current legal status."""
+"""Direct policy facts and the final veto on an unsafe commencement answer."""
 
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
-from enum import StrEnum
-from itertools import groupby
+from collections.abc import Sequence
 
 from app.policy_intelligence.extraction import (
     PolicyFactExtractor,
-    date_pattern,
     parse_calendar_date,
 )
-from app.policy_intelligence.identity import document_number_key, document_number_mentions
-from app.rag.policy_names import (
-    Identity,
-    Mention,
-    Role,
-    expand_notice_aliases,
-    matches,
-    mentions,
-    possible_alias,
+from app.rag.notice_events import notice_conflict
+from app.rag.notice_relations import EventOwner as EventOwner
+from app.rag.notice_scope import _NoticeScope as _NoticeScope
+from app.rag.timing_syntax import (
+    _ARTICLE,
+    _CALENDAR,
+    _CESSATION,
+    _CHANGE,
+    _CONDITION,
+    _EVENT,
+    _EVENT_FIELD,
+    _FIELD,
+    _INCIDENTAL,
+    _NAMED,
+    _OTHER,
+    _RANGE,
+    _RELATIVE,
+    _SELF,
+    _STOP,
+    _UNKNOWN,
+    _WHEN,
 )
+from app.rag.timing_syntax import Timing as Timing
+from app.rag.timing_syntax import TimingKind as TimingKind
 from app.retrieval import RetrievalHit
-
-
-class TimingKind(StrEnum):
-    ABSOLUTE = "absolute"
-    RELATIVE = "relative"
-    INTERVAL = "interval"
-    CONDITIONAL = "conditional"
-    UNKNOWN = "unknown"
-
-
-@dataclass(frozen=True)
-class Timing:
-    kind: TimingKind
-    quote: str = ""
-    values: tuple[str, ...] = ()
-
-    @property
-    def supported(self) -> bool:
-        return self.kind in {TimingKind.ABSOLUTE, TimingKind.RELATIVE, TimingKind.INTERVAL}
-
-
-_UNKNOWN = Timing(TimingKind.UNKNOWN)
-_EVENT = re.compile(r"施行|生效|实行|执行|实施")
-_EVENT_FIELD = re.compile(r"(?:施行|实施|生效|执行|实行)(?:日期|时间|期限)")
-_WHEN = re.compile(r"什么时候|何时|日期|时间|哪天|哪日|期限|从何时")
-_STOP = re.compile(
-    r"不(?:再|予)?(?:施行|实施|执行|生效)|停止|中止|暂缓|暂不|尚不|暂停|延期|推迟|延后|并非|不自|不是自|不再|不予|原定|废止|失效|撤销|作废|尚未|待定|草案|征求意见|拟自"
-)
-_CONDITION = re.compile(
-    r"须经|经.{0,16}(?:批准|同意)|批准后|通过后|同意后|备案后|满足|条件下|前提下|待.+后|如若|若|方可|视.+而定"
-)
-_OTHER = re.compile(
-    r"旧|历史|上版|上一版|原(?:有|来)?(?:办法|规定|政策|文件|条例)|此前|曾于|项目|活动|申报|工程|试点|事项|附件"
-)
-_SELF = re.compile(
-    r"本(?:实施)?(?:办法|规定|细则|通知|方案|标准|意见|条例|决定|公告|指南|措施|规范|制度|政策|文件|规则)"
-)
-_RELATIVE = re.compile(
-    r"自(?:印发|发布|公布)(?:或(?:印发|发布|公布))?之日起(?:[0-9一二三四五六七八九十百]+日后)?(?:正式)?(?:施行|实施|执行|实行|生效)"
-)
-_RANGE = re.compile(
-    rf"(?:施行期限|施行期|执行期限|实施期限)(?:为|是|[:：])?自?"
-    rf"(?P<start>{date_pattern('start',iso=True)})起?至(?P<end>{date_pattern('end',iso=True)})止?"
-)
-_FIELD = re.compile(
-    rf"(?:施行|实施|执行|实行|生效)(?:日期|时间)(?:为|是|[:：])?(?P<day>{date_pattern(iso=True)})"
-)
-_CALENDAR = re.compile(date_pattern(iso=True))
 
 
 def asks_effective_date(question: str) -> bool:
@@ -90,16 +52,6 @@ def _subject_clause(sentence: str, title: str) -> str | None:
     if _OTHER.search(clause) or "《" in clause:
         return None
     return clause
-
-
-_ARTICLE = re.compile(r"^第[一二三四五六七八九十百零〇0-9]+条")
-_NAMED = re.compile(r"《([^》]+)》")
-_CESSATION = re.compile(r"废止|失效|作废|撤销|暂缓|延期|延后|推迟|暂停|中止|延至|顺延")
-_INCIDENTAL = re.compile(
-    r"截止|截至|申请期限|受理|补贴资格|申请资格|申报|项目|活动|处罚|期限届满|期满"
-)
-_CHANGE = re.compile(r"改为|调整|变更|修改|修订|顺延|改至|更正")
-_RELATED_TITLE = re.compile(r"关于|通知|解释|修订|延期|废止|决定|解读")
 
 
 def introductory_subject(hit: RetrievalHit) -> str | None:
@@ -169,310 +121,6 @@ def policy_timing(hit: RetrievalHit) -> Timing:
     return found[0]
 
 
-def _changes_event(part: str, timing: Timing) -> bool:
-    if _INCIDENTAL.search(part) and not re.search(r"施行|生效", part):
-        return False
-    if _CESSATION.search(part):
-        return True
-    if not _EVENT.search(part):
-        return False
-    if _STOP.search(part) or _CONDITION.search(part) or _CHANGE.search(part):
-        return True
-    days = [parse_calendar_date(m[0]) for m in _CALENDAR.finditer(part)]
-    return any(d and d.isoformat() not in timing.values for d in days)
-
-
-def _compatible_target(notice: RetrievalHit, target: RetrievalHit) -> bool:
-    """Only target-specific metadata can disambiguate a notice from another version."""
-    number = document_number_key(target.metadata.get("document_number"))
-    referenced = document_number_key(notice.metadata.get("target_document_number"))
-    if number and referenced and number != referenced:
-        return False
-    for key in ("jurisdiction", "document_version"):
-        target_value = target.metadata.get(key)
-        notice_value = notice.metadata.get("target_" + key)
-        if target_value and notice_value and str(target_value) != str(notice_value):
-            return False
-    return True
-
-
-_ITEM = re.compile(
-    r"^(?:第?[一二三四五六七八九十\d]+[、.项条]|[（(][一二三四五六七八九十\d]+[）)])"
-)
-# A temporal subordinate clause can end without punctuation. Its subject
-# cannot claim the predicate that follows, even if the latter has no name.
-_TEMPORAL_END = re.compile(
-    r"((?:施行|实施|生效|执行|实行|废止|失效)(?:之日|之|以)?[前后])(?=[^，,])"
-)
-_BACKGROUND = re.compile(r"请|对照|不同|区别|参阅|参见|详见|配合|衔接|复印件|附件|供参考")
-_OTHER_DATE = re.compile(r"申请|报名|报送|提交|材料|发布|印发|公布|到期|届满|有效期|审核|办理")
-
-
-def _date_gloss(part: str) -> bool:
-    """An appositive calendar date has no independent subject or deadline."""
-    day = _CALENDAR.search(part)
-    if not day or _INCIDENTAL.search(part) or _OTHER_DATE.search(part):
-        return False
-    if _EVENT.search(part) or list(mentions(part)):
-        return False
-    return part[day.end() :] in {"", "起", "起算", "开始"}
-
-
-def _event_clauses(sentence: str) -> Iterator[str]:
-    """Keep a trailing date with its predicate, before any owner is resolved."""
-    sentence = _TEMPORAL_END.sub(r"\1，", sentence)
-    pending = ""
-    for part in re.split(r"[，,]|[：:](?![0-9〇○零一二三四五六七八九]{4})", sentence):
-        if not part:
-            continue
-        if _EVENT.search(pending) and _date_gloss(part):
-            pending += "，" + part
-            continue
-        if pending:
-            yield pending
-        pending = part
-    if pending:
-        yield pending
-
-
-def _notice_group(hit: RetrievalHit) -> tuple[object, ...]:
-    return (
-        hit.document_id,
-        hit.title,
-        hit.metadata.get("document_version"),
-        hit.metadata.get("attachment_id"),
-    )
-
-
-def _position(hit: RetrievalHit) -> int | None:
-    index = hit.metadata.get("chunk_index")
-    return index if type(index) is int and index >= 0 else None
-
-
-def _parts(content: str) -> Iterator[str]:
-    for raw in re.split(r"[。；;！？\n]", re.sub(r"[ \t\r]+", "", content)):
-        if raw:
-            yield _ITEM.sub("", raw)
-
-
-class _Binding(StrEnum):
-    TARGET = "target"
-    OTHER = "other"
-    UNCERTAIN = "uncertain"
-    NEUTRAL = "neutral"
-    REFERENCE = "reference"
-
-    @property
-    def confirmed(self) -> bool:
-        return self in {_Binding.TARGET, _Binding.OTHER}
-
-
-def _reference_binding(part: str, refs: list[Mention]) -> _Binding:
-    """Ignore the anchor's own event, but preserve a separate date assertion."""
-    if _EVENT_FIELD.search(part) or len(_EVENT.findall(part)) > 1:
-        return _Binding.NEUTRAL
-    if all(r.role is Role.BASIS for r in refs):
-        return _Binding.REFERENCE
-    return _Binding.NEUTRAL
-
-
-@dataclass(frozen=True)
-class _NoticeScope:
-    target: RetrievalHit
-    titles: frozenset[str]
-
-    def clauses(self, sentence: str) -> Iterator[tuple[str, _Binding, bool]]:
-        """Only confirmed headings can switch away from a potential conflict."""
-        for part in _event_clauses(sentence):
-            refs = list(mentions(part, self.titles))
-            targets = [r for r in refs if r.role in {Role.HEADING, Role.REVISION_TARGET}]
-            owner = self._clause_owner(part, refs, targets)
-            # An unfamiliar frame around the actual target need not prove a
-            # new section to veto its old date. Never infer a foreign section
-            # this way, or treat an instruction to read a policy as its event.
-            if self._candidate(part, refs, owner):
-                yield part, _Binding.TARGET, True
-            else:
-                yield part, owner, bool(targets) and owner.confirmed
-
-    def _candidate(self, part: str, refs: list[Mention], owner: _Binding) -> bool:
-        if owner is _Binding.OTHER or _BACKGROUND.search(part):
-            return False
-        return any(self._refers_to_target(r) for r in refs)
-
-    def _clause_owner(self, part: str, refs: list[Mention], targets: list[Mention]) -> _Binding:
-        subjects = targets or [r for r in refs if r.role is Role.SUBJECT]
-        if refs and not subjects:
-            return _reference_binding(part, refs)
-        # A document number can distinguish two editions with the same title.
-        if numbered := self._by_number(part):
-            return numbered
-        owner = self._by_title(part, subjects, any(r.role is Role.BASIS for r in refs))
-        if owner is not _Binding.OTHER:
-            return owner
-        # A foreign event can exclude the current topic only when it is
-        # the sole subject. An unresolved second noun may be an anaphor.
-        if any(self._refers_to_target(r) for r in refs):
-            return _Binding.UNCERTAIN
-        if not targets and (len(subjects) != 1 or len(_EVENT.findall(_NAMED.sub("", part))) > 1):
-            return _Binding.UNCERTAIN
-        return owner
-
-    def _refers_to_target(self, ref: Mention) -> bool:
-        return ref.role is not Role.BASIS and (
-            matches(ref.name, self.target.title) or self._possible_target(ref.name)
-        )
-
-    def names_target(self, title: str) -> bool:
-        refs = list(mentions(title, self.titles))
-        names = [r for r in refs if r.role is not Role.BASIS]
-        owner = self._by_number(title) or self._by_title(title, names, len(names) != len(refs))
-        return owner is _Binding.TARGET
-
-    def _by_number(self, part: str) -> _Binding | None:
-        number = document_number_key(self.target.metadata.get("document_number"))
-        keys = {m.key for m in document_number_mentions(part) if m.key}
-        if number and keys:
-            return _Binding.TARGET if number in keys else _Binding.OTHER
-        return None
-
-    def _possible_target(self, name: str) -> bool:
-        if name in self.titles:
-            return False
-        # Plain names may be glued to the preceding predicate. Recover only
-        # evidence-anchored suffixes, without widening generated-answer aliases.
-        title = self.target.title
-        start = name.rfind(title[:2])
-        if start < 0:
-            return False
-        suffix = name[start:]
-        return matches(suffix, title) or possible_alias(suffix, title)
-
-    def _by_title(self, part: str, subjects: Sequence[Mention], basis: bool) -> _Binding:
-        names = [r.name for r in subjects if r.identity is Identity.ENTITY]
-        if any(self._possible_target(r.name) for r in subjects):
-            return _Binding.TARGET
-        if names:
-            owns = any(matches(name, self.target.title) for name in names)
-            return _Binding.TARGET if owns else _Binding.OTHER
-        if not basis and self.target.title in _NAMED.sub("", part):
-            derivative = re.search(
-                re.escape(self.target.title) + r"(?:实施细则|配套办法|指南|附件)", part
-            )
-            return _Binding.OTHER if derivative else _Binding.TARGET
-        if subjects:
-            return _Binding.UNCERTAIN
-        return _Binding.NEUTRAL
-
-
-def _last_intro(content: str, scope: _NoticeScope) -> bool | None:
-    last = None
-    for sentence in _parts(content):
-        for _, owner, opens_section in scope.clauses(sentence):
-            if opens_section:
-                last = owner is _Binding.TARGET
-    return last
-
-
-def _prior_chunks(
-    notice: RetrievalHit, scope: _NoticeScope, context: Sequence[RetrievalHit]
-) -> Iterator[tuple[int, RetrievalHit]]:
-    """Read the most recent introduction in source order, independent of retrieval rank.
-
-    Legacy snapshots may lack offsets. A possible association can only veto
-    a date. No inferred link can establish a replacement date.
-    """
-    index = _position(notice)
-    for other in context:
-        if other.chunk_id == notice.chunk_id or _notice_group(other) != _notice_group(notice):
-            continue
-        pos = _position(other)
-        if index is not None and pos is not None and pos >= index:
-            continue
-        if not _compatible_target(other, scope.target):
-            continue
-        yield pos if pos is not None else -1, other
-
-
-def _notice_context(
-    notice: RetrievalHit, scope: _NoticeScope, context: Sequence[RetrievalHit]
-) -> tuple[bool | None, str]:
-    """Carry definitions only across strictly ordered chunks of the same source."""
-    index = _position(notice)
-    topics: list[tuple[int, bool]] = []
-    aliases: dict[str, str] = {}
-    prior = sorted(_prior_chunks(notice, scope, context), key=lambda item: item[0])
-    for pos, group in groupby(prior, key=lambda item: item[0]):
-        chunks = list(group)
-        ordered = index is not None and pos >= 0 and len(chunks) == 1
-        for _, hit in chunks:
-            content = expand_notice_aliases(hit.content, scope.titles, aliases if ordered else {})
-            if (owner := _last_intro(content, scope)) is not None:
-                topics.append((pos, owner))
-    return _latest_topic(topics, index), expand_notice_aliases(
-        notice.content, scope.titles, aliases
-    )
-
-
-def _latest_topic(topics: list[tuple[int, bool]], index: int | None) -> bool | None:
-    """Ties or absent offsets cannot prove a switch away from the target."""
-    if not topics:
-        return None
-    if index is None or any(pos < 0 for pos, _ in topics):
-        return any(bound for _, bound in topics)
-    latest = max(pos for pos, _ in topics)
-    return any(bound for pos, bound in topics if pos == latest)
-
-
-def _resumes_topic(part: str, owner: _Binding) -> bool:
-    # Ellipsis, unfamiliar anaphors and uncertain names may veto a stale
-    # date. They never establish a replacement date or a new section.
-    if _SELF.match(part) and not part.startswith("本办法"):
-        return False
-    return bool(owner is _Binding.UNCERTAIN or _EVENT.search(part))
-
-
-def _notice_parts(content: str, scope: _NoticeScope, named: bool, topic: bool) -> Iterator[str]:
-    """Distinguish a standing topic from the subject of an individual assertion."""
-    for sentence in _parts(content):
-        bound = named
-        for part, owner, opens_section in scope.clauses(sentence):
-            if opens_section:
-                topic = owner is _Binding.TARGET
-                named = False
-            if owner.confirmed:
-                bound = owner is _Binding.TARGET
-            elif owner is _Binding.REFERENCE:
-                continue
-            elif _resumes_topic(part, owner):
-                bound = topic
-            elif _SELF.match(part):
-                bound = False
-            if _INCIDENTAL.search(part) and not _EVENT.search(part):
-                bound = False
-            if bound:
-                yield part
-
-
-def _notice_conflicts(
-    notice: RetrievalHit, target: RetrievalHit, timing: Timing, context: Sequence[RetrievalHit]
-) -> bool:
-    """Related evidence may veto an answer but cannot supply a replacement date."""
-    if not _compatible_target(notice, target):
-        return False
-    title = notice.title
-    scope = _NoticeScope(target, frozenset(h.title for h in context))
-    named = bool(_RELATED_TITLE.search(title) and scope.names_target(title))
-    if named and _changes_event(title.replace(target.title, ""), timing):
-        return True
-    prior, content = _notice_context(notice, scope, context)
-    topic = named if prior is None else prior
-    return any(
-        _changes_event(part.replace(target.title, ""), timing)
-        for part in _notice_parts(content, scope, named and prior is None, topic)
-    )
-
-
 def timing_conflict(pool: Sequence[RetrievalHit], context: Sequence[RetrievalHit]) -> bool:
     """Check the complete retrieved context before restricting support to direct facts."""
     facts = [(h, policy_timing(h)) for h in pool]
@@ -481,12 +129,7 @@ def timing_conflict(pool: Sequence[RetrievalHit], context: Sequence[RetrievalHit
     direct = [(h, t) for h, t in facts if t.supported]
     if len({t.values for _, t in direct}) > 1:
         return True
-    return any(
-        _notice_conflicts(other, h, t, context)
-        for h, t in direct
-        for other in context
-        if other.document_id != h.document_id
-    )
+    return any(notice_conflict(h, t, context) for h, t in direct)
 
 
 def _provision(sentence: str, hit: RetrievalHit) -> Timing | None:
