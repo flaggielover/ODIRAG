@@ -15,6 +15,8 @@ from typing import Any
 
 import structlog
 from sqlalchemy import inspect
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.evaluation import (
@@ -501,13 +503,38 @@ class EvaluationApplicationService:
         _prune_unpublished_executions(self.artifact_root / str(run_id), keep=token)
         return run
 
+    async def _renew_heartbeat(self, run_id: int, token: str) -> None:
+        async with AsyncSession(self.repository.session.bind) as session:
+            if not await EvaluationRepository(session).renew_lease(run_id, token=token):
+                raise EvaluationLeaseLostError(f"evaluation run {run_id} lost its lease")
+            await session.commit()
+
     async def _heartbeat(self, run_id: int, token: str) -> None:
+        # A zero-row update is definitive. A failed connection is inconclusive.
+        # Use the *start* of the last confirmed renewal, never the time of a
+        # failed attempt, to bound both backoff and a hung DB checkout/commit.
+        clock = asyncio.get_running_loop().time
+        interval = min(60.0, self.stale_after_seconds / 3)
+        deadline = clock() + self.stale_after_seconds
+        delay = interval
         while True:
-            await asyncio.sleep(min(60.0, self.stale_after_seconds / 3))
-            async with AsyncSession(self.repository.session.bind) as session:
-                if not await EvaluationRepository(session).renew_lease(run_id, token=token):
-                    raise EvaluationLeaseLostError(f"evaluation run {run_id} lost its lease")
-                await session.commit()
+            try:
+                async with asyncio.timeout_at(deadline):
+                    await asyncio.sleep(delay)
+                    started = clock()
+                    if started >= deadline:
+                        raise TimeoutError
+                    await self._renew_heartbeat(run_id, token)
+            except (DBAPIError, PoolTimeout, OSError) as exc:
+                if clock() >= deadline:
+                    raise EvaluationLeaseLostError("heartbeat renewal deadline elapsed") from exc
+                _logger.warning(
+                    "evaluation_heartbeat_deferred", run_id=run_id, error_type=type(exc).__name__
+                )
+                delay = min(1.0, interval / 2)
+            else:
+                deadline = started + self.stale_after_seconds
+                delay = interval
 
     async def _run_with_heartbeat(
         self,

@@ -190,3 +190,56 @@ async def test_failure_between_progress_flush_and_commit_rolls_back_both(
     assert (run.status, run.completed_question_count, run.failed_question_count) == ("failed", 0, 0)
     async with app.state.database.session_factory() as session:
         assert (await session.scalars(select(EvaluationQuestionResult))).all() == []
+
+
+@pytest.mark.parametrize("failure", ["once", "offline", "hang"])
+async def test_heartbeat_database_fault_is_bounded_by_lease(
+    app, client, auth_headers, monkeypatch, failure
+):
+    from sqlalchemy.exc import OperationalError
+
+    from app.repositories.evaluation import EvaluationRepository
+
+    questions = _questions(await _index_documents(app, client, auth_headers))
+    run_id = await _queued_run(app, questions, "heartbeat-db")
+    started, restored, cancelled = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    renew = EvaluationRepository.renew_lease
+    answer = ChatService.answer
+    attempts = []
+
+    async def inject(self, *args, **kwargs):
+        if started.is_set() and not restored.is_set():
+            attempts.append(asyncio.get_running_loop().time())
+            if failure == "hang":
+                await asyncio.Event().wait()
+            if failure == "offline" or len(attempts) == 1:
+                raise OperationalError("renew", {}, ConnectionResetError())
+            ok = await renew(self, *args, **kwargs)
+            restored.set()
+            return ok
+        return await renew(self, *args, **kwargs)
+
+    async def block(self, *args, **kwargs):
+        started.set()
+        try:
+            await restored.wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+        return await answer(self, *args, **kwargs)
+
+    monkeypatch.setattr(EvaluationRepository, "renew_lease", inject)
+    monkeypatch.setattr(ChatService, "answer", block)
+    async with app.state.database.session_factory() as session, asyncio.timeout(5):
+        service = build_evaluation_service(session, app.state.settings, app.state.runtime)
+        service.stale_after_seconds = 1
+        if failure == "once":
+            result = await service.resume(run_id)
+            assert result.completed_question_count == 2 and not cancelled.is_set()
+            assert len(attempts) == 2
+        else:
+            with pytest.raises(EvaluationLeaseLostError):
+                await service.resume(run_id)
+            assert cancelled.is_set()
+            assert len(attempts) == 1 if failure == "hang" else 2 <= len(attempts) <= 5
+            assert (await _load(app, run_id)).completed_question_count == 0
