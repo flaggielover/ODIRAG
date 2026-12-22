@@ -112,3 +112,26 @@ async def test_interleaved_requests_keep_primary_and_shadow_results_separate():
         assert trace.trace_id == result.trace_id and trace.refusal is result.refusal
         payload = trace.evidence_decision_json["shadow_verification"]
         assert payload["primary"]["accepted"] is not result.refusal
+
+
+async def test_constrained_verifier_receives_only_the_visible_quote():
+    title = "晨光企业补贴办法"
+    provision = "本办法自2026年3月1日起施行。"
+    body = provision + "另有一项未展示的规定，资金使用须经审核。" * 36
+    service = await _service(
+        AnswerResult(answer=provision, cited_chunk_ids=["chunk-1"]),
+        documents=[("chunk-1", body, title, "https://example.gov/policy")],
+    )
+    received = []
+    original = service.answer_verifier
+
+    class Capture:
+        async def verify(self, request):
+            received.extend(hit.content for hit in request.cited_hits)
+            return await original.verify(request)
+
+    service.answer_verifier = Capture()
+    result = await service.answer(f"《{title}》何时施行？")
+    assert not result.refusal and len(result.citations) == 1
+    assert received == [result.citations[0].quote]
+    assert "2026年3月1日" in received[0] and "未展示" not in received[0]
