@@ -6,7 +6,7 @@ import re
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
-from itertools import chain, groupby
+from itertools import groupby
 
 from app.policy_intelligence.extraction import (
     PolicyFactExtractor,
@@ -26,7 +26,15 @@ from app.rag.policy_names import (
     mentions,
     outside_instruments,
     possible_alias,
+    pronoun_object,
     subject_position,
+)
+from app.rag.policy_terms import (
+    CONTACT_FIELDS,
+    MONEY_EVIDENCE,
+    MONEY_FIELDS,
+    PERCENT_EVIDENCE,
+    PERCENT_FIELDS,
 )
 from app.retrieval import RetrievalHit
 
@@ -321,6 +329,18 @@ class _NoticeScope:
                 self.weak_link = True
             yield part, owner, opens
 
+    def local_target(self, part: str, owner: EventOwner | None) -> bool:
+        """Distinguish a local subject from a basis or an introductory comparison."""
+        if owner is None or not owner.blocks_old_date:
+            return False
+        for ref in mentions(part, self.names.titles):
+            if not self._refers_to_target(ref):
+                continue
+            before = part.partition(ref.name)[0]
+            if not _BACKGROUND.search(_NAMED.sub("", before)):
+                return True
+        return False
+
     def antecedent(self, previous: str, part: str) -> EventOwner:
         """Resolve a local reference only when a single title governs both clauses."""
         if self.weak_link or not _subjectless_date(part):
@@ -518,9 +538,11 @@ def _complete_subject(name: str, part: str) -> bool:
 
 
 def _subjectless_date(part: str) -> bool:
-    field = part.startswith("其") and _EVENT_FIELD.match(part, 1)
+    field = _EVENT_FIELD.search(part)
+    if field and pronoun_object(part[: field.start()]):
+        return not list(mentions(part[field.start() :]))
     day = _CALENDAR.match(part.removeprefix("自"))
-    return bool((field or day) and _EVENT.search(part) and not list(mentions(part)))
+    return bool(day and _EVENT.search(part) and not list(mentions(part)))
 
 
 def _unique_mention(refs: list[Mention], title: str) -> bool:
@@ -548,6 +570,9 @@ def _dependent_subjects(part: str, refs: list[Mention]) -> list[Mention]:
 
 def _event_mentions(part: str, titles: frozenset[str]) -> list[Mention]:
     refs = list(mentions(part, titles))
+    if _subjectless_date(part):
+        # A disposition frame may itself end in a document kind (决定).
+        return []
     # A date field followed by a postponement has the same subject as
     # a revision, even with a scope or article between subject and field.
     if _notice_dependency(part):
@@ -604,7 +629,7 @@ def _unparsed_change(part: str, refs: Sequence[Mention]) -> bool:
         part[: field.start()].removesuffix("后")
     ):
         return False
-    if part[: field.start()] == "其":
+    if pronoun_object(part[: field.start()]):
         return False
     if all(r.role is Role.MENTION for r in refs):
         return True
@@ -692,17 +717,6 @@ def _single_event(part: str, subjects: Sequence[Mention], owners: dict[str, str]
     )
 
 
-def _last_intro(content: str, scope: _NoticeScope) -> tuple[EventOwner | None, _Clause]:
-    last = None
-    tail = _Clause()
-    for sentence in _parts(content):
-        for part, owner, opens_section in scope.clauses(sentence):
-            tail = _Clause(part, owner)
-            if opens_section:
-                last = owner
-    return last, tail if content.endswith(("，", ",")) else _Clause()
-
-
 def _prior_chunks(
     notice: RetrievalHit, scope: _NoticeScope, context: Sequence[RetrievalHit]
 ) -> Iterator[tuple[int, RetrievalHit]]:
@@ -724,14 +738,15 @@ def _prior_chunks(
 
 
 def _notice_context(
-    notice: RetrievalHit, scope: _NoticeScope, context: Sequence[RetrievalHit]
-) -> tuple[EventOwner | None, Iterator[str], _Clause]:
+    notice: RetrievalHit, scope: _NoticeScope, context: Sequence[RetrievalHit], timing: Timing
+) -> _NoticeEvents:
     """Carry definitions only across strictly ordered chunks of the same source."""
     index = _position(notice)
-    continuation = _Clause()
+    events = _NoticeEvents()
     topics: list[tuple[int, EventOwner]] = []
     if notice.metadata.get("attachment_id") is None:
         scope.names.expand(notice.title)
+    last_pos = None
     prior = sorted(_prior_chunks(notice, scope, context), key=lambda item: item[0])
     for pos, group in groupby(prior, key=lambda item: item[0]):
         chunks = list(group)
@@ -740,16 +755,19 @@ def _notice_context(
             local = (
                 scope if ordered else _NoticeScope(scope.target, NoticeNames(scope.names.titles))
             )
-            last = None
+            prefix = events if ordered else _NoticeEvents()
+            prefix.resume(last_pos, pos)
             for content in local.names.segments(hit.content, pos if ordered else None):
-                intro, tail = _last_intro(content, local)
-                last = intro or last
-                # Do not carry a partial sentence across a gap, tie or boundary.
-                if ordered and index == pos + 1:
-                    continuation = tail
-            if last is not None:
-                topics.append((pos, last))
-    return _latest_topic(topics, index), scope.names.segments(notice.content, index), continuation
+                prefix.read(content, local, timing)
+            if prefix.topic is not None:
+                topics.append((pos, prefix.topic))
+            # A recalled change can only veto a later date. Positive
+            # antecedent evidence requires unambiguous, adjacent chunks.
+            events.changed |= prefix.changed
+        last_pos = pos if ordered else None
+    events.resume(last_pos, index)
+    events.topic = _latest_topic(topics, index)
+    return events
 
 
 def _latest_topic(topics: list[tuple[int, EventOwner]], index: int | None) -> EventOwner | None:
@@ -787,8 +805,8 @@ class _Clause:
             return self.owner or EventOwner.UNCERTAIN
         if not _ellipsis(part, self.text):
             return None
-        # An older section cannot exclude the object just named before
-        # a pronoun or an elided commencement. Conflicting links only veto.
+        # The immediately preceding subject can still veto an older section
+        # even when it introduced an ancillary field rather than a new topic.
         if self.owner is not None and self.owner.blocks_old_date and _subjectless_date(part):
             return EventOwner.UNCERTAIN
         if topic is not None:
@@ -798,20 +816,76 @@ class _Clause:
         return EventOwner.UNCERTAIN if scope.weak_link else None
 
 
-def _notice_parts(
-    content: Iterator[str], scope: _NoticeScope, topic: EventOwner | None, previous: _Clause
-) -> Iterator[tuple[str, bool]]:
-    """Resolve ellipsis from the local topic before applying the three-way veto."""
-    for sentence in chain.from_iterable(map(_parts, content)):
-        for part, owner, opens_section in scope.clauses(sentence):
-            if opens_section:
-                topic = owner
-            inherited = previous.supplies_field(part)
-            bound = owner or previous.implicit_owner(part, scope, topic, inherited)
-            previous = _Clause(part, bound)
-            if _bound_change(bound, part):
-                yield part, inherited
-        previous = _Clause()
+_NEGATED_CHANGE = re.compile(rf"不(?:作|予)?(?:{_CHANGE.pattern})$")
+_UNCHANGED = re.compile(rf"(?:不变|继续(?:{_EVENT.pattern}))$")
+_OTHER_FIELDS = MONEY_FIELDS + PERCENT_FIELDS + CONTACT_FIELDS
+
+
+def _separate_disposition(body: str, timing: Timing) -> bool:
+    """A distinct field or affirmative preservation ends implicit date sharing."""
+    if _UNCHANGED.search(body) or _NEGATED_CHANGE.search(body):
+        return True
+    if _EVENT_FIELD.search(body):
+        return bool(_CALENDAR.search(body)) and not _changes_event(body, timing)
+    return bool(
+        _INCIDENTAL.search(body)
+        or _OTHER_DATE.fullmatch(body.removeprefix("已"))
+        or (_OTHER_DATE.search(body) and (_WHEN.search(body) or _CALENDAR.search(body)))
+        or MONEY_EVIDENCE.search(body)
+        or PERCENT_EVIDENCE.search(body)
+        or any(term in body for term in _OTHER_FIELDS)
+    )
+
+
+@dataclass
+class _NoticeEvents:
+    """State within a notice, version and attachment, in source order.
+
+    A sentence boundary ends local ellipsis, not the possibility that a
+    later policy shares the change. No new date or evidence is inherited.
+    """
+
+    topic: EventOwner | None = None
+    previous: _Clause = _Clause()
+    changed: bool = False
+
+    def resume(self, last: int | None, index: int | None) -> None:
+        if last is None or index != last + 1:
+            self.previous = _Clause()
+
+    def read(self, content: str, scope: _NoticeScope, timing: Timing) -> bool:
+        conflict = False
+        for i, sentence in enumerate(_parts(content)):
+            if i:
+                self.previous = _Clause()
+            for part, owner, opens in scope.clauses(sentence):
+                conflict |= self._observe(part, owner, opens, scope, timing)
+        if not content.endswith(("，", ",")):
+            self.previous = _Clause()
+        return conflict
+
+    def _observe(
+        self, part: str, owner: EventOwner | None, opens: bool, scope: _NoticeScope, timing: Timing
+    ) -> bool:
+        body = _NAMED.sub("", part).replace(scope.target.title, "")
+        local = scope.local_target(part, owner)
+        separate = _separate_disposition(body, timing)
+        if opens or (local and not separate):
+            self.topic = owner
+        inherited = self.previous.supplies_field(part) and not separate
+        bound = owner or self.previous.implicit_owner(part, scope, self.topic, inherited)
+        self.previous = _Clause(part, bound)
+        # A later subject need not repeat either the field or the verb.
+        # Treat a plausible link as a veto, never as a positive assignment.
+        linked = self.changed and local and not separate
+        # Remove only a terminal preservation predicate. Earlier changes
+        # and conflicting explicit dates in the same clause still count.
+        changed = _changes_event(
+            _NEGATED_CHANGE.sub("", body), timing, inherited_field=inherited
+        ) or _notice_dependency(part)
+        if changed and bound is not None and (inherited or _EVENT.search(body)):
+            self.changed = True
+        return linked or (changed and _bound_change(bound, part))
 
 
 def _ellipsis(part: str, previous: str) -> bool:
@@ -852,14 +926,11 @@ def _notice_conflicts(
         and _changes_event(title.replace(target.title, ""), timing)
     ):
         return True
-    prior, content, previous = _notice_context(notice, scope, context)
-    topic = named if prior is None else prior
+    events = _notice_context(notice, scope, context, timing)
+    events.topic = events.topic or named
     return any(
-        _changes_event(
-            _NAMED.sub("", part).replace(target.title, ""), timing, inherited_field=inherited
-        )
-        or _notice_dependency(part)
-        for part, inherited in _notice_parts(content, scope, topic, previous)
+        events.read(segment, scope, timing)
+        for segment in scope.names.segments(notice.content, _position(notice))
     )
 
 

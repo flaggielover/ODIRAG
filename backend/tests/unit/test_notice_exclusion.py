@@ -352,3 +352,68 @@ def test_composing_document_form_and_function_does_not_create_a_distinct_topic()
         name = prefix + function + kind
         assert _owner(_scope(), f"现将《{name}》" + EVENT).blocks_old_date
         assert _owner(_scope(), f"现将《远山生态补偿{name}》" + EVENT) is EventOwner.OTHER
+
+
+@pytest.mark.parametrize("boundary", ["。", "；", "，", "\n\n", "。\n一、"])
+def test_reference_to_change_does_not_require_a_repeated_field_or_predicate(boundary):
+    disposition = f"《{B}》的生效时间变更为2026年10月1日"
+    for form, target in product(
+        ("《{}》同步调整", "上述调整同时适用于《{}》", "《{}》亦同", "《{}》照此办理"),
+        (A, B),
+    ):
+        body = disposition + boundary + form.format(target) + "。"
+        decision = GATE.assess(Q, [DIRECT, notice(0, body)])
+        assert decision.sufficient == (target == B), body
+
+
+def test_change_history_follows_order_but_not_version_document_or_attachment():
+    first = notice(0, f"现对《{B}》作如下调整。")
+    date = notice(1, "施行日期延期至2026年9月1日。")
+    target = notice(5, f"《{A}》按前项办理。")
+    for end in (
+        target,
+        replace(target, metadata={**target.metadata, "attachment_id": "annex"}),
+        replace(target, metadata={**target.metadata, "document_version": 4}),
+        replace(target, document_id="unrelated"),
+    ):
+        pool = [DIRECT, first, date, notice(2, "请各地认真做好宣传工作。"), end]
+        for ranked in (pool, pool[::-1]):
+            decision = GATE.assess(Q, ranked)
+            assert decision.sufficient == (end is not target)
+    assert GATE.assess(
+        Q, [DIRECT, notice(0, target.content), notice(1, first.content), notice(2, date.content)]
+    ).sufficient
+
+
+@pytest.mark.parametrize("frame", ["", "决定将", "经研究决定将", "现将", "现决定将", "拟将"])
+def test_pronoun_reference_depends_on_identity_not_the_disposition_frame(frame):
+    for policy, gap in product((A, B), (False, True)):
+        lead = f"鉴于《{policy}》尚待完善，"
+        action = f"{frame}其施行日期推迟至2026年9月1日。"
+        chunks = [notice(0, lead), notice(1, action)] if gap else [notice(0, lead + action)]
+        assert GATE.assess(Q, [DIRECT, *chunks]).sufficient == (policy == B)
+        ambiguous = f"鉴于《{A}》《{B}》尚待完善，" + action
+        assert not GATE.assess(Q, [DIRECT, notice(0, ambiguous)]).sufficient
+
+
+def test_only_a_distinctive_topic_can_establish_an_independent_title():
+    for prefix, modifier, kind in product(
+        ("有关", "相关", "当前"), ("", "暂行管理"), ("办法", "规定")
+    ):
+        form = prefix + modifier + kind
+        assert _owner(_scope(), f"现将《{form}》" + EVENT).blocks_old_date
+        assert _owner(_scope(), f"现将《清河防洪{form}》" + EVENT) is EventOwner.OTHER
+
+
+def test_explicit_unaffected_fields_and_basis_do_not_inherit_an_earlier_change():
+    start = f"《{B}》施行日期延期至2026年9月1日。"
+    for end in (
+        f"依据《{A}》开展工作。",
+        f"《{A}》施行日期不变。",
+        f"对《{A}》不作调整。",
+        f"《{A}》的施行日期不作调整。",
+        f"《{A}》补贴标准调整为每人300元。",
+        f"《{A}》的补贴金额调整为500元。",
+        f"《{A}》申报截止时间也作调整。",
+    ):
+        assert GATE.assess(Q, [DIRECT, notice(0, start + end)]).sufficient, end

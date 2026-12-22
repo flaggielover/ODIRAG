@@ -19,12 +19,16 @@ from app.rag.notice_definitions import (
     normalized,
     unquote,
 )
+from app.rag.policy_terms import GENERIC_TERMS
 
 _KIND = r"办法|规定|细则|条例|方案|公告|指南|规则|措施|通知|意见|决定|规范|制度|政策|文件"
 # Topic extraction and formal title validation use the same title grammar.
 TITLE_MODIFIER = r"(?:管理|支持|实施|暂行|试行)"
 _PROCESS = r"(?:工作|操作|申报|资金拨付)"
-_FORM_ONLY = re.compile(rf"(?:{TITLE_MODIFIER}|{_PROCESS}|配套|{_KIND})*")
+# Shared with evidence extraction. Combining generic terms, qualifiers and
+# document forms in any order does not provide a distinctive policy topic.
+_GENERIC = "|".join(map(re.escape, sorted(GENERIC_TERMS)))
+_FORM_ONLY = re.compile(rf"(?:{TITLE_MODIFIER}|{_PROCESS}|配套|{_KIND}|{_GENERIC})*")
 _END = re.compile(rf"({_KIND})$")
 _MENTION = re.compile(
     rf"《(?P<quoted>[^《》]+)》|(?P<plain>\w{{1,80}}?(?:{_KIND}))(?!(?:实施|配套)(?:{_KIND}))"
@@ -139,6 +143,18 @@ def possible_alias(name: str, title: str) -> bool:
         title.startswith(name[:cut]) and title.endswith(name[cut:])
         for cut in range(2, end.start() - 1)
     )
+
+
+def pronoun_object(prefix: str) -> bool:
+    """Recognise the existing disposition frame around a pronominal object."""
+    if not prefix.endswith("其"):
+        return False
+    frame = prefix[:-1]
+    if _SECTION.fullmatch(frame):
+        return True
+    # Leading adverbials need not be enumerated. A second object cannot
+    # borrow the identity of the antecedent.
+    return bool(re.search(rf"{_OBJECT}$", frame) and not list(mentions(frame)))
 
 
 def subject_position(before: str) -> bool:

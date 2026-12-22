@@ -203,6 +203,22 @@ def _linked_cases():
         yield f"现将《暂行管理{kind}》的施行日期调整为{NEW}。", False, True
 
 
+def _reference_cases():
+    for gap in ("", f"\n\n{PARA}\n\n"):
+        start = f"《{B}》施行日期调整为{NEW}。" + gap
+        yield start + f"《{A}》同步调整。", False, True
+        yield start + f"上述调整同时适用于《{A}》。", False, True
+        yield start + f"《{A}》施行日期保持不变。", False, False
+        yield start + f"《{A}》申报截止时间同步调整。", False, False
+        for target in (A, B):
+            clause = f"《{target}》执行中存在衔接问题，施行日期延期至{NEW}。"
+            yield OTHER + gap + clause, False, target == A
+    for name in (A, B):
+        yield f"鉴于《{name}》尚待完善，决定将其施行日期推迟至{NEW}。", False, name == A
+    for kind in ("办法", "规定"):
+        yield f"现将《有关{kind}》的施行日期调整为{NEW}。", False, True
+
+
 CASES = [
     *_cases(),
     *_mixed_cases(),
@@ -214,6 +230,7 @@ CASES = [
     *_provision_cases(),
     *_parallel_cases(),
     *_linked_cases(),
+    *_reference_cases(),
 ]
 matrix = pytest.mark.parametrize(
     "body,with_b,conflict",
