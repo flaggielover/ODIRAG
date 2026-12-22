@@ -15,6 +15,10 @@ KEEP = f"《{A}》仍按原定日期施行。"
 CHANGE = f"《{A}》延期至{NEW}施行。"
 CASES = [
     (KEEP, False),
+    (KEEP + "施行日期另行通知。", True),
+    (f"现对《{B}》作如下调整。" + KEEP + "该办法暂缓施行。", True),
+    (f"若经批准，{KEEP}", True),
+    (f"若经批准。{KEEP}", True),
     (INTRO + "该办法仍按原定日期施行。", False),
     (KEEP + CHANGE, True),
     (CHANGE + KEEP, True),

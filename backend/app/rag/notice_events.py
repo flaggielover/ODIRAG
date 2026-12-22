@@ -222,7 +222,7 @@ class _Extractor:
                 if i:
                     self.previous = _Clause()
                 for part, owner, opens in self.scope.clauses(sentence):
-                    self._record(hit.chunk_id, part, owner, opens, sentence)
+                    self._record(hit.chunk_id, part, owner, opens)
             if not content.endswith(("，", ",")):
                 self.previous = _Clause()
 
@@ -231,34 +231,14 @@ class _Extractor:
             return self.scope.antecedent(self.antecedent, part)
         return self.previous.implicit_owner(part, self.scope, self.topic.owner, inherited)
 
-    def _keeps_schedule(self, sentence: str, part: str) -> bool:
-        """C6 requires an entire affirmative statement with a bound subject.
-
-        Inspect the original sentence before stripping names or splitting off
-        conditions. A separate change still contributes its own veto.
-        """
-        if part != sentence or not part.endswith("仍按原定日期施行"):
-            return False
-        subject = part.removesuffix("仍按原定日期施行")
-        title = self.scope.target.title
-        if subject in (title, f"《{title}》"):
-            return True
-        return subject == "该办法" and self.topic.owner is EventOwner.TARGET
-
-    def _record(
-        self, chunk_id: str, part: str, owner: EventOwner | None, opens: bool, sentence: str
-    ) -> None:
+    def _record(self, chunk_id: str, part: str, owner: EventOwner | None, opens: bool) -> None:
         nodes = self.scope.participants(part)
         keys = self.scope.subject_keys(nodes, owner)
         body = _NAMED.sub("", part).replace(self.scope.target.title, "")
         local = self.scope.local_target(part, owner)
         inherited = self.previous.supplies_field(part) and not _other_field(body)
         disposition = _Disposition(body, inherited, _links(part, nodes), nodes)
-        kind = (
-            EventKind.REAFFIRMED
-            if self._keeps_schedule(sentence, part)
-            else disposition.classify(part, self.timing, local)
-        )
+        kind = disposition.classify(part, self.timing, local)
         bound = owner or self._implicit(part, inherited)
         if bound is None and keys and kind in (EventKind.CHANGE, EventKind.CONDITION):
             bound = EventOwner.UNCERTAIN
@@ -300,6 +280,35 @@ class _Extractor:
             self.topic = clause
 
 
+def _confirm_original_schedule(reader: _Extractor, target: str) -> None:
+    """C6 applies only to a complete affirmation with no competing clause.
+
+    Keep the original parsing of pronouns, conditions and subsequent changes.
+    A neutral heading can bind the single statement to the target.
+    """
+    if len(reader.records) not in (1, 2):
+        return
+    event = reader.records[-1]
+    if event.kind is not EventKind.CHANGE or event.subjects != (target,):
+        return
+    subjects = {target, f"《{target}》"}
+    if len(reader.records) == 2:
+        heading = reader.records[0]
+        if (
+            heading.kind is not EventKind.MENTION
+            or heading.owner is not EventOwner.TARGET
+            or heading.subjects != (target,)
+            or not re.fullmatch(
+                rf"(?:现)?对《{re.escape(target)}》作(?:如下|以下)(?:调整|说明)", heading.clause
+            )
+        ):
+            return
+        if event.owner is EventOwner.TARGET:
+            subjects.add("该办法")
+    if event.clause in {f"{subject}仍按原定日期施行" for subject in subjects}:
+        reader.records[-1] = replace(event, kind=EventKind.REAFFIRMED)
+
+
 def _document_conflict(
     hits: list[RetrievalHit], target: RetrievalHit, timing: Timing, titles: frozenset[str]
 ) -> bool:
@@ -315,6 +324,8 @@ def _document_conflict(
         return True
     reader = _Extractor(scope, timing, _Clause(title, named, scope.subject_keys((), named)))
     _read_chunks(reader, compatible)
+    if len(hits) == 1:
+        _confirm_original_schedule(reader, target.title)
     return conflict(reader.records, target.title, unordered_target=reader.unordered_target)
 
 
