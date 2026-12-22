@@ -290,3 +290,60 @@ async def test_permanent_preflight_failure_does_not_loop(app, client, auth_heade
             stale_before=datetime.now(UTC),
             generation=0,
         )
+
+
+@pytest.mark.parametrize("completed", [0, 1])
+async def test_cancel_at_safe_boundary_is_automatically_resumable(
+    app, client, auth_headers, monkeypatch, completed
+):
+    from app.repositories.evaluation import EvaluationRepository
+    from app.services.chat import ChatService
+
+    questions = _questions(await _index_documents(app, client, auth_headers))
+    opts = {**OPTIONS, "concurrency": 1}
+    async with app.state.database.session_factory() as s:
+        request = EvaluationRunRequest(run_name="safe", questions=questions)
+        run_id = (await service(app, s).create_run(request, dispatch_options=opts)).id
+
+    original = ChatService.answer
+    calls = []
+
+    async def count(self, question, **kwargs):
+        calls.append(question)
+        assert (await _load(app, run_id)).dispatch_after is None
+        return await original(self, question, **kwargs)
+
+    monkeypatch.setattr(ChatService, "answer", count)
+
+    async def stop(*args, **kwargs):
+        raise asyncio.CancelledError
+
+    commit = EvaluationRepository.commit
+
+    async def stop_after_checkpoint(self):
+        await commit(self)
+        if calls:
+            raise asyncio.CancelledError
+
+    async with app.state.database.session_factory() as session:
+        with monkeypatch.context() as m:
+            if completed:
+                m.setattr(EvaluationRepository, "commit", stop_after_checkpoint)
+            else:
+                m.setattr(EvaluationRepository, "list_question_results", stop)
+            with pytest.raises(asyncio.CancelledError):
+                await service(app, session).resume(run_id, generation=0)
+    row = await _load(app, run_id)
+    assert row.status == "interrupted" and row.completed_question_count == completed
+    assert row.dispatch_after is not None
+    await expire(app, run_id)
+    sent = []
+    monkeypatch.setattr(
+        celery_app, "send_task", lambda name, args, kwargs: sent.append((args, kwargs))
+    )
+    assert await sweep(app) == [run_id]
+    assert sent == [([run_id], opts)]
+    async with app.state.database.session_factory() as session:
+        run = await service(app, session).resume(run_id, generation=0)
+        assert run.completed_question_count == 2
+    assert calls == [q["question"] for q in questions]

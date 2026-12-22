@@ -361,7 +361,22 @@ class EvaluationApplicationService:
                 "on the current corpus"
             )
 
+        # The runner serializes these two callbacks on the same lock. Only
+        # the first outstanding call closes the replay window. Only the last
+        # successful checkpoint can reopen it, in that same transaction.
+        durable = run.dispatch_after is not None
+        outstanding = 0
+
+        async def before_case() -> None:
+            nonlocal outstanding
+            if not outstanding:
+                await require_lease()
+                run.dispatch_after = None
+                await self.repository.commit()
+            outstanding += 1
+
         async def checkpoint(result: EvaluationQuestionResult) -> None:
+            nonlocal outstanding
             await require_lease()
             if corpus_changed():
                 await invalidate_and_stop()
@@ -374,6 +389,10 @@ class EvaluationApplicationService:
                 error_type=result.error,
                 result_json=question_result_to_json(result),
             )
+            if durable:
+                outstanding -= 1
+                if not outstanding and not run.failed_question_count:
+                    run.dispatch_after = _utc_now() + DISPATCH_INTERVAL
             await self.repository.commit()
 
         adapter = _ChatEvaluationAdapter(
@@ -391,6 +410,7 @@ class EvaluationApplicationService:
             max_attempts=options.max_attempts,
             retry_backoff_seconds=options.retry_backoff_seconds,
             on_result=checkpoint,
+            before_case=before_case if durable else None,
         )
         publishing = False
         try:
@@ -433,11 +453,7 @@ class EvaluationApplicationService:
                     )
                 await self.repository.commit()
                 await self.repository.refresh(run)
-            # A stale preflight is safe to redeliver. Once a case can call an
-            # external provider, an interrupted run needs explicit resume:
-            # its last uncheckpointed call may already have been charged.
             await require_lease()
-            run.dispatch_after = None
             # Do not hold a pooled connection idle while cases run elsewhere.
             await self.repository.commit()
             result = await self._run_with_heartbeat(

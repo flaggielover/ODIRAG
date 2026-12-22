@@ -286,7 +286,7 @@ class EvaluationRepository:
             )
             .values(
                 status=status,
-                dispatch_after=None,
+                dispatch_after=EvaluationRun.dispatch_after if status == "interrupted" else None,
                 error_summary=error_summary,
                 heartbeat_at=datetime.now(UTC),
             )
