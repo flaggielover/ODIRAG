@@ -21,6 +21,10 @@ from app.rag.notice_definitions import (
 )
 
 _KIND = r"办法|规定|细则|条例|方案|公告|指南|规则|措施|通知|意见|决定|规范|制度|政策|文件"
+# Topic extraction and formal title validation use the same title grammar.
+TITLE_MODIFIER = r"(?:管理|支持|实施|暂行|试行)"
+_PROCESS = r"(?:工作|操作|申报|资金拨付)"
+_FORM_ONLY = re.compile(rf"(?:{TITLE_MODIFIER}|{_PROCESS}|配套|{_KIND})*")
 _END = re.compile(rf"({_KIND})$")
 _MENTION = re.compile(
     rf"《(?P<quoted>[^《》]+)》|(?P<plain>\w{{1,80}}?(?:{_KIND}))(?!(?:实施|配套)(?:{_KIND}))"
@@ -86,9 +90,14 @@ def distinct_titled_document(name: str, target: str) -> bool:
     kind = _END.search(name)
     if not kind or not kind.start() or _QUALIFIED.match(name) or _REVISION.search(name):
         return False
+    # A relative modifier does not make the head noun a new identity.
+    # Strip the form of the document before testing for a substantive topic.
+    head = name.rpartition("的")[2]
+    if _FORM_ONLY.fullmatch(head):
+        return False
     # Any order-preserving abbreviation remains a possible target.
     letters = iter(target)
-    if all(char in letters for char in name):
+    if all(char in letters for char in head):
         return False
     if target in name:
         # A jurisdictional prefix or a version label cannot change identity.
@@ -130,6 +139,11 @@ def possible_alias(name: str, title: str) -> bool:
         title.startswith(name[:cut]) and title.endswith(name[cut:])
         for cut in range(2, end.start() - 1)
     )
+
+
+def subject_position(before: str) -> bool:
+    """A title at the head of a main or causal clause can introduce its subject."""
+    return not before or bool(_CAUSE.fullmatch(before))
 
 
 def _role(before: str, after: str, revision: bool) -> Role:
@@ -215,7 +229,7 @@ def mentions(text: str, titles: Collection[str] = ()) -> Iterator[Mention]:
 _INSTRUMENT = re.compile(
     r"(?:配套(?:实施)?(?:方案|规定|办法|细则)|(?:配套)?(?:实施|执行|操作)细则|"
     r"(?:政策|官方|文字|图文)?解读|(?:常见问题|政策)(?:解答|问答)|"
-    r"(?:配套)?(?:工作|操作|申报|资金拨付)(?:指引|规程|手册|指南|须知|流程))"
+    rf"(?:配套)?{_PROCESS}(?:指引|规程|手册|指南|须知|流程))"
 )
 
 

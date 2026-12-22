@@ -303,3 +303,49 @@ def test_normalizing_ordinary_quotes_cannot_create_a_formal_title(quotes):
     change = f"现将{quotes[0]}{B}{quotes[1]}" + EVENT
     assert _owner(_scope(), change) is EventOwner.UNCERTAIN
     assert GATE.assess(Q, [DIRECT, notice(0, change)]).reason == "conflicting_evidence"
+
+
+@pytest.mark.parametrize("split", [False, True])
+@pytest.mark.parametrize("delimiter", ["，", ","])
+def test_linked_clauses_preserve_the_field_but_rebind_the_subject(split, delimiter):
+    def check(first, second, veto):
+        lead = first + delimiter
+        chunks = [notice(0, lead), notice(1, second)] if split else [notice(0, lead + second)]
+        for order in (chunks, chunks[::-1]):
+            decision = GATE.assess(Q, [DIRECT, *order])
+            assert decision.sufficient is not veto, (first, second, order)
+            if veto:
+                assert decision.reason == "conflicting_evidence"
+
+    for policy, field, change in product((A, B), ("施行日期", "生效时间"), ("调整", "变更")):
+        check(f"对于《{policy}》的{field}", f"现{change}为2026年9月1日。", policy == A)
+        check(f"《{B}》{field}{change}为2026年9月1日", f"《{policy}》同步{change}。", policy == A)
+        check(f"鉴于《{policy}》配套系统尚未建成", f"其{field}延期至2026年9月1日。", policy == A)
+        check(f"《{policy}》随本通知印发", "自2026年9月1日起施行。", policy == A)
+    check(f"《{B}》施行日期调整为2026年9月1日", f"《{A}》申报截止时间同步调整。", False)
+    check(f"鉴于《{B}》与《{A}》尚待衔接", "其施行日期延期至2026年9月1日。", True)
+    check(f"《{B}》随本通知印发", f"《{A}》自2026年9月1日起施行。", True)
+
+
+def test_implicit_exclusion_requires_a_unique_proven_antecedent_and_its_predicate():
+    predicate = "其施行日期延期至2026年9月1日"
+    for name in (B, A, "暂行管理规定", "企业补贴办法", f"{B}》和《远山企业补贴办法"):
+        scope = _scope()
+        lead = f"鉴于《{name}》尚未公布"
+        owner = scope.antecedent(lead, predicate)
+        if name == B:
+            assert owner is EventOwner.OTHER
+            (proof,) = scope.exclusions
+            assert proof.identities == ((B, "notice_title"),)
+            assert proof.event == lead + "，" + predicate
+        else:
+            assert owner.blocks_old_date and not scope.exclusions
+
+
+def test_composing_document_form_and_function_does_not_create_a_distinct_topic():
+    for prefix, function, kind in product(
+        ("", "暂行", "试行"), ("管理", "实施", "配套工作"), ("办法", "细则", "规定", "方案")
+    ):
+        name = prefix + function + kind
+        assert _owner(_scope(), f"现将《{name}》" + EVENT).blocks_old_date
+        assert _owner(_scope(), f"现将《远山生态补偿{name}》" + EVENT) is EventOwner.OTHER

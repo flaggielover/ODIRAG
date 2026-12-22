@@ -190,6 +190,16 @@ def _parallel_cases():
         yield ambiguous + gap + f"现将新规施行日期调整为{NEW}。", False, True
 
 
+def _linked_cases():
+    for name in (A, B):
+        yield f"对于《{name}》的施行日期，现调整为{NEW}。", False, name == A
+        yield f"鉴于《{name}》配套系统尚未建成，其施行日期延期至{NEW}。", False, name == A
+        yield f"《{name}》随本通知印发，自{NEW}起施行。", False, name == A
+        yield f"《{B}》施行日期调整为{NEW}，《{name}》同步调整。", False, name == A
+    for kind in ("办法", "细则", "规定"):
+        yield f"现将《暂行管理{kind}》的施行日期调整为{NEW}。", False, True
+
+
 CASES = [
     *_cases(),
     *_mixed_cases(),
@@ -200,6 +210,7 @@ CASES = [
     *_notice_title_cases(),
     *_provision_cases(),
     *_parallel_cases(),
+    *_linked_cases(),
 ]
 matrix = pytest.mark.parametrize(
     "body,with_b,conflict",
