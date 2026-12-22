@@ -33,7 +33,10 @@ from enum import StrEnum
 from typing import Any
 
 from app.policy_intelligence.extraction import DOCUMENT_NUMBER, jurisdiction, normalize_title
-from app.policy_intelligence.fact_extraction.values import VALIDITY_MARGIN_DAYS
+from app.policy_intelligence.fact_extraction.values import (
+    VALIDITY_MARGIN_DAYS,
+    add_period_minus_one_day,
+)
 from app.policy_intelligence.identity import (
     NATIONAL,
     Identity,
@@ -707,28 +710,33 @@ def _written_note(label: str, fact: PolicyFact) -> str:
 def _vague_end(
     record: PolicyRecord, effective: PolicyFact, as_of: date, notes: list[str]
 ) -> StatusAssessment | None:
-    """PI-2 (S1): undecided when the end, stated without an exact day, does not settle it.
+    """PI-2 (S1): undecided when dates stated without an exact day do not settle the end.
 
-    That is on the days its readings differ, and on the days a validity period next to it
-    says otherwise or, without an exact commencement, cannot be placed at all.
+    That is on the days their readings differ, and on the days a validity period says
+    otherwise than a stated end it cannot be reconciled with. Exact dates are compared in
+    ``_contradictory_ends``.
     """
 
-    end, period = record.get("expires_on_imprecise"), record.get("validity_period")
-    window = record.get("validity_window")
-    evidence = effective.evidence
-    if end is not None:
-        notes.append(_written_note("到期日", end))
-        evidence += end.evidence
-        passed = _passed(end, as_of)
-        if passed is not None and (window is None or _window_passed(window, as_of) is passed):
-            return None
-    elif period is None or window is not None or record.get("expires_on") is not None:
+    end, period = _stated_end(record), record.get("validity_period")
+    vague = [fact for fact in (effective, end) if fact and fact.field.endswith("_imprecise")]
+    if not vague or (end is None and period is None):
         return None
-    else:
-        notes.append(_written_note("施行日期", effective))
+    if end is not None and _settles(end, effective, period, as_of):
+        return None
+    evidence = effective.evidence
+    for fact, label in ((effective, "施行日期"), (end, "到期日")):
+        if fact in vague:
+            notes.append(_written_note(label, fact))
+    if end is not None:
+        evidence += end.evidence
     if period is not None:
-        notes.append("载明了有效期，但与查询日期的关系无法确定")
         evidence += period.evidence
+        contradicted = end is not None and _reconciled(effective, period, end) is False
+        notes.append(
+            "载明的有效期与到期日不一致，未选取其一"
+            if contradicted
+            else "载明了有效期，但与查询日期的关系无法确定"
+        )
     return StatusAssessment(
         record.subject,
         as_of,
@@ -739,10 +747,49 @@ def _vague_end(
     )
 
 
-def _window_passed(window: PolicyFact, as_of: date) -> bool | None:
-    end: date = window.value["nominal_end"]
+def _settles(
+    end: PolicyFact, effective: PolicyFact, period: PolicyFact | None, as_of: date
+) -> bool:
+    """Whether the stated end decides ``as_of``: its readings agree, and so does the
+    period where the two cannot be reconciled."""
+
+    passed = _passed(end, as_of)
+    if passed is None or period is None or _reconciled(effective, period, end):
+        return passed is not None
+    return _nominally_passed(effective, period, as_of) is passed
+
+
+def _nominal_ends(effective: PolicyFact, period: PolicyFact) -> tuple[date, date] | None:
+    """The first and last day the period may end, for any commencement day and counting
+    convention; None when the commencement names no day that exists."""
+
+    first, last = _span(effective)
+    if first is None or last is None:
+        return None
+    years, months = period.value["years"], period.value["months"]
     margin = timedelta(days=VALIDITY_MARGIN_DAYS)
-    return None if end - margin <= as_of <= end + margin else as_of > end
+    return (
+        add_period_minus_one_day(first, years, months) - margin,
+        add_period_minus_one_day(last, years, months) + margin,
+    )
+
+
+def _reconciled(effective: PolicyFact, period: PolicyFact, end: PolicyFact) -> bool | None:
+    """Whether the period may end on a day the stated end may mean; None when one of the
+    dates cannot be read."""
+
+    nominal = _nominal_ends(effective, period)
+    first, last = _span(end)
+    if nominal is None or first is None or last is None:
+        return None
+    return first <= nominal[1] and nominal[0] <= last
+
+
+def _nominally_passed(effective: PolicyFact, period: PolicyFact, as_of: date) -> bool | None:
+    nominal = _nominal_ends(effective, period)
+    if nominal is None or nominal[0] <= as_of <= nominal[1]:
+        return None
+    return as_of > nominal[1]
 
 
 def _conflicting_dates(
@@ -781,6 +828,8 @@ def _without_commencement(record: PolicyRecord, as_of: date, notes: list[str]) -
         notes.append("文件规定自印发/发布/公布之日起施行，但未载明该日期")
     missing = "施行日期未载明"
     if (vague := record.get("effective_on_imprecise")) is not None:
+        if (undecided := _vague_end(record, vague, as_of, notes)) is not None:
+            return undecided
         missing = _written_note("施行日期", vague)
     expires = _stated_end(record)
     if expires is not None and _passed(expires, as_of):

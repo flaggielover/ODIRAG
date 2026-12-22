@@ -266,7 +266,7 @@
 | #24（PI-1 纯重构） | `0d26610` | [Codex PASS](https://github.com/flaggielover/ODIRAG/pull/24#pullrequestreview-6463161643)，绑定同一 SHA；L3 语料未执行 | `866e9f5` | [CI](https://github.com/flaggielover/ODIRAG/actions/runs/51098998521) · [卫生](https://github.com/flaggielover/ODIRAG/actions/runs/51098998601)，4/4 通过 |
 
 - 合并由项目所有者指示执行，合并树与受审树一致。
-- PI-2（S1–S6）先冻结[契约](PI2_SEMANTIC_CONTRACT.md)再实现。实现方自测见[报告](PI2_SEMANTIC_REPORT.md)，首轮独立验收绑定 `0a9783d`，[Codex FAIL](https://github.com/flaggielover/ODIRAG/pull/25#pullrequestreview-6463641673)，两处阻断。第二轮绑定 `a961d43`，[Codex FAIL](https://github.com/flaggielover/ODIRAG/pull/25#pullrequestreview-6464030128)，封存卷 B 通过 68/72，两处阻断。第三轮已修订，待复验。
+- PI-2（S1–S6）先冻结[契约](PI2_SEMANTIC_CONTRACT.md)再实现。实现方自测见[报告](PI2_SEMANTIC_REPORT.md)，首轮独立验收绑定 `0a9783d`，[Codex FAIL](https://github.com/flaggielover/ODIRAG/pull/25#pullrequestreview-6463641673)，两处阻断。第二轮绑定 `a961d43`，[Codex FAIL](https://github.com/flaggielover/ODIRAG/pull/25#pullrequestreview-6464030128)，封存卷 B 通过 68/72，两处阻断。第三轮绑定 `28a2f4e`，[Codex FAIL](https://github.com/flaggielover/ODIRAG/pull/25#pullrequestreview-6464438806)，封存卷 C 通过 72/72，独立差分发现一处新增误判。第四轮已修订，待复验。
 - 新登记 PI-S10 至 S12（P1，基线已有）：动词在前、并列标题、“已被废止”等写法的废止声明识别不到，已废止的文件会被判为仍在施行。状态判断未接入问答，当前不影响线上回答。接入前必须修复，归入 WP-POL。
 - 新登记 PI-S16（P1，基线已有，归 WP-POL，接入前必须修复）：“许可证有效期三年”等其他事物的期限被当作文件自身的有效期，仍在施行的文件会被判为已到期。见[报告](PI2_SEMANTIC_REPORT.md) §7。
 - NEW-16 仍为 P1，未修复，不因 PI-2 改变。

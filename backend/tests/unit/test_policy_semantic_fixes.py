@@ -22,6 +22,7 @@ import pytest
 from app.policy_intelligence.extraction import PolicyFactExtractor
 from app.policy_intelligence.fact_extraction.values import (
     VALIDITY_MARGIN_DAYS,
+    add_period_minus_one_day,
     read_written_date,
 )
 from app.policy_intelligence.merge import merge_records
@@ -41,13 +42,14 @@ from app.policy_intelligence.temporal import (
 )
 
 REPO = Path(__file__).resolve().parents[3]
-# the development sets of the three rounds and Codex's opened sets A and B
+# the development sets of the four rounds and Codex's opened sets A and B
 _DIGESTS = {
     "dev_v1": "57517a280f6af79bee6bff53c4e26a1c974762a02d1aa26cbd1115adc2c0759b",
     "codex_a": "0a0ed2875830c3fa7a753cfb1256939223943c0b5d43b3e8481a558d2b5b1bbe",
     "dev_r2": "021fa9e5cf2db2a92b2cb16954e9eeaae5faf96e19aa420993429a1dbd4b8cf6",
     "codex_b": "6e746f8245ec2204a2e115ee269de906815234fde42eeb7b67a3b4c72e8193e5",
     "dev_r3": "f0a961c181aa493c995bc48dd725246430f115dd7bf0fd09fa744b1daab782cb",
+    "dev_r4": "c88a05d5c4a5d8beeff048a16109e3462b863819a4f292428f7b9b545015033a",
 }
 FROZEN_SETS = {f"pi2_semantic_{name}.jsonl": digest for name, digest in _DIGESTS.items()}
 
@@ -790,3 +792,88 @@ def test_s4_a_verb_after_a_short_name_is_not_part_of_the_name(bodies: str, verb:
     text = f"《甲办法》\n2020年12月1日，{bodies}{verb}《甲办法》。"
     field = {"印发": "issued_on", "发布": "released_on", "公布": "promulgated_on"}[verb]
     assert record(text).value(field) == date(2020, 12, 1)
+
+
+# --- S1 with dates that name no day: every reading is worked out one by one ------------
+
+_STARTS = {
+    "2020年1月1日": (date(2020, 1, 1), date(2020, 1, 1)),
+    "2020年1月": (date(2020, 1, 1), date(2020, 1, 31)),
+    "2020年": (date(2020, 1, 1), date(2020, 12, 31)),
+}
+_ENDS = {
+    "2021年1月15日": (date(2021, 1, 15), date(2021, 1, 15)),
+    "2021年6月": (date(2021, 6, 1), date(2021, 6, 30)),
+    "2022年": (date(2022, 1, 1), date(2022, 12, 31)),
+    "2028年12月31日": (date(2028, 12, 31), date(2028, 12, 31)),
+}
+_PERIODS = {"六个月": (0, 6), "一年": (1, 0), "九年": (9, 0)}
+
+
+def _days(span: tuple[date, date]) -> list[date]:
+    return [span[0] + timedelta(days=n) for n in range((span[1] - span[0]).days + 1)]
+
+
+def _verdicts(start: str, period: str, end: str, as_of: date) -> set[bool]:
+    """Whether the policy is over, for every pair of days the text may mean.
+
+    A pair the period fits is settled by the stated end; only when no pair fits does the
+    period count against it.
+    """
+
+    margin = timedelta(days=VALIDITY_MARGIN_DAYS)
+    nominal = {add_period_minus_one_day(day, *_PERIODS[period]) for day in _days(_STARTS[start])}
+    ends = _days(_ENDS[end])
+    if any(abs(day - other) <= margin for day in nominal for other in ends):
+        return {as_of > day for day in ends}
+    found = {as_of > day for day in ends}
+    for day in nominal:
+        found |= {as_of > day + margin, as_of >= day - margin}
+    return found
+
+
+@pytest.mark.parametrize("end", _ENDS)
+@pytest.mark.parametrize("period", _PERIODS)
+@pytest.mark.parametrize("start", _STARTS)
+def test_s1_a_definite_status_holds_for_every_reading(start: str, period: str, end: str) -> None:
+    policy = record(f"《甲办法》\n本办法自{start}起施行，有效期{period}。有效期至{end}。")
+    base = PolicyKnowledgeBase([policy])
+    day = date(2020, 1, 1)
+    while day < date(2030, 6, 1):
+        status = base.status_as_of("甲办法", day).status
+        if day > _STARTS[start][1]:
+            verdicts = _verdicts(start, period, end, day)
+            expected = TemporalStatus.UNKNOWN
+            if len(verdicts) == 1:
+                expected = (
+                    TemporalStatus.EXPIRED_PER_VALIDITY
+                    if verdicts == {True}
+                    else TemporalStatus.WITHIN_STATED_VALIDITY
+                )
+            assert status is expected, day
+        day += timedelta(days=13)
+
+
+def test_s1_an_unresolved_contradiction_names_and_cites_both_statements() -> None:
+    policy = record("《甲办法》\n本办法自2020年1月起施行，有效期一年。有效期至2028年12月31日。")
+    result = PolicyKnowledgeBase([policy]).status_as_of("甲办法", date(2024, 9, 1))
+    assert result.status is TemporalStatus.UNKNOWN
+    assert any("载明的有效期与到期日不一致" in note for note in result.notes)
+    quotes = " ".join(item.quote for item in result.evidence)
+    assert "有效期一年" in quotes and "2028年12月31日" in quotes and "2020年1月" in quotes
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "本办法自2020年2月30日起施行，有效期九年。有效期至2022年12月31日。",
+        "本办法自2020年1月起施行，有效期九年。有效期至2022年2月30日。",
+    ],
+)
+def test_s1_a_day_that_does_not_exist_is_not_called_a_contradiction(text: str) -> None:
+    result = PolicyKnowledgeBase([record(f"《甲办法》\n{text}")]).status_as_of(
+        "甲办法", date(2024, 9, 1)
+    )
+    assert result.status is TemporalStatus.UNKNOWN
+    assert not any("不一致" in note for note in result.notes)
+    assert any("无法确定" in note for note in result.notes)
