@@ -305,7 +305,7 @@ class _NoticeScope:
             # A weak link can carry a veto across a colon or a chunk break,
             # never evidence for switching to an unrelated section.
             opens = owner is not None and (
-                bool(headings) or (owner.blocks_old_date and _opens_topic(part, refs))
+                bool(headings) or (owner.blocks_old_date and _opens_topic(sentence, part, refs))
             )
             if opens:
                 self.active = True
@@ -468,14 +468,26 @@ class _NoticeScope:
         return None
 
 
-def _opens_topic(part: str, refs: Sequence[Mention]) -> bool:
+def _opens_topic(sentence: str, part: str, refs: Sequence[Mention]) -> bool:
     # A restatement of the original date or a background mention is not
     # a revision heading for an unrelated sentence that follows.
     if _BACKGROUND.search(part):
         return False
     if _EVENT_FIELD.search(part) or _CHANGE.search(part) or _CESSATION.search(part):
         return True
-    return not _EVENT.search(part) and any(r.role is Role.SUBJECT for r in refs)
+    # A commencement subject introducing the next item need not contain
+    # a revision verb. Keep its scope across colons, paragraphs and cuts.
+    if _CALENDAR.search(part):
+        return False
+    return any(r.role is Role.SUBJECT for r in refs) and not _background_clause(sentence, part)
+
+
+def _background_clause(sentence: str, part: str) -> bool:
+    """A leading time reference introducing prose, not another event."""
+    _, _, rest = sentence.partition(part)
+    if len(rest) < 2 or rest[0] not in "，,":
+        return False
+    return bool(_EVENT.search(part) and not (_EVENT.search(rest) or _CESSATION.search(rest)))
 
 
 def _provision_of(ref: Mention, part: str, owners: dict[str, str]) -> bool:

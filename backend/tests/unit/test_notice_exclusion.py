@@ -162,3 +162,18 @@ def test_known_name_inside_an_unverified_object_is_not_an_event_binding():
             scope.names.expand(f"《{A}》（下称补贴办法）已印发。")
             assert _owner(scope, f"现将{prefix}{other}" + EVENT) is EventOwner.UNCERTAIN
             assert _owner(scope, f"现将{other}" + EVENT) is EventOwner.OTHER
+
+
+@pytest.mark.parametrize("boundary", ["：", ":\n一、", "。", "；", "，", ",", ""])
+@pytest.mark.parametrize("verb", ["明确如下", "特作交代", "作以下安排"])
+def test_unresolved_commencement_heading_carries_veto_across_structure(boundary, verb):
+    start = f"现就《{A}》施行有关事宜{verb}{boundary}"
+    event = "施行日期延期至2026年9月1日。"
+    for context in (
+        [notice(0, start + event)],
+        [notice(0, start), notice(1, event)],
+        [notice(0, start), notice(1, "各地做好宣传工作。"), notice(2, event)],
+    ):
+        result = GATE.assess(Q, [DIRECT, *reversed(context)])
+        assert result.reason == "conflicting_evidence"
+        assert not result.supported_chunk_ids
