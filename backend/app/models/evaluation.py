@@ -126,6 +126,7 @@ class EvaluationRun(IdMixin, CreatedAtMixin, Base):
         ),
         Index("ix_evaluation_runs_experiment_created", "experiment_id", "created_at"),
         Index("ix_evaluation_runs_retrieval_prompt", "retrieval_version", "prompt_version"),
+        Index("ix_evaluation_runs_dispatch", "dispatch_after"),
         Index("ix_evaluation_runs_status_created", "status", "created_at"),
         Index("ix_evaluation_runs_config_fingerprint", "config_fingerprint"),
     )
@@ -179,6 +180,10 @@ class EvaluationRun(IdMixin, CreatedAtMixin, Base):
     error_summary: Mapped[str | None] = mapped_column(String(512))
     # Owner of a running execution (see EvaluationRepository.claim_run).
     execution_token: Mapped[str | None] = mapped_column(String(64))
+    dispatch_after: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    dispatch_generation: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="0", default=0
+    )
 
     experiment: Mapped[Experiment | None] = relationship(back_populates="runs")
     lineage_records: Mapped[list[DataLineage]] = relationship(back_populates="evaluation_run")

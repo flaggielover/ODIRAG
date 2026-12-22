@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.routes.chat import get_chat_service
@@ -32,7 +32,7 @@ from app.services.evaluation import (
     EvaluationApplicationService,
     EvaluationConfigMismatchError,
 )
-from app.tasks.celery_app import celery_app
+from app.services.evaluation_dispatch import publish, queue_resume
 
 router = APIRouter(prefix="/evaluations", tags=["evaluations"])
 
@@ -89,6 +89,7 @@ async def run_evaluation(
 @router.post("/jobs", response_model=EvaluationRunResponse, status_code=202)
 async def submit_evaluation_job(
     payload: EvaluationJobRequest,
+    background: BackgroundTasks,
     _admin: AdminUser,
     service: EvaluationServiceDependency,
 ) -> EvaluationRunResponse:
@@ -97,19 +98,14 @@ async def submit_evaluation_job(
     run_request = EvaluationRunRequest.model_validate(
         payload.model_dump(exclude={"concurrency", "case_timeout_seconds", "max_attempts"})
     )
+    options = payload.model_dump(include={"concurrency", "case_timeout_seconds", "max_attempts"})
     try:
-        run = await service.create_run(run_request, status=RUN_STATUS_QUEUED)
+        run = await service.create_run(
+            run_request, status=RUN_STATUS_QUEUED, dispatch_options=options
+        )
     except ValueError as exc:
         raise AppError("INVALID_EVALUATION_REQUEST", str(exc), status_code=422) from exc
-    celery_app.send_task(
-        "odirag.evaluation.execute",
-        args=[run.id],
-        kwargs={
-            "concurrency": payload.concurrency,
-            "case_timeout_seconds": payload.case_timeout_seconds,
-            "max_attempts": payload.max_attempts,
-        },
-    )
+    background.add_task(publish, run.id, 0, options)
     return EvaluationRunResponse.model_validate(run)
 
 
@@ -117,6 +113,7 @@ async def submit_evaluation_job(
 async def resume_evaluation_job(
     run_id: int,
     payload: EvaluationResumeRequest,
+    background: BackgroundTasks,
     _admin: AdminUser,
     service: EvaluationServiceDependency,
 ) -> EvaluationRunResponse:
@@ -129,11 +126,11 @@ async def resume_evaluation_job(
             f"evaluation run in status {run.status!r} cannot be resumed",
             status_code=409,
         )
-    celery_app.send_task(
-        "odirag.evaluation.execute",
-        args=[run.id],
-        kwargs=payload.model_dump(),
-    )
+    options = payload.model_dump()
+    generation = run.dispatch_generation + 1
+    if not await queue_resume(service.repository.session, run, options):
+        raise AppError("EVALUATION_NOT_RESUMABLE", "run changed during resume", status_code=409)
+    background.add_task(publish, run.id, generation, options)
     return EvaluationRunResponse.model_validate(run)
 
 

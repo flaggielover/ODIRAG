@@ -48,7 +48,7 @@ from app.evaluation.runner import (
 )
 from app.metrics import classify_error
 from app.models import DataLineage, EvaluationQuestion, EvaluationRun
-from app.repositories.evaluation import EvaluationRepository
+from app.repositories.evaluation import DISPATCH_INTERVAL, EvaluationRepository
 from app.repositories.observability import ObservabilityRepository
 from app.retrieval import RetrievalMode
 from app.schemas.evaluation import (
@@ -163,6 +163,7 @@ class EvaluationApplicationService:
         run_metadata: dict[str, object] | None = None,
         additional_filters: dict[str, Any] | None = None,
         status: str = RUN_STATUS_QUEUED,
+        dispatch_options: dict[str, Any] | None = None,
     ) -> EvaluationRun:
         """Resolve questions and persist a run with its full configuration snapshot."""
 
@@ -178,6 +179,7 @@ class EvaluationApplicationService:
             run_metadata=run_metadata,
             additional_filters=additional_filters,
             status=status,
+            dispatch_options=dispatch_options,
         )
 
     def deployment_config(self) -> dict[str, Any]:
@@ -207,6 +209,7 @@ class EvaluationApplicationService:
         run_metadata: dict[str, object] | None,
         additional_filters: dict[str, Any] | None,
         status: str,
+        dispatch_options: dict[str, Any] | None = None,
     ) -> EvaluationRun:
         top_k = self.resolved_top_k(request)
         pipeline = pipeline_config(self.chat_service)
@@ -229,6 +232,8 @@ class EvaluationApplicationService:
             "request": request.model_dump(mode="json", exclude={"questions"}),
         }
         now = _utc_now()
+        if dispatch_options is not None:
+            config["dispatch_options"] = dispatch_options
         run = await self.repository.create_run(
             EvaluationRun(
                 run_name=request.run_name,
@@ -241,6 +246,7 @@ class EvaluationApplicationService:
                 started_at=now if status == RUN_STATUS_RUNNING else None,
                 heartbeat_at=now if status == RUN_STATUS_RUNNING else None,
                 status=status,
+                dispatch_after=now + DISPATCH_INTERVAL if dispatch_options is not None else None,
                 protocol=request.protocol.value,
                 config_json=config,
                 config_fingerprint=canonical_fingerprint(measured),
@@ -259,6 +265,7 @@ class EvaluationApplicationService:
         *,
         options: EvaluationExecutionOptions | None = None,
         allow_config_change: bool = False,
+        generation: int | None = None,
     ) -> EvaluationRun:
         """Run (or resume) the questions of a persisted run.
 
@@ -308,6 +315,7 @@ class EvaluationApplicationService:
             run_id,
             token=token,
             claimable_statuses=tuple(RESUMABLE_STATUSES),
+            generation=generation,
             stale_before=_utc_now() - timedelta(seconds=self.stale_after_seconds),
         )
         if not claimed:
@@ -520,6 +528,7 @@ class EvaluationApplicationService:
         run_id: int,
         *,
         options: EvaluationExecutionOptions | None = None,
+        generation: int | None = None,
     ) -> EvaluationRun:
         run = await self.repository.get_run(run_id)
         if run is None:
@@ -529,7 +538,7 @@ class EvaluationApplicationService:
         # "running" and failed with a generic error). The atomic claim in
         # execute() is the only decision; it also admits a "running" run whose
         # worker died (stale heartbeat).
-        return await self.execute(run, options=options)
+        return await self.execute(run, options=options, generation=generation)
 
     async def mark_stale_runs_interrupted(self, *, stale_before: datetime) -> list[int]:
         """Runs whose worker stopped sending heartbeats become resumable."""

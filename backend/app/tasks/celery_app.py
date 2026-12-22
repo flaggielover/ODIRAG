@@ -38,6 +38,11 @@ celery_app.conf.update(
             "task": "odirag.monitoring.refresh_alerts",
             "schedule": 300.0,
         },
+        "recover-evaluations": {
+            "task": "odirag.evaluation.recover",
+            "schedule": 60.0,
+            "options": {"expires": 60},
+        },
         "mark-stale-evaluations": {
             "task": "odirag.evaluation.mark_stale",
             "schedule": 300.0,
