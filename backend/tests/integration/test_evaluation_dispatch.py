@@ -347,3 +347,53 @@ async def test_cancel_at_safe_boundary_is_automatically_resumable(
         run = await service(app, session).resume(run_id, generation=0)
         assert run.completed_question_count == 2
     assert calls == [q["question"] for q in questions]
+
+
+@pytest.mark.parametrize("silent", [False, True])
+async def test_application_publisher_deadline_includes_redis_result_store(
+    app, client, auth_headers, monkeypatch, silent
+):
+    import socket
+
+    # Same class, broker transport options and result store as the application.
+    # Do not disable retries on the test app.
+    accepted = asyncio.Event()
+    disconnected = asyncio.Event()
+
+    async def stall(reader, writer):
+        accepted.set()
+        try:
+            await reader.read()
+        finally:
+            writer.close()
+            disconnected.set()
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        url = f"redis://127.0.0.1:{sock.getsockname()[1]}/0"
+        server = await asyncio.start_server(stall, sock=sock) if silent else None
+        try:
+            with type(celery_app)(
+                "probe", broker=url, backend=url, set_as_current=False
+            ) as offline:
+                offline.conf.update(
+                    broker_transport_options=celery_app.conf.broker_transport_options
+                )
+                monkeypatch.setattr(dispatch, "celery_app", offline)
+                questions = _questions(await _index_documents(app, client, auth_headers))
+                async with asyncio.timeout(3):
+                    response = await client.post(
+                        "/api/evaluations/jobs",
+                        headers=auth_headers,
+                        json={"run_name": "blackhole", "questions": questions, **OPTIONS},
+                    )
+                    if silent:
+                        await accepted.wait()
+                        await disconnected.wait()
+                assert response.status_code == 202
+                row = await _load(app, response.json()["id"])
+                assert row.status == "queued" and row.dispatch_after is not None
+        finally:
+            if server:
+                server.close()
+                await server.wait_closed()

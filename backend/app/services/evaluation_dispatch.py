@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from datetime import UTC, datetime
 from typing import Any
 
@@ -12,21 +13,47 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import EvaluationRun
 from app.repositories.evaluation import DISPATCH_INTERVAL
-from app.tasks.celery_app import celery_app
+from app.tasks.celery_app import celery_app, outbox_publish
 
 _logger = structlog.get_logger(__name__)
 
 
+# A wedged DNS resolver or a trickling broker can outlive socket timeouts.
+# Never let a 32-item sweep consume the entire 60-second reservation, or
+# spawn an unbounded number of publishers. Late sends are generation-fenced.
+_publish_slots = threading.BoundedSemaphore(4)
+
+
 def publish(run_id: int, generation: int, options: dict[str, Any]) -> None:
+    if not _publish_slots.acquire(blocking=False):
+        _logger.warning("evaluation_publish_busy", run_id=run_id)
+        return
+    worker = threading.Thread(target=_send, args=(run_id, generation, options), daemon=True)
+    try:
+        worker.start()
+    except RuntimeError:
+        _publish_slots.release()
+        _logger.warning("evaluation_publish_busy", run_id=run_id)
+        return
+    worker.join(timeout=1.0)
+    if worker.is_alive():
+        _logger.warning("evaluation_publish_timeout", run_id=run_id)
+
+
+def _send(run_id: int, generation: int, options: dict[str, Any]) -> None:
     kwargs = dict(options)
     if generation:
         kwargs["generation"] = generation
+    flag = outbox_publish.set(True)
     try:
         celery_app.send_task("odirag.evaluation.execute", args=[run_id], kwargs=kwargs)
     except Exception as exc:
         # The broker may have accepted the message even though the reply
         # was lost. Leave the durable intent in place in either case.
         _logger.warning("evaluation_publish_deferred", run_id=run_id, error_type=type(exc).__name__)
+    finally:
+        outbox_publish.reset(flag)
+        _publish_slots.release()
 
 
 async def queue_resume(session: AsyncSession, run: EvaluationRun, options: dict[str, Any]) -> bool:
