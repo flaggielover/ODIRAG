@@ -114,7 +114,9 @@ def test_doubt_vetoes_even_after_an_unrelated_section_without_supporting_a_fact(
     ):
         clause = f"现将《{title}》的施行日期调整为{DATE}。"
         assert next(scope.clauses(clause))[1] is expected
-        result = GATE.assess(Q, [DIRECT, notice(0, f"现对《{B}》作如下调整。" + clause)])
+        result = GATE.assess(
+            Q, [DIRECT, notice(0, f"现对《{B}》作如下调整。" + clause), hit("已公布。", B)]
+        )
         if expected is EventOwner.OTHER:
             assert result.supported_chunk_ids == (A,)
         else:
@@ -194,9 +196,18 @@ def test_unverified_title_shape_cannot_switch_away_from_target():
 
 
 @pytest.mark.parametrize("target,other,alias", FAMILIES)
-@pytest.mark.parametrize("instrument", ["申报指引", "操作手册", "配套操作细则", "政策问答"])
+@pytest.mark.parametrize(
+    "instrument,second_subject",
+    [
+        ("申报指引", False),
+        ("操作手册", False),
+        ("配套操作细则", True),
+        ("专项办法", True),
+        ("政策问答", False),
+    ],
+)
 def test_inserted_join_never_turns_a_joint_change_into_a_product_only_change(
-    target, other, alias, instrument
+    target, other, alias, instrument, second_subject
 ):
     for owner, split, quotes, field in product(
         (target, other), (False, True), ("{}", "《{}》"), ("施行日期", "实施时间")
@@ -205,9 +216,13 @@ def test_inserted_join_never_turns_a_joint_change_into_a_product_only_change(
             subject = quotes.format(alias) + join + instrument
             change = f"现将{subject}的{field}一并调整为{DATE}。"
             corpus = _corpus(target, alias, owner, change, split)
-            _check(target, owner, corpus)
+            # A separate, unresolved title cannot inherit its parent's proof.
+            expected = target if second_subject else owner
+            _check(target, expected, corpus)
             # A verified product can own its own change, never a joint one.
-            _check(target, owner if join else other, [*corpus, hit("已公布。", alias + instrument)])
+            _check(
+                target, expected if join else other, [*corpus, hit("已公布。", alias + instrument)]
+            )
 
 
 @pytest.mark.parametrize(

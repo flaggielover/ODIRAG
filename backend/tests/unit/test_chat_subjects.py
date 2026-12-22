@@ -147,6 +147,7 @@ async def test_notice_date_in_both_modes(mode, owner, gap):
         AnswerResult(answer=DIRECT.content, cited_chunk_ids=["orig"]),
         documents=[
             ("orig", DIRECT.content, A, "https://example.gov/a"),
+            ("b", "已公布。", B, "https://example.gov/b"),
             ("notice", body, "关于调整政策施行日期的通知", "https://example.gov/n"),
         ],
     )
@@ -224,16 +225,22 @@ def test_joint_revision_retains_each_owner(intro):
 @pytest.mark.parametrize("target", [A, B])
 def test_revision_scope_is_symmetric(heading, target):
     first, basis = (OTHER, B) if target == A else (INTRO, A)
-    for gap, event in product(
+    for gap, (event, bound) in product(
         ("请填写《登记卡》。", f"依照《{basis}》的要求，", f"为配合《{basis}》实施，"),
-        ("施行日期顺延至2027年8月1日。", "这项政策推迟施行。"),
+        (
+            ("施行日期顺延至2027年8月1日。", True),
+            ("该政策推迟施行。", True),
+            ("这项政策推迟施行。", False),
+            ("未核实的政策推迟施行。", False),
+        ),
     ):
         parts = [first, heading.format(target), gap, event]
         for texts in [parts, ["".join(parts)]]:
             pool = [DIRECT, hit("其他说明。", B), *[notice(i, v) for i, v in enumerate(texts)]]
             for ranked in (pool, pool[::-1]):
                 result = GATE.assess(Q, ranked)
-                if target == A:
+                # An unbound name cannot borrow the preceding section's identity.
+                if target == A or not bound:
                     assert result.reason == "conflicting_evidence"
                 else:
                     assert result.supported_chunk_ids == (A,)
@@ -251,7 +258,9 @@ def test_defined_name_respects_source_and_order(alias):
         replace(definition, metadata={**definition.metadata, "document_version": 4}),
         notice(4, definition.content),
     ):
-        assert GATE.assess(Q, [DIRECT, change, isolated]).supported_chunk_ids == (A,)
+        assert GATE.assess(Q, [DIRECT, change, isolated]).reason == "conflicting_evidence"
+        local = notice(2, f"《{B}》（下称《{alias}》）已印发。")
+        assert GATE.assess(Q, [DIRECT, change, isolated, local]).supported_chunk_ids == (A,)
 
 
 def test_kind_alone_cannot_identify_another_policy():
@@ -305,7 +314,7 @@ def test_bare_alias_scope_and_redefinition(alias):
         define(A, 3),
         define(A, 2),
     ):
-        assert GATE.assess(Q, [DIRECT, event, isolated]).supported_chunk_ids == (A,)
+        assert GATE.assess(Q, [DIRECT, event, isolated, second]).supported_chunk_ids == (A,)
     # Neither retrieval order nor a later definition can reassign an earlier event.
     for chunks in ([first, second, event], [event, second, first]):
         assert GATE.assess(Q, [DIRECT, *chunks]).supported_chunk_ids == (A,)

@@ -177,3 +177,24 @@ def test_unresolved_commencement_heading_carries_veto_across_structure(boundary,
         result = GATE.assess(Q, [DIRECT, *reversed(context)])
         assert result.reason == "conflicting_evidence"
         assert not result.supported_chunk_ids
+
+
+@pytest.mark.parametrize(
+    "name", ["浦东区补贴办法", "自贸区补贴办法", "任意未注册名称", "补贴办法申报指引", "办法"]
+)
+def test_unverified_first_event_cannot_fall_through_as_ellipsis(name):
+    for text in (f"现将{name}" + EVENT, f"现将《{name}》" + EVENT):
+        assert _owner(_scope(), text) is EventOwner.UNCERTAIN
+        result = GATE.assess(Q, [DIRECT, notice(0, text)])
+        assert result.reason == "conflicting_evidence" and not result.supported_chunk_ids
+    assert _owner(_scope(name), f"现将《{name}》" + EVENT) is EventOwner.OTHER
+
+
+def test_unverified_heading_and_incomplete_name_must_not_clear_a_veto():
+    assert _owner(_scope(), f"现对《{B}》作如下调整") is EventOwner.UNCERTAIN
+    for name in (B + "附录", B + "申报指引", B + "单行本"):
+        assert _owner(_scope(B), "现将" + name + EVENT) is EventOwner.UNCERTAIN
+    for title in (A, B, "未收录文件"):
+        scope = _scope(target=hit(DIRECT.content, document_number=NUMBER))
+        assert _owner(scope, f"《{title}》（{FOREIGN}）" + EVENT) is EventOwner.OTHER
+        assert _owner(scope, f"《{title}》（{NUMBER}）" + EVENT) is EventOwner.TARGET

@@ -79,6 +79,16 @@ def is_generic_kind(name: str) -> bool:
     return bool(_END.fullmatch(name))
 
 
+def is_provision(name: str) -> bool:
+    """A grammatical predicate or numbered provision attached to a resolved parent."""
+    return bool(
+        (name.endswith("规定") and _PREDICATE.fullmatch(name.removesuffix("规定")))
+        or re.fullmatch(
+            r"第[一二三四五六七八九十百零〇0-9]+章第[一二三四五六七八九十百零〇0-9]+条规定", name
+        )
+    )
+
+
 def matches(name: str, title: str) -> bool:
     """A short name must preserve the distinctive leading stem and document type."""
     title = re.sub(r"\s+", "", title)

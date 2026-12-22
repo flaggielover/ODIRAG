@@ -54,7 +54,7 @@ async def test_neutral_insertion(app, client, auth_headers, gap, split):
 @pytest.mark.parametrize(
     "body",
     [
-        OTHER + GAPS[0] + ITEM,
+        f"《{B}》（下称乙办法）已公布。" + OTHER + GAPS[0] + ITEM,
         INTRO + GAPS[0] + f"该办法申报截止日期延期至{NEW}。",
     ],
 )

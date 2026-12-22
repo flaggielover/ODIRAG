@@ -20,6 +20,7 @@ from app.rag.policy_names import (
     NoticeNames,
     Role,
     is_generic_kind,
+    is_provision,
     matches,
     mentions,
     outside_instruments,
@@ -292,27 +293,31 @@ class _NoticeScope:
     target: RetrievalHit
     names: NoticeNames
     exclusions: list[Exclusion] = field(default_factory=list)
-    active: bool = False
 
     def clauses(self, sentence: str) -> Iterator[tuple[str, EventOwner | None, bool]]:
         """None carries no new claim (e.g. ellipsis), distinct from a plausible link."""
         for part in _event_clauses(sentence):
-            refs = list(mentions(part, self.names.titles))
+            refs = _event_mentions(part, self.names.titles)
             if _anchor_only(part, refs):
                 continue
             headings = [r for r in refs if r.role in {Role.HEADING, Role.REVISION_TARGET}]
             owner = self._owner(part, refs)
+            if owner is None and _unparsed_change(part, refs):
+                owner = EventOwner.UNCERTAIN
             # A weak link can carry a veto across a colon or a chunk break,
             # never evidence for switching to an unrelated section.
             opens = owner is not None and (
                 bool(headings) or (owner.blocks_old_date and _opens_topic(sentence, part, refs))
             )
-            if opens:
-                self.active = True
             yield part, owner, opens
 
     def title_owner(self, title: str) -> EventOwner | None:
-        return self._owner(title, list(mentions(title, self.names.titles)))
+        refs = list(mentions(title, self.names.titles))
+        # A notice's own title is not a policy subject in its body.
+        return self._owner(
+            title,
+            [r for r in refs if r.name != title and not is_generic_kind(_CHANGE.sub("", r.name))],
+        )
 
     def compatible(self, hit: RetrievalHit) -> bool:
         """Apply the same proof requirement to a whole-chunk target link."""
@@ -355,11 +360,9 @@ class _NoticeScope:
             if any(r.role is Role.MENTION and f"《{r.name}》" in part for r in refs):
                 return EventOwner.UNCERTAIN
             return proof
-        # An unverified candidate can preserve a veto. A standalone
-        # sentence with no target connection cannot introduce a new topic.
-        if self.active and any(r.identity is Identity.ENTITY for r in subjects):
-            return EventOwner.UNCERTAIN
-        if any(ref.name in self.names.uncertain for ref in subjects):
+        # Only an anaphor can inherit the topic. A new, unverified
+        # subject vetoes even the first event in a notice.
+        if any(_unresolved_subject(r, part) for r in subjects):
             return EventOwner.UNCERTAIN
         return None
 
@@ -412,6 +415,8 @@ class _NoticeScope:
             if ref.role in {Role.MENTION, Role.BASIS} or name in self.names.uncertain:
                 return None
             if name in self.names.titles:
+                if not _complete_subject(name, part):
+                    return None
                 owners[name] = "retrieved_title"
             elif name in self.names.declarations:
                 owners[name] = "declaration"
@@ -428,7 +433,7 @@ class _NoticeScope:
             return None
         number = numbers[0]
         ref = refs[0]
-        if not number.key or number.key == key or ref.name != self.target.title:
+        if not number.key or number.key == key or ref.name in self.names.uncertain:
             return None
         if ref.role not in {Role.SUBJECT, Role.REVISION_TARGET}:
             return None
@@ -468,6 +473,55 @@ class _NoticeScope:
         return None
 
 
+def _complete_subject(name: str, part: str) -> bool:
+    if f"《{name}》" in part:
+        return True
+    # The candidate matcher can stop inside a longer unquoted object.
+    # A partial match is not an exact retrieved title.
+    tail = part.partition(name)[2]
+    field = _EVENT_FIELD.search(tail)
+    return field is None or tail[: field.start()] in ("", "的")
+
+
+def _event_mentions(part: str, titles: frozenset[str]) -> list[Mention]:
+    refs = list(mentions(part, titles))
+    # A date field followed by a postponement has the same subject as
+    # a revision, even with a scope or article between subject and field.
+    if not _CESSATION.search(part) or not (field := _EVENT_FIELD.search(part)):
+        return refs
+    if _BACKGROUND.search(part):
+        return refs
+    return [
+        (
+            Mention(r.name, r.identity, Role.SUBJECT)
+            if r.role is Role.MENTION and f"《{r.name}》" in part[: field.start()]
+            else r
+        )
+        for r in refs
+    ]
+
+
+def _unresolved_subject(ref: Mention, part: str) -> bool:
+    if ref.identity is Identity.GENERIC:
+        return False
+    if ref.identity is not Identity.UNCERTAIN:
+        return True
+    # A plain noun in incidental prose does not establish a heading.
+    return ref.role is not Role.HEADING or part != ref.name
+
+
+def _unparsed_change(part: str, refs: Sequence[Mention]) -> bool:
+    # No recognised title is needed to discover an event object. A
+    # fragment beginning with the date field itself has no new subject.
+    part = _ITEM.sub("", part)
+    field = _EVENT_FIELD.search(part)
+    if not field or not field.start() or not (_CHANGE.search(part) or _CESSATION.search(part)):
+        return False
+    if all(r.role is Role.MENTION for r in refs):
+        return True
+    return any(r.identity is Identity.GENERIC and is_generic_kind(r.name) for r in refs)
+
+
 def _opens_topic(sentence: str, part: str, refs: Sequence[Mention]) -> bool:
     # A restatement of the original date or a background mention is not
     # a revision heading for an unrelated sentence that follows.
@@ -496,9 +550,19 @@ def _provision_of(ref: Mention, part: str, owners: dict[str, str]) -> bool:
         return False
     return bool(
         _ARTICLE.match(ref.name)
+        or is_provision(ref.name)
         or ref.identity is Identity.GENERIC
         or (ref.name.endswith("规定") and _EVENT.fullmatch(ref.name.removesuffix("规定")))
     )
+
+
+def _leads_disposition(ref: Mention, part: str, owners: dict[str, str]) -> bool:
+    # The predicate introducing a verified object is not a second title.
+    if ref.identity is not Identity.UNCERTAIN or not part.startswith(ref.name):
+        return False
+    rest = part[len(ref.name) :]
+    verb = _CESSATION.match(rest)
+    return bool(verb and any(rest[verb.end() :].startswith(f"《{n}》") for n in owners))
 
 
 def _single_event(part: str, subjects: Sequence[Mention], owners: dict[str, str]) -> bool:
@@ -506,6 +570,8 @@ def _single_event(part: str, subjects: Sequence[Mention], owners: dict[str, str]
     document cannot introduce a second assertion."""
     for ref in subjects:
         if ref.name in owners:
+            continue
+        if _leads_disposition(ref, part, owners):
             continue
         if f"《{ref.name}》" in part or not _provision_of(ref, part, owners):
             return False
@@ -586,7 +652,6 @@ def _notice_parts(
     content: Iterator[str], scope: _NoticeScope, named: EventOwner | None, topic: EventOwner | None
 ) -> Iterator[str]:
     """Resolve ellipsis from the local topic before applying the three-way veto."""
-    scope.active = topic is not None
     for sentence in chain.from_iterable(map(_parts, content)):
         bound = named
         for part, owner, opens_section in scope.clauses(sentence):

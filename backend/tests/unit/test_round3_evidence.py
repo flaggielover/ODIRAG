@@ -101,7 +101,7 @@ def test_notice_cannot_disappear(notice, reverse):
 )
 def test_unrelated_or_confirming_notice_does_not_supply_or_cancel_date(notice):
     direct = hit("本办法" + START + "。", document_number="晨财〔2026〕3号", document_version=2)
-    assert GATE.assess(Q, [notice, direct]).supported_chunk_ids == (A,)
+    assert GATE.assess(Q, [notice, direct, hit("已印发。", B)]).supported_chunk_ids == (A,)
 
 
 def test_notice_alone_cannot_substitute_for_missing_target():
@@ -186,7 +186,7 @@ def test_followup_clause_keeps_only_its_own_subject(separator, subject):
     change = f"现对《{subject}》作如下调整{separator}该办法施行日期延期至2026年9月1日。"
     direct = hit("本办法" + START + "。")
     notice = hit(change, "关于调整政策施行日期的通知")
-    result = GATE.assess(Q, [notice, direct])
+    result = GATE.assess(Q, [notice, direct, hit("已印发。", B)])
     assert result.sufficient is (subject != A)
     assert result.supported_chunk_ids == (() if subject == A else (A,))
 
@@ -205,7 +205,9 @@ def test_split_notice_is_a_veto_only_with_the_same_document_and_version(reverse)
         replace(intro, content=f"按《{A}》执行。现对《{B}》作如下调整："),
         replace(intro, content=f"按《{A}》执行。"),
     ]:
-        assert GATE.assess(Q, [unrelated, direct, change]).supported_chunk_ids == (A,)
+        assert GATE.assess(
+            Q, [unrelated, direct, change, hit("已印发。", B)]
+        ).supported_chunk_ids == (A,)
 
 
 @pytest.mark.parametrize(
@@ -218,7 +220,9 @@ def test_split_notice_is_a_veto_only_with_the_same_document_and_version(reverse)
 )
 def test_followup_must_not_veto_an_unrelated_event(text):
     direct = hit("本办法" + START + "。")
-    assert GATE.assess(Q, [hit(text, "通知"), direct]).supported_chunk_ids == (A,)
+    assert GATE.assess(Q, [hit(text, "通知"), direct, hit("已印发。", B)]).supported_chunk_ids == (
+        A,
+    )
 
 
 @pytest.mark.parametrize(

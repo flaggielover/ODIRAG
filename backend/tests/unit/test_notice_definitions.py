@@ -89,7 +89,9 @@ def test_partial_declarations_cannot_join_across_boundaries_or_missing_positions
         replace(first, metadata={**first.metadata, "document_version": 7}),
         replace(first, metadata={**first.metadata, "attachment_id": 3}),
     ):
-        _check(B, unrelated, second, event)
+        assert GATE.assess(Q, [DIRECT, unrelated, second, event]).reason == "conflicting_evidence"
+        local = notice(2, f"《{B}》（下称共同新规）已公布。")
+        _check(B, unrelated, second, local, event)
     names = NoticeNames(frozenset({A}))
     names.expand(first.content, 0)
     names.expand(second.content, 2)

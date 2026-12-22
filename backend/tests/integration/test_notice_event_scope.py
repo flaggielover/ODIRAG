@@ -32,8 +32,8 @@ def _cases():
         True,
     )
     # A genuine section change must still allow the original citation.
-    yield OTHER + f"与《{A}》不同，" + ITEM, False, False
-    yield OTHER + f"请参照《{A}》做好材料准备。" + ITEM, False, False
+    yield OTHER + f"与《{A}》不同，" + ITEM, True, False
+    yield OTHER + f"请参照《{A}》做好材料准备。" + ITEM, True, False
     yield f"现对{B}作如下调整：施行日期延期至{NEW}。", True, False
     yield INTRO + "该办法申报材料增加《信用承诺书》。" + OTHER + ITEM, True, False
 
@@ -61,9 +61,9 @@ def _mixed_cases():
     yield f"{other}\n\n二、《{A}》有关事项\n\n{event}", False, True
     yield f"{other}另，《{A}》作如下调整：{event}", False, True
 
-    yield OTHER + event + f"《{A}》施行日期不变。", False, False
-    yield f"经研究，决定对《{B}》作如下调整：{event}对《{A}》不作调整。", False, False
-    yield heading.replace(A, B) + event, False, False
+    yield OTHER + event + f"《{A}》施行日期不变。", True, False
+    yield f"经研究，决定对《{B}》作如下调整：{event}对《{A}》不作调整。", True, False
+    yield heading.replace(A, B) + event, True, False
     yield "\n\n".join(
         [INTRO + "申报材料增加《信用承诺书》。", PARA, heading.replace(A, B) + event]
     ), False, True
@@ -99,10 +99,10 @@ def _heading_and_reference_cases():
         f"自《{A}》施行之日起，该办法同步施行。",
         f"在《{A}》施行后，该办法{event}",
     ):
-        yield OTHER[:-1] + "：" + clause, False, False
+        yield OTHER[:-1] + "：" + clause, True, False
     yield INTRO[:-1] + f"：该办法自{OLD}起施行后，申报截止日期调整为2026年6月30日。", False, False
     yield f"现对《{A}》作如下说明：该办法与其实施细则同时施行，施行日期仍为{OLD}。", False, False
-    yield f"现将《{B}》有关事项调整如下：一、{event}二、《{A}》的施行日期仍为{OLD}。", False, False
+    yield f"现将《{B}》有关事项调整如下：一、{event}二、《{A}》的施行日期仍为{OLD}。", True, False
 
     for modifier in ("如下", "以下"):
         for gap in ("", "\n一、", f"\n\n{PARA}\n\n一、"):
@@ -123,7 +123,7 @@ def _alias_cases():
         other = OTHER if conflict else INTRO
         yield intro + "。" + other + "《办法》" + event, True, conflict
         yield f"《{name}》（下称“补助细则”）已印发。" + other + "“补助细则”" + event, True, conflict
-    yield f"《{A}》（以下简称《办法》）已于{OLD}起施行。" + OTHER[:-1] + "：" + event, False, False
+    yield f"《{A}》（以下简称《办法》）已于{OLD}起施行。" + OTHER[:-1] + "：" + event, True, False
     yield INTRO + "《办法》" + event, False, True
 
 
@@ -132,11 +132,11 @@ def _revision_object_cases():
     for name, conflict in ((A, True), (B, False)):
         for gap in ("", f"\n\n{PARA}\n\n一、"):
             for prep in ("对于", "关于", "针对", "就", "对"):
-                yield f"{prep}《{name}》施行日期，现作如下调整：{gap}{event}", False, conflict
+                yield f"{prep}《{name}》施行日期，现作如下调整：{gap}{event}", name == B, conflict
             for alias in ("办法", "补贴办法", "晨光办法"):
                 heading = f"现对《{name}》（以下简称《{alias}》）作如下调整："
                 yield heading + gap + f"《{alias}》" + event, False, conflict
-    yield OTHER + f"于《{A}》施行之日起执行。", False, False
+    yield OTHER + f"于《{A}》施行之日起执行。", True, False
     yield f"对于《{A}》申报材料，现作如下调整：申报截止日期延期至{NEW}。", False, False
 
 
@@ -200,6 +200,10 @@ CASES = [
     *_notice_title_cases(),
     *_provision_cases(),
     *_parallel_cases(),
+    # Same heading without a retrieved title cannot establish exclusion.
+    (OTHER + ITEM, False, True),
+    (INTRO + OTHER + ITEM, False, True),
+    (f"现对《{B}》施行日期，现作如下调整：" + ITEM, False, True),
 ]
 matrix = pytest.mark.parametrize(
     "body,with_b,conflict",
