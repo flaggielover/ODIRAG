@@ -324,7 +324,10 @@ def _document_conflict(
         return True
     reader = _Extractor(scope, timing, _Clause(title, named, scope.subject_keys((), named)))
     _read_chunks(reader, compatible)
-    if len(hits) == 1:
+    # Inspect the original text before sentence splitting erases question marks.
+    if len(hits) == 1 and not re.search(
+        r"[?？]|征求意见|草案|拟稿", title + "\n" + hits[0].content
+    ):
         _confirm_original_schedule(reader, target.title)
     return conflict(reader.records, target.title, unordered_target=reader.unordered_target)
 

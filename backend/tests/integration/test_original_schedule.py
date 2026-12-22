@@ -15,6 +15,8 @@ KEEP = f"《{A}》仍按原定日期施行。"
 CHANGE = f"《{A}》延期至{NEW}施行。"
 CASES = [
     (KEEP, False),
+    (KEEP[:-1] + "？", True),
+    (KEEP[:-1] + "?", True),
     (KEEP + "施行日期另行通知。", True),
     (f"现对《{B}》作如下调整。" + KEEP + "该办法暂缓施行。", True),
     (f"若经批准，{KEEP}", True),
@@ -65,3 +67,13 @@ async def test_reaffirmation_is_not_a_date_or_a_global_override():
     _check(ok, False)
     _check(conflict, True)
     assert missing["refusal"] and not missing["citations"] and OLD not in missing["answer"]
+
+
+@pytest.mark.parametrize("title", [TITLE + "（征求意见稿）", TITLE + "（草案）", TITLE + "？"])
+async def test_draft_or_question_is_not_an_affirmation(app, client, auth_headers, title):
+    corpus = [(A, f"本办法自{OLD}起施行。"), (title, KEEP)]
+    result, trace, _, _ = await replay(
+        app, client, auth_headers, "draft", cases={"draft": (corpus, EFFECT, None)}
+    )
+    assert {A, title} <= {h["title"] for h in trace["final_context_json"]}
+    _check(result, True)
