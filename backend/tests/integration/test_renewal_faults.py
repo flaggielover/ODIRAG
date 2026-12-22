@@ -1,6 +1,7 @@
 """E03 / N6: PostgreSQL cancels a statement, not the caller's task."""
 
 import asyncio
+from types import SimpleNamespace
 
 import asyncpg
 import pytest
@@ -9,6 +10,7 @@ from sqlalchemy.exc import DBAPIError, OperationalError
 
 from app.api.routes.evaluations import build_evaluation_service
 from app.repositories.evaluation import EvaluationRepository
+from app.services import evaluation
 from app.services.chat import ChatService
 from app.services.evaluation import EvaluationLeaseLostError
 
@@ -75,21 +77,26 @@ async def test_one_pg_renewal_fault_does_not_cancel_long_case(
 
 
 def _lease_clock(monkeypatch, *, first_wakeup=None):
-    """Drive sleep and asyncio.timeout_at from the same monotonic clock."""
-    loop = asyncio.get_running_loop()
-    start = now = loop.time()
-    sleep = asyncio.sleep
+    """Advance only the heartbeat's clock. The outer real-time guard stays live."""
+    now = 0.0
 
     async def advance(delay):
         nonlocal now
-        if now == start and first_wakeup is not None:
+        if now == 0 and first_wakeup is not None:
             delay = max(delay, first_wakeup)
         now += delay
-        await sleep(0)  # let the loop deliver any expired timeout
+        await asyncio.sleep(0)
 
-    monkeypatch.setattr(loop, "time", lambda: now)
-    monkeypatch.setattr(asyncio, "sleep", advance)
-    return lambda: now - start
+    # Rebase each remaining lease budget onto the real loop. A stuck checkout
+    # still times out even if it never calls the simulated sleep again.
+    clock = SimpleNamespace(time=lambda: now)
+    scheduler = SimpleNamespace(
+        get_running_loop=lambda: clock,
+        sleep=advance,
+        timeout_at=lambda deadline: asyncio.timeout(deadline - now),
+    )
+    monkeypatch.setattr(evaluation, "asyncio", scheduler)
+    return clock.time
 
 
 @pytest.mark.parametrize("wrapped", [False, True])
