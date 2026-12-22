@@ -22,6 +22,12 @@ a transaction-local statement timeout and a read-only transaction. Idle session 
 is injected at the driver boundary. Live failover and production load remain unverified.
 These changes have not been deployed.
 
+## Phase 6 notice interpretation
+
+NEW-18 keeps separate changes and unresolved dates as vetoes. Run
+`python -m pytest -q tests/integration/test_original_schedule.py` from backend.
+See the [acceptance matrix](docs/v2/NEW_18_ACCEPTANCE.md).
+
 ## Production Engineering Closure (2026-08-17, latest authoritative)
 
 This section supersedes older deployment, provider-availability, security, disaster-recovery,

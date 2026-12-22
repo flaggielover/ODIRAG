@@ -15,6 +15,10 @@ implementation entries remain under `Unreleased`.
 - E03 follow-up (N6) tolerates a cancelled renewal statement, an idle session timeout
   or a read-only transaction only within the existing lease. Task cancellation is unchanged.
 
+### Notice interpretation
+
+- NEW-18 recognizes an explicit confirmation of the original commencement schedule.
+
 ### Added
 
 - Phase 1-5 production-engineering closure: Redis-backed fail-closed rate limiting, live Bailian /

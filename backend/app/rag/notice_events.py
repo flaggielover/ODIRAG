@@ -222,7 +222,7 @@ class _Extractor:
                 if i:
                     self.previous = _Clause()
                 for part, owner, opens in self.scope.clauses(sentence):
-                    self._record(hit.chunk_id, part, owner, opens)
+                    self._record(hit.chunk_id, part, owner, opens, sentence)
             if not content.endswith(("，", ",")):
                 self.previous = _Clause()
 
@@ -231,14 +231,34 @@ class _Extractor:
             return self.scope.antecedent(self.antecedent, part)
         return self.previous.implicit_owner(part, self.scope, self.topic.owner, inherited)
 
-    def _record(self, chunk_id: str, part: str, owner: EventOwner | None, opens: bool) -> None:
+    def _keeps_schedule(self, sentence: str, part: str) -> bool:
+        """C6 requires an entire affirmative statement with a bound subject.
+
+        Inspect the original sentence before stripping names or splitting off
+        conditions. A separate change still contributes its own veto.
+        """
+        if part != sentence or not part.endswith("仍按原定日期施行"):
+            return False
+        subject = part.removesuffix("仍按原定日期施行")
+        title = self.scope.target.title
+        if subject in (title, f"《{title}》"):
+            return True
+        return subject == "该办法" and self.topic.owner is EventOwner.TARGET
+
+    def _record(
+        self, chunk_id: str, part: str, owner: EventOwner | None, opens: bool, sentence: str
+    ) -> None:
         nodes = self.scope.participants(part)
         keys = self.scope.subject_keys(nodes, owner)
         body = _NAMED.sub("", part).replace(self.scope.target.title, "")
         local = self.scope.local_target(part, owner)
         inherited = self.previous.supplies_field(part) and not _other_field(body)
         disposition = _Disposition(body, inherited, _links(part, nodes), nodes)
-        kind = disposition.classify(part, self.timing, local)
+        kind = (
+            EventKind.REAFFIRMED
+            if self._keeps_schedule(sentence, part)
+            else disposition.classify(part, self.timing, local)
+        )
         bound = owner or self._implicit(part, inherited)
         if bound is None and keys and kind in (EventKind.CHANGE, EventKind.CONDITION):
             bound = EventOwner.UNCERTAIN
