@@ -23,11 +23,26 @@ async def broken_cache(mode):
     async def peer(reader, writer):
         accepted.append(writer)
         try:
-            if mode == "silent":
-                await reader.read()
-            else:
-                await reader.read(1)
+            # redis-py serializes connection setup under the pool lock.
+            # Acknowledge CLIENT SETINFO so *each* request reaches its
+            # command before the fault, even with simultaneous callers.
+            if mode != "handshake":
+                while True:
+                    header = await reader.readline()
+                    if not header:
+                        return
+                    parts = []
+                    for _ in range(int(header[1:])):
+                        size = int((await reader.readline())[1:])
+                        parts.append((await reader.readexactly(size + 2))[:-2])
+                    if parts[0].upper() != b"CLIENT":
+                        break
+                    writer.write(b"+OK\r\n")
+                    await writer.drain()
+            if mode == "disconnect":
                 writer.transport.abort()
+            else:
+                await reader.read()
         finally:
             writer.close()
 
@@ -46,27 +61,32 @@ async def broken_cache(mode):
             writer.close()
 
 
-async def test_silent_cache_has_a_deadline():
-    async with broken_cache("silent") as (cache, accepted):
+@pytest.mark.parametrize("stage", ["handshake", "silent"])
+async def test_silent_cache_has_a_deadline(stage):
+    async with broken_cache(stage) as (cache, accepted):
         for operation in (
-            cache.get("k"),
-            cache.get_many(["k"]),
-            cache.set("k", [1.0]),
-            cache.set_many([("k", [1.0])]),
+            lambda: cache.get("k"),
+            lambda: cache.get_many(["k"]),
+            lambda: cache.set("k", [1.0]),
+            lambda: cache.set_many([("k", [1.0])]),
         ):
             with pytest.raises(ProviderUnavailableError):
-                await asyncio.wait_for(operation, 1.5)
+                await asyncio.wait_for(operation(), 1.5)
         assert len(accepted) == 4
 
 
 async def test_saturation_never_opens_more_than_pool_budget():
     async with broken_cache("silent") as (cache, accepted):
+        pool = cache._client().connection_pool
+        warm = [await pool.get_connection() for _ in range(16)]
+        for connection in warm:
+            await pool.release(connection)
         async with asyncio.timeout(2):
             outcomes = await asyncio.gather(
                 *(cache.get(str(i)) for i in range(48)), return_exceptions=True
             )
         assert all(isinstance(exc, ProviderUnavailableError) for exc in outcomes)
-        assert 0 < len(accepted) <= 16
+        assert len(accepted) == 16
         assert not cache._client().connection_pool._in_use_connections
 
 

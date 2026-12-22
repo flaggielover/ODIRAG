@@ -165,3 +165,28 @@ async def test_heartbeat_lost_cancels_inflight_work(app, client, auth_headers, m
     assert stopped.is_set()
     run = await _load(app, run_id)
     assert (run.execution_token, run.completed_question_count) == ("successor", 0)
+
+
+async def test_failure_between_progress_flush_and_commit_rolls_back_both(
+    app, client, auth_headers, monkeypatch
+):
+    from app.repositories.evaluation import EvaluationRepository
+
+    questions = _questions(await _index_documents(app, client, auth_headers))
+    run_id = await _queued_run(app, questions, "rollback")
+    save = EvaluationRepository.save_question_result
+
+    async def crash(self, run, **kwargs):
+        await save(self, run, **kwargs)
+        assert run.completed_question_count == 1
+        raise OSError("simulated pre-commit failure")
+
+    monkeypatch.setattr(EvaluationRepository, "save_question_result", crash)
+    async with app.state.database.session_factory() as session:
+        service = build_evaluation_service(session, app.state.settings, app.state.runtime)
+        with pytest.raises(OSError, match="pre-commit"):
+            await service.resume(run_id)
+    run = await _load(app, run_id)
+    assert (run.status, run.completed_question_count, run.failed_question_count) == ("failed", 0, 0)
+    async with app.state.database.session_factory() as session:
+        assert (await session.scalars(select(EvaluationQuestionResult))).all() == []

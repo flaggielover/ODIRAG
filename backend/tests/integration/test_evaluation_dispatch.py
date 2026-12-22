@@ -244,3 +244,49 @@ async def test_unconfirmed_external_work_requires_explicit_resume(
         with pytest.raises(EvaluationNotClaimableError):
             await service(app, session).resume(run_id, generation=0)
     assert calls == [1]
+
+
+async def test_real_celery_connection_refusal_keeps_intent(app, client, auth_headers, monkeypatch):
+    questions = _questions(await _index_documents(app, client, auth_headers))
+    # Reserve an unlistened loopback port for the lifetime of the broker attempt.
+    import socket
+
+    with socket.socket() as port:
+        port.bind(("127.0.0.1", 0))
+        with Celery(
+            "refused", broker=f"redis://127.0.0.1:{port.getsockname()[1]}/0", set_as_current=False
+        ) as offline:
+            offline.conf.update(
+                task_publish_retry=False, broker_transport_options={"max_retries": 0}
+            )
+            monkeypatch.setattr(dispatch, "celery_app", offline)
+            response = await client.post(
+                "/api/evaluations/jobs",
+                headers=auth_headers,
+                json={"run_name": "real-outage", "questions": questions, **OPTIONS},
+            )
+            assert response.status_code == 202
+            run_id = response.json()["id"]
+            run = await _load(app, run_id)
+            assert run.status == "queued" and run.dispatch_after is not None
+            assert run.config_json["dispatch_options"] == OPTIONS
+
+
+async def test_permanent_preflight_failure_does_not_loop(app, client, auth_headers, monkeypatch):
+    questions = _questions(await _index_documents(app, client, auth_headers))
+    run_id = await abandoned_job(app, questions)
+    await _set(app, run_id, config_fingerprint="different")
+    async with app.state.database.session_factory() as session:
+        await dispatch.reject_invalid_dispatch(session, run_id, 1)
+        assert (await _load(app, run_id)).status == "queued"
+        await dispatch.reject_invalid_dispatch(session, run_id, 0)
+    assert (await _load(app, run_id)).status == "failed"
+    assert await sweep(app) == []
+    async with app.state.database.session_factory() as session:
+        assert not await service(app, session).repository.claim_run(
+            run_id,
+            token="late",
+            claimable_statuses=("failed",),
+            stale_before=datetime.now(UTC),
+            generation=0,
+        )
