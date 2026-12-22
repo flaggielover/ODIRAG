@@ -6,6 +6,22 @@
 > loopback addresses, reserved test address ranges and image digests are kept: they are public or
 > non-secret and are part of the technical evidence.
 
+## Phase 6 evaluation reliability (development)
+
+[WP-ENG verification and migration notes](docs/v2/WP_ENG_VERIFICATION.md) cover the
+[WP-ENG draft](https://github.com/flaggielover/ODIRAG/pull/23). The E03 follow-up
+addresses N6 from the [independent review](https://github.com/flaggielover/ODIRAG/pull/23#pullrequestreview-6464007250).
+On the reviewed commit, a server-cancelled renewal or read-only transaction aborted a
+healthy evaluation. The follow-up retries with a new session within the confirmed lease.
+It does not extend the deadline, rerun the question or override task cancellation.
+
+From backend, run `python -m pytest -q tests/integration/test_renewal_faults.py`
+with the two SQLAlchemy environments from the PostgreSQL integration workflow. Repeat
+on a disposable PostgreSQL instance via ODIRAG_TEST_POSTGRES_URL. The server faults use
+a transaction-local statement timeout and a read-only transaction. Idle session timeout
+is injected at the driver boundary. Live failover and production load remain unverified.
+These changes have not been deployed.
+
 ## Production Engineering Closure (2026-08-17, latest authoritative)
 
 This section supersedes older deployment, provider-availability, security, disaster-recovery,

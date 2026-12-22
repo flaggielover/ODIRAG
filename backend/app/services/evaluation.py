@@ -85,13 +85,16 @@ def _renewal_can_retry(exc: Exception) -> bool:
             "08001",
             "08003",
             "08006",  # connection loss
+            "25006",  # read-only transaction during failover
             "40001",
             "40P01",
             "55P03",  # transaction conflict or lock contention
             "53300",  # connection slots exhausted
+            "57014",  # statement timeout / server-side query cancellation
             "57P01",
             "57P02",
             "57P03",  # shutdown or recovery
+            "57P05",  # idle session timeout
         }
     return isinstance(exc, (DBAPIError, PoolTimeout, OSError))
 
