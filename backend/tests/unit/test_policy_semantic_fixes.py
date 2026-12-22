@@ -11,6 +11,7 @@ import hashlib
 import importlib.util
 import itertools
 import sys
+import time
 from datetime import date, timedelta
 from pathlib import Path
 from types import ModuleType
@@ -20,7 +21,12 @@ import pytest
 
 from app.policy_intelligence.extraction import PolicyFactExtractor
 from app.policy_intelligence.fact_extraction.values import VALIDITY_MARGIN_DAYS
-from app.policy_intelligence.models import FactStatus, PolicyRecord
+from app.policy_intelligence.models import (
+    FactStatus,
+    PolicyRecord,
+    PolicyRelation,
+    RelationKind,
+)
 from app.policy_intelligence.render import render_comparison
 from app.policy_intelligence.temporal import (
     CORPUS_CAVEAT,
@@ -31,7 +37,10 @@ from app.policy_intelligence.temporal import (
 
 REPO = Path(__file__).resolve().parents[3]
 DEV_SET_SHA256 = "57517a280f6af79bee6bff53c4e26a1c974762a02d1aa26cbd1115adc2c0759b"
-FIXED_GROUPS = ("S1", "S2", "S6")
+# The fixture names its issuer 省政府, a short form the issuer rules do not read, so the
+# 印发 date the case relies on is never extracted. The case and its verdict stay as
+# frozen: the result is an over-abstention (docs/v2/PI2_SEMANTIC_REPORT.md).
+OPEN_CASES = {"s4-n05": "over_abstention"}
 
 
 def _load_scorer() -> ModuleType:
@@ -62,12 +71,18 @@ def test_the_public_set_is_the_frozen_one() -> None:
 
 @pytest.mark.parametrize(
     "case",
-    [case for case in CASES if case["group"] in FIXED_GROUPS],
+    [case for case in CASES if case["case_id"] not in OPEN_CASES],
     ids=lambda case: case["case_id"],
 )
 def test_public_case(case: dict[str, Any]) -> None:
     result = scorer.score_case(case)
     assert result["pass"], result
+
+
+@pytest.mark.parametrize("case_id", sorted(OPEN_CASES))
+def test_open_public_case_abstains_and_is_not_hidden(case_id: str) -> None:
+    result = scorer.score_case(next(case for case in CASES if case["case_id"] == case_id))
+    assert result["outcomes"] == [OPEN_CASES[case_id]] and not result["pass"]
 
 
 def test_scorer_never_counts_an_abstention_as_correct() -> None:
@@ -232,3 +247,170 @@ def test_s6_the_caveat_matches_what_the_corpus_holds() -> None:
     assert notes()[-1] == CORPUS_CAVEAT
     assert notes(base)[-1] == CORPUS_CAVEAT  # "based on" is neither a repeal nor a revision
     assert notes(repealer)[-1] == UNRESOLVED_CAVEAT
+
+
+# --- S3 and S4: when a repeal takes effect --------------------------------------------
+
+REPEALER = "《丙办法》\n本办法自2021年1月1日起施行。"
+ISSUED = "《丙办法》\n2020年12月1日，财政部印发《丙办法》。本办法自2021年1月1日起施行。"
+
+
+def _repeal(statement: str, head: str = REPEALER) -> PolicyRelation:
+    found = [
+        item
+        for item in record(head + statement, "丙办法", "c").relations
+        if item.kind is RelationKind.REPEALS and item.target_title == "丁办法"
+    ]
+    assert len(found) == 1, found
+    return found[0]
+
+
+def _repeal_status(statement: str, day: date, head: str = REPEALER) -> TemporalStatus:
+    target = record("《丁办法》\n本办法自2019年1月1日起施行。", "丁办法", "d")
+    kb = PolicyKnowledgeBase([record(head + statement, "丙办法", "c"), target])
+    return kb.status_as_of("丁办法", day).status
+
+
+@pytest.mark.parametrize(
+    ("statement", "condition"),
+    [
+        ("新系统上线后，届时《丁办法》废止。", "新系统上线后"),
+        ("新系统上线后，\n《丁办法》废止。", "新系统上线后"),
+        ("新系统上线后原《丁办法》废止。", "新系统上线后"),
+        ("第三十条 新系统上线后，《丁办法》废止。", "新系统上线后"),
+        ("附则：新系统上线后，《丁办法》废止。", "新系统上线后"),
+        ("过渡期届满，《丁办法》自行废止。", "过渡期届满"),
+        ("自下月起，《丁办法》废止。", "自下月起"),
+        ("本办法施行满一年后，《丁办法》废止。", "本办法施行满一年后"),
+        ("待本办法施行、新系统上线后，《丁办法》废止。", "待本办法施行、新系统上线后"),
+        ("待本办法施行后，在资金到位的前提下，《丁办法》废止。", "在资金到位的前提下"),
+        ("待本办法施行后，经省政府批准后，《丁办法》废止。", "经省政府批准后"),
+        ("《丁办法》自省级平台建成之日起，予以废止。", "自省级平台建成之日起"),
+        ("《丁办法》自2023年1月起废止。", "自2023年1月起"),
+        ("《戊办法》自省级平台建成之日起废止，《丁办法》同时废止。", "自省级平台建成之日起"),
+    ],
+)
+def test_s3_s4_an_event_of_unknown_date_is_a_condition(statement: str, condition: str) -> None:
+    repeal = _repeal(statement)
+    assert (repeal.modality.value, repeal.condition) == ("conditional", condition)
+    assert _repeal_status(statement, date(2022, 6, 1)) is TemporalStatus.REPEAL_UNRESOLVED
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "同时，《丁办法》废止。",
+        "与此同时，《丁办法》废止。",
+        "自即日起，《丁办法》废止。",
+        "施行后，《丁办法》废止。",
+        "自发布之日起施行，《丁办法》同时废止。",
+        "《丙办法》施行后，《丁办法》同时废止。",
+        "待本办法施行后，《丁办法》废止。",
+        "《丁办法》在本办法施行后同时废止。",
+        "国家另有规定时，从其规定。《丁办法》同时废止。",
+        "新系统上线后，《戊办法》废止；《丁办法》同时废止。",
+    ],
+)
+def test_s3_s4_the_source_own_commencement_is_no_condition(statement: str) -> None:
+    repeal = _repeal(statement)
+    assert (repeal.modality.value, repeal.condition) == ("definite", None)
+    assert _repeal_status(statement, date(2020, 6, 1)) is TemporalStatus.EFFECTIVE_NO_END_STATED
+    assert _repeal_status(statement, date(2021, 1, 1)) is TemporalStatus.REPEALED_PER_STATEMENT
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "2021年6月1日后，《丁办法》废止。",
+        "2021年6月1日以后，《丁办法》废止。",
+        "自2021年6月1日零时起，《丁办法》废止。",
+        "《丁办法》自2021年6月1日（含）起废止。",
+        "《丁办法》于2021年6月1日后废止。",
+    ],
+)
+def test_s3_s4_a_calendar_date_is_the_date_of_the_repeal(statement: str) -> None:
+    repeal = _repeal(statement)
+    assert repeal.modality.value == "definite" and repeal.effective_from == date(2021, 6, 1)
+    quoted = "".join(item.quote for item in (repeal.evidence, *repeal.effective_evidence))
+    assert "2021年6月1日" in quoted
+    assert _repeal_status(statement, date(2021, 5, 31)) is TemporalStatus.EFFECTIVE_NO_END_STATED
+    assert _repeal_status(statement, date(2021, 6, 1)) is TemporalStatus.REPEALED_PER_STATEMENT
+
+
+def test_s3_a_date_further_away_in_the_sentence_does_not_date_the_repeal() -> None:
+    repeal = _repeal("自2021年6月1日起，按新标准执行，《丁办法》同时废止。")
+    assert (repeal.modality.value, repeal.effective_from) == ("definite", None)
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "《丁办法》设定的优惠政策到期后废止。",
+        "《丁办法》自新系统上线之日起不予废止。",
+        "《丁办法》自发布之日起施行，原办法同时废止。",
+        "《丁办法》自省级平台建成之日起不再受理新申请。",
+    ],
+)
+def test_s4_words_between_title_and_verb_do_not_make_a_repeal(statement: str) -> None:
+    relations = record(REPEALER + statement, "丙办法", "c").relations
+    assert not [item for item in relations if item.target_title == "丁办法"]
+
+
+@pytest.mark.parametrize(
+    "statement", ["《丁办法》自本办法印发之日起废止。", "自本办法印发之日起，《丁办法》废止。"]
+)
+def test_s4_the_source_own_issue_date_dates_the_repeal(statement: str) -> None:
+    repeal = _repeal(statement, ISSUED)
+    assert (repeal.modality.value, repeal.effective_event) == ("definite", "issued_on")
+    before, on = date(2020, 11, 30), date(2020, 12, 1)
+    assert _repeal_status(statement, before, ISSUED) is TemporalStatus.EFFECTIVE_NO_END_STATED
+    assert _repeal_status(statement, on, ISSUED) is TemporalStatus.REPEALED_PER_STATEMENT
+    assert _repeal(statement).modality.value == "conditional"  # no 印发 date in the text
+
+
+def test_s4_the_issue_date_may_come_from_another_document_and_is_then_cited() -> None:
+    source = record(REPEALER + "《丁办法》自本办法印发之日起废止。", "丙办法", "c")
+    dated = record("2020年12月1日，财政部印发《丙办法》。", "丙办法", "e")
+    other = record("2020年12月9日，财政部印发《丙办法》。", "丙办法", "f")
+    target = record("《丁办法》\n本办法自2019年1月1日起施行。", "丁办法", "d")
+    known = PolicyKnowledgeBase([source, dated, target]).status_as_of("丁办法", date(2020, 12, 5))
+    assert known.status is TemporalStatus.REPEALED_PER_STATEMENT
+    assert {item.document_id for item in known.evidence} == {"c", "e"}
+    disputed = PolicyKnowledgeBase([source, dated, other, target])
+    status = disputed.status_as_of("丁办法", date(2020, 12, 20)).status
+    assert status is TemporalStatus.REPEAL_UNRESOLVED
+
+
+# --- S5: exceptions -------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("statement", "quoted"),
+    [
+        ("《丁办法》除第五条外同时废止。", ["除第五条外"]),
+        ("《丁办法》（第五条除外）同时废止。", ["第五条除外"]),
+        ("除第五条外，《戊办法》、《丁办法》同时废止。", ["除第五条外"]),
+        ("《丁办法》同时废止，但涉密项目除外，已受理的仍按原规定办理。", ["但涉密项目除外"]),
+        ("《丁办法》同时废止，自2021年1月1日起执行，但金融机构除外。", []),
+        ("《丁办法》同时废止，但金融机构适用本办法时除外的情形另行规定。", []),
+        ("除第五条外，各条自发布之日起施行，《丁办法》同时废止。", []),
+    ],
+)
+def test_s5_only_a_clause_next_to_the_repeal_is_its_exception(
+    statement: str, quoted: list[str]
+) -> None:
+    repeal = _repeal(statement)
+    assert [item.quote for item in repeal.exceptions] == quoted
+
+
+def test_s5_a_repeated_repeal_keeps_the_exceptions_of_both() -> None:
+    repeal = _repeal("《丁办法》同时废止，但涉密项目除外。《丁办法》同时废止，但已批准的项目除外。")
+    assert [item.quote for item in repeal.exceptions] == ["但涉密项目除外", "但已批准的项目除外"]
+
+
+def test_long_sentences_are_read_in_reasonable_time() -> None:
+    """Looking back from a repeal is bounded; unbounded it took 30 times longer."""
+
+    started = time.perf_counter()
+    record(REPEALER + ("除" * 70 + "《丁办法》废止") * 300, "丙办法", "c")
+    assert time.perf_counter() - started < 5

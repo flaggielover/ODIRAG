@@ -16,5 +16,42 @@
     "reason": "施行日加 5 年得到 2024-12-31，与明示到期日 2022-12-31 矛盾，新增 validity_inconsistent；原有事实的值不变"
    }
   ]
+ },
+ {
+  "from": "snapshot_v3.json",
+  "to": "snapshot_v4.json",
+  "work_package": "PI-2b",
+  "changes": [
+   {
+    "source": "contract",
+    "id": "c-pi-s3",
+    "change": "output_changed",
+    "fields": [
+     "relations"
+    ],
+    "fix": "PI-S3",
+    "reason": "“新系统上线后”使废止由 definite 改为 conditional，并记录条件原文"
+   },
+   {
+    "source": "contract",
+    "id": "c-pi-s4",
+    "change": "output_changed",
+    "fields": [
+     "relations"
+    ],
+    "fix": "PI-S4",
+    "reason": "“自省级平台建成之日起废止”由未抽出改为 conditional 废止关系"
+   },
+   {
+    "source": "contract",
+    "id": "c-pi-s5",
+    "change": "output_changed",
+    "fields": [
+     "relations"
+    ],
+    "fix": "PI-S5",
+    "reason": "废止关系新增 exceptions，引用“但本办法施行前已批准的项目除外”；其余字段不变"
+   }
+  ]
  }
 ]

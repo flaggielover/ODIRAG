@@ -1,7 +1,8 @@
 """Patterns and lookup tables of the policy fact rules.
 
-Moved from ``extraction.py`` without edits (PI-1): a change to any pattern here is
-a change of extraction behaviour and must show up in the differential snapshot.
+Moved from ``extraction.py`` without edits (PI-1). A change to any pattern here is a
+change of extraction behaviour and must show up in the differential snapshot; the
+patterns marked PI-2 were added with the semantic fixes S3-S5.
 """
 
 from __future__ import annotations
@@ -220,12 +221,57 @@ _PARTS = (
     r"第[一二三四五六七八九十百零〇\d]+[条款项](?:[、和及至]第?[一二三四五六七八九十百零〇\d]+[条款项])*"
     r"|中[^。；《》]{0,40}?(?:的规定|的条款|的内容|有关规定|相关规定)|(?:的)?(?:有关|相关)(?:规定|条款)"
 )
+# PI-2 (S4): "自省级平台建成之日起", "待新系统上线后", "在过渡期结束后" between the title
+# and the verb. The opening word is required: without it the words after the title may
+# be another subject ("《A》设定的优惠到期后废止"). "同时", "及时" … do not end an event.
+_MOMENT = r"(?:之日起?|之时起?|以后|之后|后|(?<![同及按临暂届])时|起)"
+_REPEAL_EVENT = (
+    r"(?:自|从|待|在|于|俟)(?:《[^《》]{1,80}》|[^《》。；！？，,\n]){1,40}?"
+    + _MOMENT
+    + r"\s*[，,]?"
+)
 _REPEAL = re.compile(
     r"(?:原)?《(?P<t>[^《》]{2,80})》\s*(?:[（(](?P<paren>[^（）()]{0,80})[）)])?\s*"
-    rf"(?P<parts>{_PARTS})?\s*(?:(?:已经?)?(?:自|从|于){date_pattern('r')}起?\s*)?"
+    rf"(?P<parts>{_PARTS})?\s*(?P<carved>除[^《》。；！？，,\n]{{1,60}}?外\s*[，,]?\s*)?"
+    rf"(?:(?:已经?)?(?:自|从|于){date_pattern('r')}起?\s*|(?P<event>{_REPEAL_EVENT})\s*)?"
     r"(?:同时|即行|自行|一并|相应)?(?:予以)?(?P<verb>废止|失效|停止执行)"
 )
 _REPEAL_DATE_BEFORE = re.compile(rf"(?:自|从|于){date_pattern('p')}起?\s*[，,]?\s*(?:原)?$")
+# PI-2 (S3): a clause before the repeal that names a moment ("新系统上线后").
+_MOMENT_CLAUSE = re.compile(rf"^(?P<c>.{{2,}}?(?:{_MOMENT}|届满|期满))$", re.DOTALL)
+# connectives that end like a moment but name none
+_CONNECTIVE = re.compile(
+    r"(?:此|今|其|然|最|随|事|先|前)后|(?:从|自)?(?:此|今|即日)(?:以|之)?[后起]"
+)
+_PROCEDURE_DONE = re.compile(r"^经(?!.*(?:批准|同意|审定|审议通过|备案)后$)")
+_SELF_EVENT = re.compile(
+    r"(?:自|从|待|在|于|俟)?\s*(?P<who>本(?:实施)?(?:办法|规定|细则|通知|方案|标准|意见|条例|决定"
+    r"|公告|指南|措施|规范|制度|计划|规划|准则|规则|文件|政策|规程|目录|清单)|《(?P<title>[^《》]+)》)?"
+    r"\s*(?:正式)?(?P<event>施行|实施|执行|生效|印发|颁布|出台|发布|公布)的?"
+    r"(?:之日起?|之时起?|以后|之后|后|时|同时)"
+)
+_SELF_COMMENCES = re.compile(
+    r"(?:本[^，,《》自于从]{1,8}|《(?P<title>[^《》]+)》)?\s*(?:自|于|将于|从)[^《》]{1,40}"
+    r"(?:施行|实施|执行|生效|试行)"
+)
+_MOMENT_DATE = re.compile(
+    rf"(?:本[^自从于]{{1,8}})?\s*(?:自|从|于|在)?\s*{date_pattern('q')}\s*(?:[（(]含[^（）()]{{0,4}}[）)])?"
+    r"\s*(?:[0零〇]\s*时|零点)?\s*(?:起|以后|之后|后)?"
+)
+_CLAUSE_LABEL = re.compile(
+    r"^\s*(?:第[一二三四五六七八九十百零〇\d]+[条款项]|[（(]?[一二三四五六七八九十\d]+[）)、.．])\s*"
+)
+_CLAUSE = re.compile(r"(?:《[^《》]*》|[（(][^（）()]*[）)]|[^，,：:])+")
+# PI-2 (S5): what a repeal leaves out. Only a clause next to the repeal belongs to it.
+_CARVE_OUT = r"(?:除外|不在此限|不受此限)"
+_EXCEPTION_AFTER = re.compile(
+    rf"(?:\s*[，,]\s*(?P<same>(?:但是?[^。；！？]{{2,80}}?|[^。；！？，,]{{2,80}}?){_CARVE_OUT})"
+    rf"|\s*。\s*(?P<next>(?:但是?|其中)[^。；！？]{{2,80}}?{_CARVE_OUT})"
+    rf"|\s*[（(](?P<paren>[^（）()]{{2,80}}?{_CARVE_OUT})[）)])(?=\s*(?:[。；！？，,]|$))"
+)
+_EXCEPTION_BEFORE = re.compile(
+    r"(?P<x>除[^。；！？，,]{1,80}?外)\s*[，,]\s*(?:原?《[^《》]+》\s*(?:[（(][^（）()]*[）)])?\s*[、和及与]\s*)*$"
+)
 _INTERPRETATION = re.compile(r"解读|答记者问|问答")
 _REPORT_CUE = re.compile(r"已于|已经|已被|据悉|日前|此前已|业已")
 _TRANSITION = re.compile(

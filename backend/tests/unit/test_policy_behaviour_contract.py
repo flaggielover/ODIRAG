@@ -235,7 +235,7 @@ def test_known_candidate_leap_day_window_ends_two_days_before_the_anniversary() 
     assert record.value("validity_window")["nominal_end"] == date(2021, 2, 27)
 
 
-# --- relations (PI-S3..S5 pinned) -----------------------------------------------------
+# --- relations (PI-S3..S5) -----------------------------------------------------
 
 _REPEALER = "《丙办法》\n本办法自2021年1月1日起施行。"
 
@@ -258,19 +258,25 @@ def test_waiting_condition_makes_a_repeal_conditional() -> None:
     assert _repeals(record) == [("conditional", "丁办法")]
 
 
-def test_known_pi_s3_condition_without_dai_is_read_as_definite() -> None:
+def test_condition_without_dai_makes_a_repeal_conditional() -> None:
+    """PI-S3, fixed in PI-2."""
+
     record = extract(_REPEALER + "新系统上线后，《丁办法》（国办发〔2019〕3号）废止。", "丙办法")
-    assert _repeals(record) == [("definite", "丁办法")]
+    assert _repeals(record) == [("conditional", "丁办法")]
 
 
-def test_known_pi_s4_event_dated_repeal_is_not_extracted() -> None:
+def test_event_dated_repeal_is_conditional() -> None:
+    """PI-S4, fixed in PI-2."""
+
     record = extract(
         _REPEALER + "《丁办法》（国办发〔2019〕3号）自省级平台建成之日起废止。", "丙办法"
     )
-    assert _repeals(record) == []
+    assert _repeals(record) == [("conditional", "丁办法")]
 
 
-def test_known_pi_s5_proviso_after_a_repeal_is_not_recorded() -> None:
+def test_proviso_after_a_repeal_is_recorded_as_an_exception() -> None:
+    """PI-S5, fixed in PI-2."""
+
     record = extract(
         _REPEALER + "《丁办法》（国办发〔2019〕3号）同时废止，但本办法施行前已批准的项目除外。",
         "丙办法",
@@ -278,6 +284,7 @@ def test_known_pi_s5_proviso_after_a_repeal_is_not_recorded() -> None:
     repeal = next(item for item in record.relations if item.kind is RelationKind.REPEALS)
     assert repeal.modality is EffectModality.DEFINITE
     assert repeal.transition == ()
+    assert [item.quote for item in repeal.exceptions] == ["但本办法施行前已批准的项目除外"]
 
 
 # --- determinism and input order ------------------------------------------------------

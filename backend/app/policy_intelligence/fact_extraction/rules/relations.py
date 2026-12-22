@@ -11,21 +11,16 @@ from app.policy_intelligence.fact_extraction.context import ExtractionContext
 from app.policy_intelligence.fact_extraction.patterns import (
     _BASED_ON,
     _BASIS,
-    _CONDITION_CUE,
-    _INTERPRETATION,
     _NUMBER,
-    _PROPOSED_CUE,
     _REPEAL,
-    _REPEAL_DATE_BEFORE,
-    _REPORT_CUE,
     _REVISES,
     _TRANSITION,
     _VERSION,
 )
-from app.policy_intelligence.fact_extraction.values import match_date, normalize_title
+from app.policy_intelligence.fact_extraction.rules.repeals import exceptions, repeal_timing
+from app.policy_intelligence.fact_extraction.values import normalize_title
 from app.policy_intelligence.identity import document_number_key
 from app.policy_intelligence.models import (
-    EffectModality,
     PolicyRelation,
     RelationKind,
     RepealScope,
@@ -62,6 +57,7 @@ def relation_key(relation: PolicyRelation) -> tuple[object, ...]:
         relation.effective_from,
         relation.condition,
         relation.target_version,
+        relation.effective_event,
     )
 
 
@@ -97,7 +93,7 @@ def relations(ctx: ExtractionContext, facts: FactView) -> list[PolicyRelation]:
     issuers = facts.get("issuers")
     names = () if issuers is None else tuple(issuers.value)
     kept: dict[tuple[object, ...], PolicyRelation] = {}
-    for relation in _statements(ctx, _own_number(facts)):
+    for relation in _statements(ctx, facts):
         key = relation_key(relation)
         kept[key] = _merge(kept[key], relation) if key in kept else relation
     return [replace(relation, issuers=names) for relation in kept.values()]
@@ -108,14 +104,15 @@ def _own_number(facts: FactView) -> str | None:
     return None if number is None else document_number_key(number.value)
 
 
-def _statements(ctx: ExtractionContext, own_number: str | None) -> Iterator[PolicyRelation]:
+def _statements(ctx: ExtractionContext, facts: FactView) -> Iterator[PolicyRelation]:
+    own_number = _own_number(facts)
     for kind, pattern in _PATTERNS:
         for match in pattern.finditer(ctx.text):
             identity = _target_identity(ctx, kind, match, own_number)
             if identity is None:
                 continue  # a policy does not repeal or rest on itself
             if kind is RelationKind.REPEALS:
-                yield _repeal(ctx, match, identity)
+                yield _repeal(ctx, facts, match, identity)
             else:
                 yield PolicyRelation(
                     kind,
@@ -131,11 +128,13 @@ def _merge(first: PolicyRelation, repeated: PolicyRelation) -> PolicyRelation:
     corroborating = first.corroborating
     if repeated.evidence not in {first.evidence, *corroborating}:
         corroborating = (*corroborating, repeated.evidence)
-    # the repeated statement's transition clauses are kept as well
-    transition = first.transition + tuple(
-        clause for clause in repeated.transition if clause not in first.transition
+    # the repeated statement's transition clauses and exceptions are kept as well
+    return replace(
+        first,
+        corroborating=corroborating,
+        transition=tuple(dict.fromkeys((*first.transition, *repeated.transition))),
+        exceptions=tuple(dict.fromkeys((*first.exceptions, *repeated.exceptions))),
     )
-    return replace(first, corroborating=corroborating, transition=transition)
 
 
 def _target_number(match: re.Match[str]) -> str | None:
@@ -168,14 +167,10 @@ def _target_identity(
 
 
 def _repeal(
-    ctx: ExtractionContext, match: re.Match[str], identity: TargetIdentity
+    ctx: ExtractionContext, facts: FactView, match: re.Match[str], identity: TargetIdentity
 ) -> PolicyRelation:
     begin, finish = ctx.sentence_start(match.start()), ctx.sentence_end(match.end())
-    before = ctx.text[begin : match.start()]
-    modality, condition = _repeal_modality(ctx, before, ctx.text[begin : match.end()])
-    when = match_date(match)
-    if when is None and (prior := _REPEAL_DATE_BEFORE.search(before)):
-        when = match_date(prior)
+    timing = repeal_timing(ctx, facts, match)
     # transition clauses: the repeal sentence and the one after it
     transition = tuple(
         ctx.evidence(found)
@@ -189,34 +184,15 @@ def _repeal(
         match.group("t"),
         _target_number(match),
         ctx.evidence(match),
-        modality=modality,
+        modality=timing.modality,
         scope=RepealScope.PARTIAL if parts else RepealScope.WHOLE,
         parts=parts.strip() if parts else None,
-        effective_from=when,
-        condition=condition,
+        effective_from=timing.day,
+        condition=timing.condition,
         transition=transition,
         target_version=(version.group("v") or version.group("w")) if version else None,
         target_identity=identity,
-    )
-
-
-def _repeal_modality(
-    ctx: ExtractionContext, before: str, clause: str
-) -> tuple[EffectModality, str | None]:
-    """Reported outranks proposed, which outranks conditional (and its condition)."""
-
-    if _is_report(ctx) or _REPORT_CUE.search(clause):
-        return EffectModality.REPORTED, None
-    if ctx.draft or _PROPOSED_CUE.search(before):
-        return EffectModality.PROPOSED, None
-    if condition := _CONDITION_CUE.search(clause):
-        return EffectModality.CONDITIONAL, condition.group("c")
-    return EffectModality.DEFINITE, None
-
-
-def _is_report(ctx: ExtractionContext) -> bool:
-    """An interpretation reports a repeal; it is not the repealing act."""
-
-    return ctx.kind == "interpretation" or bool(
-        _INTERPRETATION.search(f"{ctx.title}|{ctx.text[:60]}")
+        exceptions=exceptions(ctx, match),
+        effective_event=timing.event,
+        effective_evidence=timing.evidence,
     )

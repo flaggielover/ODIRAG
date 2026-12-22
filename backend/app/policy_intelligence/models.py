@@ -120,7 +120,7 @@ class PolicyRelation:
     (``issuers`` of the source), what exactly (``target_number``,
     ``target_version``, ``scope``/``parts``), from when (``effective_from`` when the
     repeal names its own date, else the source's effective date), under which
-    ``condition`` and with which ``transition`` clauses, and whether the text is the
+    ``condition``, with which ``transition`` clauses and ``exceptions``, and whether the text is the
     repealing act or a report of it (``modality``). Nothing is resolved here.
     """
 
@@ -144,6 +144,13 @@ class PolicyRelation:
     # kind, target, normalised 文号, identity, parts, modality, date and condition).
     # They are evidence for the one relation, not separate relations.
     corroborating: tuple[Evidence, ...] = ()
+    # PI-2 (S5): what the repeal leaves out ("但已批准的项目除外")
+    exceptions: tuple[Evidence, ...] = ()
+    # PI-2 (S4): the field of the source's own event the repeal takes effect with
+    # ("自本办法印发之日起废止" -> issued_on); None: the source's own commencement
+    effective_event: str | None = None
+    # where ``effective_from`` is written, when that is outside ``evidence``
+    effective_evidence: tuple[Evidence, ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
         identity = (
@@ -156,9 +163,20 @@ class PolicyRelation:
             if self.corroborating
             else {}
         )
+        added: dict[str, Any] = {
+            name: [item.as_dict() for item in evidence]
+            for name, evidence in (
+                ("exceptions", self.exceptions),
+                ("effective_evidence", self.effective_evidence),
+            )
+            if evidence
+        }
+        if self.effective_event is not None:
+            added["effective_event"] = self.effective_event
         return {
             **identity,
             **corroborating,
+            **added,
             "kind": self.kind.value,
             "source_title": self.source_title,
             "target_title": self.target_title,

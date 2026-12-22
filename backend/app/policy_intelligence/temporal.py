@@ -433,16 +433,6 @@ class PolicyKnowledgeBase:
         if relation.modality is EffectModality.PROPOSED:
             notes.append(f"{name}拟废止本文件（草案或拟议表述），尚非废止行为")
             return None
-        if relation.modality is EffectModality.REPORTED:
-            notes.append(f"{name}转述本文件已被废止；转述不是废止文件本身，未据此认定")
-            unresolved.append(relation.evidence)
-            return None
-        if relation.modality is EffectModality.CONDITIONAL:
-            notes.append(
-                f"{name}声明在条件满足后废止本文件（{relation.condition}），条件是否满足未知"
-            )
-            unresolved.append(relation.evidence)
-            return None
         source_record = (
             self.merged(
                 source.subject,
@@ -451,23 +441,9 @@ class PolicyKnowledgeBase:
             )
             or source
         )
-        premises: tuple[Evidence, ...] = ()
-        basis = FactStatus.STATED
-        when = relation.effective_from
-        if (
-            when is None
-            and source_record.get("effective_on_conflict") is None
-            and (effective := source_record.get("effective_on")) is not None
-        ):
-            when, premises, basis = (
-                effective.value,
-                effective.evidence,
-                effective.status,
-            )
+        when, premises, basis = _repeal_date(relation, source_record)
         if when is None:
-            notes.append(
-                f"{name}声明废止本文件，但未载明废止或施行日期，无法判断截至该日是否已废止"
-            )
+            notes.append(f"{name}{_unresolved_reason(relation)}")
             unresolved.append(relation.evidence)
             return None
         if as_of < when:
@@ -476,12 +452,15 @@ class PolicyKnowledgeBase:
         repeal_notes = [f"{name}声明自{when.isoformat()}起废止本文件"]
         if relation.transition:
             repeal_notes.append("废止声明附有过渡条款，部分事项可能仍按本文件办理")
+        if relation.exceptions:
+            quoted = "；".join(item.quote for item in relation.exceptions)
+            repeal_notes.append(f"废止声明附有例外条款，例外事项不在废止之列：{quoted}")
         return StatusAssessment(
             record.subject,
             as_of,
             TemporalStatus.REPEALED_PER_STATEMENT,
             basis,
-            (relation.evidence, *premises, *relation.transition),
+            (relation.evidence, *premises, *relation.transition, *relation.exceptions),
             (*notes, *repeal_notes),
         )
 
@@ -540,6 +519,36 @@ class PolicyKnowledgeBase:
             except TypeError:
                 order = None
         return Comparison(field_name, tuple(rows), order, tuple(notes))
+
+
+def _repeal_date(
+    relation: PolicyRelation, source: PolicyRecord
+) -> tuple[date | None, tuple[Evidence, ...], FactStatus]:
+    """The day a repeal takes effect, its premises and basis; None when it is not known."""
+
+    undecided: tuple[None, tuple[Evidence, ...], FactStatus] = (None, (), FactStatus.UNKNOWN)
+    if relation.modality is EffectModality.REPORTED:
+        return undecided
+    # with the source's own 印发/发布/公布, possibly dated by another of its documents
+    event = None if relation.effective_event is None else source.get(relation.effective_event)
+    if event is not None:
+        return event.value, event.evidence, event.status
+    if relation.modality is EffectModality.CONDITIONAL or relation.effective_event is not None:
+        return undecided
+    if relation.effective_from is not None:
+        return relation.effective_from, relation.effective_evidence, FactStatus.STATED
+    effective = source.get("effective_on")
+    if effective is None or source.get("effective_on_conflict") is not None:
+        return undecided
+    return effective.value, effective.evidence, effective.status
+
+
+def _unresolved_reason(relation: PolicyRelation) -> str:
+    if relation.modality is EffectModality.REPORTED:
+        return "转述本文件已被废止；转述不是废止文件本身，未据此认定"
+    if relation.modality is EffectModality.CONDITIONAL:
+        return f"声明在条件满足后废止本文件（{relation.condition}），条件是否满足未知"
+    return "声明废止本文件，但未载明废止或施行日期，无法判断截至该日是否已废止"
 
 
 def _value_note(row: ComparisonRow) -> str | None:

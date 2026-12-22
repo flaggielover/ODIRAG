@@ -74,3 +74,9 @@ cd backend && python ../scripts/eval/policy_semantics_score.py [CASES.jsonl]
 | S6 | 9 | 2 | 6 | 0 | 3 | 0 | 3 | 0 | 0 | 7 |
 | 组合 | 7 | 2 | 5 | 2 | 0 | 0 | 0 | 1 | 0 | 3 |
 | 合计 | 107 | 42 | 58 | 46 | 3 | 0 | 3 | 7 | 24 | 39 |
+
+## 7. 冻结后的补记
+
+以上各节自提交 `3f61532` 起未改动。
+
+- **`s4-n05`，待独立审查者确认。** 判据不变：必答，预期 `repealed_per_statement`。实现返回 `repeal_unresolved`，计为错误拒答。原因是夹具使用机关简称“省政府”，而现有机关名规则不识别，印发日期因此缺失。这与 S4 的语义无关，但按 §4 的字面要求 G1 未满足。见[报告](PI2_SEMANTIC_REPORT.md) §1。
