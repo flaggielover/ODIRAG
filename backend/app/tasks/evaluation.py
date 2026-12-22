@@ -19,6 +19,7 @@ def execute_evaluation(
     concurrency: int = 1,
     case_timeout_seconds: float | None = 120.0,
     max_attempts: int = 2,
+    generation: int = 0,
 ) -> dict[str, Any]:
     return asyncio.run(
         _execute(
@@ -26,6 +27,7 @@ def execute_evaluation(
             concurrency=concurrency,
             case_timeout_seconds=case_timeout_seconds,
             max_attempts=max_attempts,
+            generation=generation,
         )
     )
 
@@ -41,6 +43,7 @@ async def _execute(
     concurrency: int,
     case_timeout_seconds: float | None,
     max_attempts: int,
+    generation: int = 0,
 ) -> dict[str, Any]:
     # Imported lazily: the route module pulls in FastAPI dependencies that a
     # worker importing celery_app does not otherwise need.
@@ -51,6 +54,7 @@ async def _execute(
         EvaluationExecutionOptions,
         EvaluationNotClaimableError,
     )
+    from app.services.evaluation_dispatch import reject_invalid_dispatch
 
     settings = get_settings()
     database = DatabaseManager(settings)
@@ -73,11 +77,14 @@ async def _execute(
                 max_attempts=max_attempts,
             )
             try:
-                run = await service.resume(run_id, options=options)
+                run = await service.resume(run_id, options=options, generation=generation)
             except EvaluationNotClaimableError:
                 # Redelivered message (acks_late) or a second resume while a
                 # live worker owns the run: nothing to do, nothing changed.
                 return {"run_id": run_id, "status": "skipped_not_claimable"}
+            except ValueError:
+                await reject_invalid_dispatch(session, run_id, generation)
+                raise
             return {
                 "run_id": run.id,
                 "status": run.status,
@@ -102,4 +109,20 @@ async def _mark_stale() -> dict[str, list[int]]:
             return {"interrupted": await service.mark_stale_runs_interrupted(stale_before=cutoff)}
     finally:
         await runtime.close()
+        await database.dispose()
+
+
+@celery_app.task(name="odirag.evaluation.recover")  # type: ignore[untyped-decorator]
+def recover_evaluations() -> list[int]:
+    return asyncio.run(_recover())
+
+
+async def _recover() -> list[int]:
+    from app.services.evaluation_dispatch import recover_dispatches
+
+    database = DatabaseManager(get_settings())
+    try:
+        async with database.session_factory() as session:
+            return await recover_dispatches(session)
+    finally:
         await database.dispose()

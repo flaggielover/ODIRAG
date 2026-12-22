@@ -169,11 +169,11 @@ async def candidates(session: AsyncSession, runtime: ApplicationRuntime) -> tupl
             Document.document_id,
             Document.version,
             Document.title,
-            Document.source_url,
+            Document.source_url.label("url"),
             Chunk.chunk_id,
             Chunk.content,
-            Chunk.section_title,
-            field,
+            Chunk.section_title.label("section"),
+            field.label("field"),
         )
         .select_from(Chunk)
         .join(Document, Document.id == Chunk.document_id)
@@ -202,7 +202,7 @@ async def candidates(session: AsyncSession, runtime: ApplicationRuntime) -> tupl
         .order_by(Document.updated_at.desc(), Chunk.chunk_index, Document.id.desc())
         .limit(64)
     )
-    rows = [Evidence(*record) for record in await session.execute(query)]
+    rows = [Evidence(**dict(record)) for record in (await session.execute(query)).mappings()]
     ordered = _ordered_candidates(rows, index)
     if not ordered:
         return ()

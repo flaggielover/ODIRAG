@@ -2,11 +2,15 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import weakref
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
 from typing import Protocol
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from redis.asyncio import Redis
+from redis.asyncio import BlockingConnectionPool
+from redis.asyncio import Redis as RedisClient
 
 from app.providers import ProviderUnavailableError
 
@@ -50,6 +54,37 @@ class InMemoryEmbeddingCache:
         self.values[key] = list(vector)
 
 
+class Redis:
+    """Build a cache client that owns its bounded pool and closes it on aclose."""
+
+    @staticmethod
+    def from_url(redis_url: str, *, timeout_seconds: float) -> RedisClient:
+        # redis-py gives URL options priority over kwargs. A shared Redis
+        # URL must not override the optional embedding cache's own budget.
+        parts = urlsplit(redis_url)
+        reserved = {
+            "socket_connect_timeout",
+            "socket_timeout",
+            "max_connections",
+            "timeout",
+            "retry_on_timeout",
+        }
+        query = [
+            (k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k not in reserved
+        ]
+        url = urlunsplit(parts._replace(query=urlencode(query)))
+        pool = BlockingConnectionPool.from_url(
+            url,
+            decode_responses=True,
+            socket_connect_timeout=timeout_seconds,
+            socket_timeout=timeout_seconds,
+            retry_on_timeout=False,
+            max_connections=16,
+            timeout=timeout_seconds / 2,  # reserve time for actual I/O
+        )
+        return RedisClient.from_pool(pool)
+
+
 class RedisEmbeddingCache:
     """Redis-backed vector cache.
 
@@ -59,53 +94,56 @@ class RedisEmbeddingCache:
     ``asyncio.run`` per Celery task) never shares a connection across loops.
     """
 
-    def __init__(self, redis_url: str, *, ttl_seconds: int = 30 * 24 * 3600) -> None:
+    def __init__(
+        self, redis_url: str, *, ttl_seconds: int = 30 * 24 * 3600, timeout_seconds: float = 0.25
+    ) -> None:
+        if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
+            raise ValueError("cache timeout must be positive and finite")
         self.redis_url = redis_url
+        self.timeout_seconds = timeout_seconds
         self.ttl_seconds = ttl_seconds
-        self._clients: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, Redis] = (
+        self._clients: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, RedisClient] = (
             weakref.WeakKeyDictionary()
         )
 
-    def _client(self) -> Redis:
+    def _client(self) -> RedisClient:
         loop = asyncio.get_running_loop()
         client = self._clients.get(loop)
         if client is None:
-            client = Redis.from_url(self.redis_url, decode_responses=True)
+            client = Redis.from_url(self.redis_url, timeout_seconds=self.timeout_seconds)
             self._clients[loop] = client
         return client
 
-    async def get(self, key: str) -> list[float] | None:
+    @asynccontextmanager
+    async def _operation(self) -> AsyncIterator[RedisClient]:
+        # Include checkout, DNS, handshake, writes and the complete reply.
         try:
-            value = await self._client().get(key)
+            async with asyncio.timeout(self.timeout_seconds):
+                yield self._client()
         except Exception as exc:
-            raise ProviderUnavailableError("redis_embedding_cache", str(exc)) from exc
-        return _decode(value)
+            raise ProviderUnavailableError("redis_embedding_cache", type(exc).__name__) from exc
+
+    async def get(self, key: str) -> list[float] | None:
+        async with self._operation() as client:
+            return _decode(await client.get(key))
 
     async def get_many(self, keys: Sequence[str]) -> list[list[float] | None]:
         if not keys:
             return []
-        try:
-            values = await self._client().mget(list(keys))
-        except Exception as exc:
-            raise ProviderUnavailableError("redis_embedding_cache", str(exc)) from exc
-        return [_decode(value) for value in values]
+        async with self._operation() as client:
+            return [_decode(value) for value in await client.mget(list(keys))]
 
     async def set(self, key: str, vector: list[float]) -> None:
-        try:
-            await self._client().set(key, json.dumps(vector), ex=self.ttl_seconds)
-        except Exception as exc:
-            raise ProviderUnavailableError("redis_embedding_cache", str(exc)) from exc
+        async with self._operation() as client:
+            await client.set(key, json.dumps(vector), ex=self.ttl_seconds)
 
     async def set_many(self, items: Sequence[tuple[str, list[float]]]) -> None:
         if not items:
             return
-        try:
-            async with self._client().pipeline(transaction=False) as pipeline:
-                for key, vector in items:
-                    pipeline.set(key, json.dumps(vector), ex=self.ttl_seconds)
-                await pipeline.execute()
-        except Exception as exc:
-            raise ProviderUnavailableError("redis_embedding_cache", str(exc)) from exc
+        async with self._operation() as client, client.pipeline(transaction=False) as pipeline:
+            for key, vector in items:
+                pipeline.set(key, json.dumps(vector), ex=self.ttl_seconds)
+            await pipeline.execute()
 
     async def close(self) -> None:
         """Close the client of the running loop (clients of other loops are dropped)."""

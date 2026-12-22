@@ -1,11 +1,36 @@
 from __future__ import annotations
 
+from contextvars import ContextVar
+from typing import Any
+
 from celery import Celery
 
 from app.config import get_settings
 
+# Only the durable outbox owns its retries and tracks results in SQL.
+# Other users of send_task (including callers awaiting AsyncResult) keep
+# Celery's normal delivery settings.
+outbox_publish = ContextVar("outbox_publish", default=False)
+
+
+class _ApplicationCelery(Celery):  # type: ignore[misc]
+    def send_task(self, name: str, *args: Any, **options: Any) -> Any:
+        if not outbox_publish.get():
+            return super().send_task(name, *args, **options)
+        transport = {
+            "socket_connect_timeout": 0.5,
+            "socket_timeout": 0.5,
+            "max_retries": 0,
+            "retry_on_timeout": False,
+        }
+        with self.connection_for_write(connect_timeout=0.5, transport_options=transport) as channel:
+            return super().send_task(
+                name, *args, connection=channel, ignore_result=True, retry=False, **options
+            )
+
+
 settings = get_settings()
-celery_app = Celery(
+celery_app = _ApplicationCelery(
     "odirag",
     broker=settings.effective_celery_broker_url,
     backend=settings.effective_celery_result_backend,
@@ -37,6 +62,11 @@ celery_app.conf.update(
         "refresh-monitoring-alerts": {
             "task": "odirag.monitoring.refresh_alerts",
             "schedule": 300.0,
+        },
+        "recover-evaluations": {
+            "task": "odirag.evaluation.recover",
+            "schedule": 60.0,
+            "options": {"expires": 60},
         },
         "mark-stale-evaluations": {
             "task": "odirag.evaluation.mark_stale",

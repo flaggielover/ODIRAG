@@ -176,6 +176,7 @@ class EvaluationRunner:
         retry_backoff_seconds: float = 0.5,
         retryable: tuple[type[BaseException], ...] = RETRYABLE_ERRORS,
         on_result: ResultCallback | None = None,
+        before_case: Callable[[], Awaitable[None]] | None = None,
         fatal_errors: tuple[type[BaseException], ...] = FATAL_ERRORS,
     ) -> None:
         if concurrency < 1:
@@ -192,6 +193,7 @@ class EvaluationRunner:
         self.retry_backoff_seconds = retry_backoff_seconds
         self.retryable = retryable
         self.on_result = on_result
+        self.before_case = before_case
         self.fatal_errors = fatal_errors
 
     async def run(
@@ -221,6 +223,11 @@ class EvaluationRunner:
                 if stopping.is_set():
                     raise asyncio.CancelledError()
                 try:
+                    if self.before_case is not None:
+                        async with callback_lock:
+                            if stopping.is_set():
+                                raise asyncio.CancelledError()
+                            await self.before_case()
                     result = await self._run_case(case)
                     if self.on_result is not None:
                         async with callback_lock:
@@ -239,8 +246,12 @@ class EvaluationRunner:
         try:
             results = list(await asyncio.gather(*tasks))
         except BaseException:
+            # Cancelling gather already cancels its children. A second
+            # cancellation can interrupt a sibling's rollback/driver close
+            # while SQLAlchemy is still finalizing an active statement.
             for task in tasks:
-                task.cancel()
+                if not task.cancelling():
+                    task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             raise
         finished_at = datetime.now(UTC)
