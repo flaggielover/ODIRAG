@@ -6,6 +6,12 @@
 > loopback addresses, reserved test address ranges and image digests are kept: they are public or
 > non-secret and are part of the technical evidence.
 
+## Phase 6 policy title handling
+
+NEW-17 checks both evidence and generated answers against the requested field.
+Run `python -m pytest -q tests/integration/test_policy_title_money.py` from backend.
+See the [acceptance matrix](docs/v2/NEW_17_ACCEPTANCE.md).
+
 ## Phase 6 evaluation reliability (development)
 
 [WP-ENG verification and migration notes](docs/v2/WP_ENG_VERIFICATION.md) cover the

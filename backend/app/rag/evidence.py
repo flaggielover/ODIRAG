@@ -372,7 +372,7 @@ class EvidenceSufficiencyGate:
             )
         if decision := _scope_failure(answer, cited_hits):
             return decision
-        if not _answer_shape_supported(query, answer.lower()):
+        if not _answer_shape_supported(query, answer.lower(), cited_hits):
             return EvidenceSufficiencyDecision(
                 False,
                 0.0,
@@ -504,7 +504,7 @@ class EvidenceSufficiencyGate:
             for value in exact_values
         ):
             return _AspectAssessment(aspect, False, confidence, "evidence_constraint_mismatch", ())
-        if not _answer_shape_supported(aspect, constraint_text or answer_text):
+        if not _answer_shape_supported(aspect, constraint_text or answer_text, hits):
             return _AspectAssessment(
                 aspect,
                 False,
@@ -761,7 +761,21 @@ def _strong_match_count(terms: dict[str, float], text: str) -> int:
     )
 
 
-def _answer_shape_supported(aspect: str, evidence: str) -> bool:
+def _requests_money(aspect: str, hits: Sequence[RetrievalHit]) -> bool:
+    """Separate a bound policy name from the requested commencement field."""
+    if "补助资金" not in aspect or not asks_effective_date(predicate(aspect)):
+        return any(term in aspect for term in MONEY_FIELDS)
+    field = aspect
+    for title in sorted({hit.title.strip() for hit in hits}, key=len, reverse=True):
+        if "补助资金" in title:
+            field = field.replace(title, title.replace("补助资金", " "))
+    # A second request may refer to the funds implicitly ("上限是多少").
+    if field != aspect and re.search(r"多少|上限|最高|几万|几元|额度|数额", field):
+        return True
+    return any(term in field for term in MONEY_FIELDS)
+
+
+def _answer_shape_supported(aspect: str, evidence: str, hits: Sequence[RetrievalHit] = ()) -> bool:
     lowered = aspect.lower()
     evidence = re.sub(r"(?<=\d)\s+(?=[万亿元%％])", "", evidence)
     numeric_alternative = all(term in lowered for term in ("数量", "比例", "编号", "或"))
@@ -778,9 +792,7 @@ def _answer_shape_supported(aspect: str, evidence: str) -> bool:
         and any(term in lowered for term in PERCENT_FIELDS)
         and PERCENT_EVIDENCE.search(evidence) is None
     )
-    money_missing = (
-        any(term in lowered for term in MONEY_FIELDS) and MONEY_EVIDENCE.search(evidence) is None
-    )
+    money_missing = _requests_money(aspect, hits) and MONEY_EVIDENCE.search(evidence) is None
     quantity_missing = (
         not numeric_alternative
         and any(term in lowered for term in ("多少", "数量", "几家", "几个"))

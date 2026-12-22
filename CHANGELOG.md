@@ -6,6 +6,10 @@ implementation entries remain under `Unreleased`.
 
 ## Unreleased
 
+### Policy title handling
+
+- NEW-17 separates a matched subsidy fund title from the requested effective date.
+
 ### Evaluation reliability
 
 - Phase 6 WP-ENG (#23) isolates SQLite request transactions, checks evaluation counts
