@@ -1,14 +1,18 @@
 from __future__ import annotations
 
+import sqlite3
+import uuid
 from collections.abc import AsyncIterator
 
 from sqlalchemy import Engine, create_engine
+from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
     async_sessionmaker,
     create_async_engine,
 )
+from sqlalchemy.pool import AsyncAdaptedQueuePool
 
 from app.config import Settings
 from app.database.base import Base
@@ -22,13 +26,23 @@ class DatabaseManager:
             "echo": settings.database_echo,
             "pool_pre_ping": True,
         }
-        if not settings.database_url.startswith("sqlite"):
+        url = make_url(settings.database_url)
+        self._anchor: sqlite3.Connection | None = None
+        if url.get_backend_name() == "sqlite" and url.database in (None, "", ":memory:"):
+            # StaticPool hands concurrent transactions the *same* connection.
+            # SQLite's memdb VFS shares the database, not the transaction.
+            # Keep it alive even if cancellation invalidates the last checkout.
+            name = f"file:/odirag-{uuid.uuid4().hex}"
+            self._anchor = sqlite3.connect(f"{name}?vfs=memdb", uri=True, check_same_thread=False)
+            url = url.set(database=name).update_query_dict({"vfs": "memdb", "uri": "true"})
+            engine_options["poolclass"] = AsyncAdaptedQueuePool
+        if url.get_backend_name() != "sqlite" or self._anchor is not None:
             engine_options.update(
                 pool_size=settings.database_pool_size,
                 max_overflow=settings.database_max_overflow,
             )
         self.async_engine: AsyncEngine = create_async_engine(
-            settings.database_url,
+            url,
             **engine_options,
         )
         self.session_factory = async_sessionmaker(
@@ -37,7 +51,11 @@ class DatabaseManager:
             class_=AsyncSession,
             autoflush=False,
         )
-        self._sync_database_url = settings.sync_database_url
+        self._sync_database_url = (
+            url.set(drivername="sqlite+pysqlite").render_as_string()
+            if self._anchor is not None
+            else settings.sync_database_url
+        )
         self._database_echo = settings.database_echo
         self._sync_engine: Engine | None = None
 
@@ -67,3 +85,5 @@ class DatabaseManager:
         await self.async_engine.dispose()
         if self._sync_engine is not None:
             self._sync_engine.dispose()
+        if self._anchor is not None:
+            self._anchor.close()

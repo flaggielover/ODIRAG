@@ -468,13 +468,6 @@ class EvaluationApplicationService:
                 result_path=str(artifacts.json_path.resolve()),
             )
             run.status = RUN_STATUS_COMPLETED
-            run.completed_question_count = sum(
-                not question.sample.evaluation_failed for question in result.questions
-            )
-            run.failed_question_count = sum(
-                question.sample.evaluation_failed for question in result.questions
-            )
-            run.heartbeat_at = _utc_now()
             publishing = True
             await self.repository.commit()
         except BaseException as exc:

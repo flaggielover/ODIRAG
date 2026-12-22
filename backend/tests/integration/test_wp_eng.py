@@ -1,0 +1,107 @@
+"""WP-ENG fault injection. Use disposable services via ODIRAG_TEST_*."""
+
+from __future__ import annotations
+
+import asyncio
+from collections import Counter
+from contextlib import asynccontextmanager
+
+from sqlalchemy import select, text
+
+from app.api.routes.chat import get_chat_service
+from app.api.routes.evaluations import build_evaluation_service
+from app.models import EvaluationQuestionResult, EvaluationRun
+from app.services import health
+from app.services.chat import ChatService
+from app.services.evaluation import EvaluationExecutionOptions, EvaluationNotClaimableError
+
+from .test_evaluation_execution_lease import _load, _queued_run
+from .test_evaluation_reproducibility import _index_documents, _questions
+
+
+async def test_metrics_probe_timeout_preserves_admin_transaction(
+    app, client, auth_headers, monkeypatch
+):
+    engine = app.state.database.async_engine
+    if engine.dialect.name == "sqlite":
+        # A real query still in progress when the probe is cancelled.
+        query = """WITH RECURSIVE slow(x) AS
+        (VALUES(0) UNION ALL SELECT x+1 FROM slow WHERE x<500000)
+        SELECT sum(x) FROM slow"""
+    else:
+        query = "SELECT pg_sleep(0.25)"
+    monkeypatch.setattr(health, "text", lambda _: text(query))
+    monkeypatch.setattr(app.state.settings, "dependency_timeout_seconds", 0.02)
+    response = await client.get("/api/system/metrics", headers=auth_headers)
+    assert response.status_code == 200
+    assert response.json()["dependencies"]["database"]["status"] == "unavailable"
+    async with app.state.database.session_factory() as session:
+        assert (await session.execute(select(EvaluationRun))).all() == []
+
+
+async def test_independent_sessions_cannot_commit_each_others_work(app):
+    factory = app.state.database.session_factory
+    async with factory() as writer, factory() as reader:
+        await reader.execute(text("SELECT 1"))
+        writer.add(EvaluationRun(run_name="uncommitted"))
+        await writer.flush()
+        await reader.commit()
+        # A SQLite reader can wait behind the writer. Release it concurrently.
+        rows, _ = await asyncio.gather(reader.execute(select(EvaluationRun)), writer.rollback())
+        assert rows.all() == []
+    async with factory() as session:
+        assert (await session.execute(select(EvaluationRun))).all() == []
+
+
+async def test_workers_retries_and_concurrent_checkpoints(app, client, auth_headers, monkeypatch):
+    questions = _questions(await _index_documents(app, client, auth_headers))
+    run_id = await _queued_run(app, questions, "workers")
+    factory = app.state.database.session_factory
+    settings, runtime = app.state.settings, app.state.runtime
+    seen = Counter()
+    original = ChatService.answer
+    barrier = asyncio.Barrier(2)
+
+    async def attempt(self, question, **kwargs):
+        seen[question] += 1
+        if seen[question] == 1:
+            raise ConnectionError("retry")
+        await asyncio.wait_for(barrier.wait(), 5)
+        return await original(self, question, **kwargs)
+
+    monkeypatch.setattr(ChatService, "answer", attempt)
+
+    @asynccontextmanager
+    async def per_case():
+        async with factory() as session:
+            yield get_chat_service(session, settings, runtime)
+
+    async def worker():
+        async with factory() as session:
+            service = build_evaluation_service(
+                session, settings, runtime, chat_service_factory=per_case
+            )
+            try:
+                await service.resume(
+                    run_id,
+                    options=EvaluationExecutionOptions(
+                        concurrency=2, max_attempts=2, retry_backoff_seconds=0
+                    ),
+                )
+            except EvaluationNotClaimableError:
+                return 0
+            return 1
+
+    assert sum(await asyncio.gather(*(worker() for _ in range(4)))) == 1
+    assert seen == Counter({q["question"]: 2 for q in questions})
+    run = await _load(app, run_id)
+    assert (run.status, run.completed_question_count, run.failed_question_count) == (
+        "completed",
+        2,
+        0,
+    )
+    async with factory() as session:
+        rows = (await session.scalars(select(EvaluationQuestionResult))).all()
+        assert {r.question_id: (r.status, r.attempts) for r in rows} == {
+            q["question_id"]: ("completed", 2) for q in questions
+        }
