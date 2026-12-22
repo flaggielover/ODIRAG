@@ -80,3 +80,19 @@ cd backend && python ../scripts/eval/policy_semantics_score.py [CASES.jsonl]
 以上各节自提交 `3f61532` 起未改动。
 
 - **`s4-n05`，待独立审查者确认。** 判据不变：必答，预期 `repealed_per_statement`。实现返回 `repeal_unresolved`，计为错误拒答。原因是夹具使用机关简称“省政府”，而现有机关名规则不识别，印发日期因此缺失。这与 S4 的语义无关，但按 §4 的字面要求 G1 未满足。见[报告](PI2_SEMANTIC_REPORT.md) §1。
+
+## 8. 首轮独立验收后的补充
+
+首轮独立验收（绑定 `0a9783d`）结论为不通过。§1 至 §6 的判据不变，以下在修复之前提交。
+
+- **`s4-n05` 的裁定**：独立审查者维持必答，判为阻断，要求修复。§7 的待确认事项结束。
+- **独立卷 A 公开**：[`pi2_semantic_codex_a.jsonl`](../../data/evaluation/v2/policy_intelligence/pi2_semantic_codex_a.jsonl)，72 例，由 Codex 编写，SHA-256 `0a0ed2875830c3fa7a753cfb1256939223943c0b5d43b3e8481a558d2b5b1bbe`。`0a9783d` 通过 66 例。公开后转为开发集，不再是独立证据。
+- **第二轮开发集**：[`pi2_semantic_dev_r2.jsonl`](../../data/evaluation/v2/policy_intelligence/pi2_semantic_dev_r2.jsonl)，32 例合成文本，SHA-256 `021fa9e5cf2db2a92b2cb16954e9eeaae5faf96e19aa420993429a1dbd4b8cf6`。`0a9783d` 上通过 12 例，错误判断 5 例。
+- **独立卷 B**：由 Codex 封存，SHA-256 `6e746f8245ec2204a2e115ee269de906815234fde42eeb7b67a3b4c72e8193e5`，实现方未接触内容。
+
+对 §1 的说明，不放宽判据：
+
+| 项 | 说明 |
+|---|---|
+| S4“日期已知” | 只指已经发生的印发、发布或公布。“拟于、计划、预计、将于某日印发”不算已知日期，仍为附条件。`0a9783d` 把它当作已印发并判为已废止，基线没有这一错误，属于新退化，阻断 |
+| S5“说明写明附有例外，并引用原文” | 适用于废止声明的每一种处理结果：已生效、日期未到、附条件、日期未知、部分废止、拟议、转述、所指版本不明，以及本文件已自行到期。说明不得暗示废止已经生效 |
