@@ -10,6 +10,7 @@ from app.policy_intelligence.fact_extraction.patterns import (
     _ANY_TITLE,
     _EVENT_FIELD,
     _NARRATIVE_ISSUE,
+    _PLANNED_EVENT,
 )
 from app.policy_intelligence.fact_extraction.resolution import settle
 from app.policy_intelligence.fact_extraction.values import match_date
@@ -51,10 +52,12 @@ def _read(
             continue
         verb = match.group("verb")
         evidence = ctx.evidence(match)
-        collection = own if binding is SubjectBinding.SELF else uncertain
-        collection.setdefault(_EVENT_FIELD[verb], []).append(
-            DatedStatement(issued, evidence, "narrative_issue_date", {"event": verb})
-        )
+        intended = _PLANNED_EVENT.search(text, max(0, match.start() - 40), match.start())
+        if not intended:  # "拟于2020年12月1日印发" does not say that it was issued
+            collection = own if binding is SubjectBinding.SELF else uncertain
+            collection.setdefault(_EVENT_FIELD[verb], []).append(
+                DatedStatement(issued, evidence, "narrative_issue_date", {"event": verb})
+            )
         if binding is SubjectBinding.SELF and match.group("issuer"):
             names = split_issuers(match.group("issuer"))
             issuers.append(Candidate("issuers", names, (evidence,), "narrative"))

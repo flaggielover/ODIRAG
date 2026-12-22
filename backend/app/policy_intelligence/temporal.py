@@ -26,7 +26,7 @@ The knowledge base never claims more than the corpus states:
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from enum import StrEnum
 from typing import Any
@@ -377,12 +377,10 @@ class PolicyKnowledgeBase:
             notes.append("该文件本身不在语料中，以下仅依据其他文件的表述")
 
         unresolved: list[Evidence] = []
-        for source, relation in incoming:
-            if relation.kind is not RelationKind.REPEALS:
-                continue
-            outcome = self._repeal(record, source, relation, as_of, notes, unresolved)
-            if outcome is not None:
-                return outcome
+        carved: list[Evidence] = []
+        repealed = self._repealed(record, incoming, as_of, notes, unresolved, carved)
+        if repealed is not None:
+            return repealed
 
         for source, relation in incoming:
             if relation.kind in {RelationKind.BASED_ON, RelationKind.REVISES}:
@@ -397,10 +395,37 @@ class PolicyKnowledgeBase:
                 as_of,
                 TemporalStatus.REPEAL_UNRESOLVED,
                 FactStatus.UNKNOWN,
-                (*unresolved, *own.evidence),
+                (*unresolved, *carved, *own.evidence),
                 own.notes,
             )
-        return own
+        return replace(own, evidence=(*own.evidence, *carved))
+
+    def _repealed(
+        self,
+        record: PolicyRecord,
+        incoming: list[tuple[PolicyRecord, PolicyRelation]],
+        as_of: date,
+        notes: list[str],
+        unresolved: list[Evidence],
+        carved: list[Evidence],
+    ) -> StatusAssessment | None:
+        """The first repeal that decides the status.
+
+        The exceptions of every repeal that does not decide it (partial, proposed,
+        reported, conditional, undated or not yet effective) are noted, and quoted
+        in ``carved``.
+        """
+
+        for source, relation in incoming:
+            if relation.kind is not RelationKind.REPEALS:
+                continue
+            outcome = self._repeal(record, source, relation, as_of, notes, unresolved)
+            if outcome is not None:
+                return replace(outcome, evidence=(*outcome.evidence, *carved))
+            if relation.exceptions:
+                notes.append(_exception_note(_source_name(source, relation), relation))
+                carved.extend((relation.evidence, *relation.exceptions))
+        return None
 
     def _repeal(
         self,
@@ -413,11 +438,7 @@ class PolicyKnowledgeBase:
     ) -> StatusAssessment | None:
         """Apply one repeal statement; a status only for an in-force whole repeal."""
 
-        name = f"《{source.subject}》"
-        if relation.target_identity is not TargetIdentity.NAMED and (
-            source_number := source.value("document_number")
-        ):
-            name = f"{name}（{source_number}）"  # same title: tell the versions apart
+        name = _source_name(source, relation)
         if relation.target_identity is TargetIdentity.UNRESOLVED:
             stated = f"（{relation.target_number}）" if relation.target_number else ""
             notes.append(
@@ -519,6 +540,22 @@ class PolicyKnowledgeBase:
             except TypeError:
                 order = None
         return Comparison(field_name, tuple(rows), order, tuple(notes))
+
+
+def _source_name(source: PolicyRecord, relation: PolicyRelation) -> str:
+    name = f"《{source.subject}》"
+    if relation.target_identity is not TargetIdentity.NAMED and (
+        number := source.value("document_number")
+    ):
+        return f"{name}（{number}）"  # same title: tell the versions apart
+    return name
+
+
+def _exception_note(name: str, relation: PolicyRelation) -> str:
+    """The exceptions of a repeal that is not, or not yet, known to have taken effect."""
+
+    quoted = "；".join(item.quote for item in relation.exceptions)
+    return f"{name}的上述声明附有例外条款（不表示废止已经生效）：{quoted}"
 
 
 def _repeal_date(

@@ -36,11 +36,13 @@ from app.policy_intelligence.temporal import (
 )
 
 REPO = Path(__file__).resolve().parents[3]
-DEV_SET_SHA256 = "57517a280f6af79bee6bff53c4e26a1c974762a02d1aa26cbd1115adc2c0759b"
-# The fixture names its issuer 省政府, a short form the issuer rules do not read, so the
-# 印发 date the case relies on is never extracted. The case and its verdict stay as
-# frozen: the result is an over-abstention (docs/v2/PI2_SEMANTIC_REPORT.md).
-OPEN_CASES = {"s4-n05": "over_abstention"}
+# the first development set, Codex's opened set A and the second development set
+_DIGESTS = {
+    "dev_v1": "57517a280f6af79bee6bff53c4e26a1c974762a02d1aa26cbd1115adc2c0759b",
+    "codex_a": "0a0ed2875830c3fa7a753cfb1256939223943c0b5d43b3e8481a558d2b5b1bbe",
+    "dev_r2": "021fa9e5cf2db2a92b2cb16954e9eeaae5faf96e19aa420993429a1dbd4b8cf6",
+}
+FROZEN_SETS = {f"pi2_semantic_{name}.jsonl": digest for name, digest in _DIGESTS.items()}
 
 
 def _load_scorer() -> ModuleType:
@@ -54,7 +56,7 @@ def _load_scorer() -> ModuleType:
 
 
 scorer = _load_scorer()
-CASES = scorer.load_cases(scorer.DEV_SET)
+CASES = [case for name in FROZEN_SETS for case in scorer.load_cases(scorer.DEV_SET.with_name(name))]
 
 
 def record(text: str, title: str = "甲办法", document_id: str = "a") -> PolicyRecord:
@@ -64,25 +66,16 @@ def record(text: str, title: str = "甲办法", document_id: str = "a") -> Polic
 # --- the frozen public set ------------------------------------------------------------
 
 
-def test_the_public_set_is_the_frozen_one() -> None:
-    raw = scorer.DEV_SET.read_bytes().replace(b"\r\n", b"\n")
-    assert hashlib.sha256(raw).hexdigest() == DEV_SET_SHA256
+@pytest.mark.parametrize(("name", "digest"), FROZEN_SETS.items())
+def test_the_public_sets_are_the_frozen_ones(name: str, digest: str) -> None:
+    raw = scorer.DEV_SET.with_name(name).read_bytes().replace(b"\r\n", b"\n")
+    assert hashlib.sha256(raw).hexdigest() == digest
 
 
-@pytest.mark.parametrize(
-    "case",
-    [case for case in CASES if case["case_id"] not in OPEN_CASES],
-    ids=lambda case: case["case_id"],
-)
+@pytest.mark.parametrize("case", CASES, ids=lambda case: case["case_id"])
 def test_public_case(case: dict[str, Any]) -> None:
     result = scorer.score_case(case)
     assert result["pass"], result
-
-
-@pytest.mark.parametrize("case_id", sorted(OPEN_CASES))
-def test_open_public_case_abstains_and_is_not_hidden(case_id: str) -> None:
-    result = scorer.score_case(next(case for case in CASES if case["case_id"] == case_id))
-    assert result["outcomes"] == [OPEN_CASES[case_id]] and not result["pass"]
 
 
 def test_scorer_never_counts_an_abstention_as_correct() -> None:
@@ -381,7 +374,165 @@ def test_s4_the_issue_date_may_come_from_another_document_and_is_then_cited() ->
     assert status is TemporalStatus.REPEAL_UNRESOLVED
 
 
+@pytest.mark.parametrize(
+    "bodies",
+    [
+        "省政府",
+        "市委",
+        "省委省政府",
+        "省委、省政府",
+        "省政府和省财政厅",
+        "省教育厅、省政府联合",
+        "市委、市政府办公厅",
+        "中办、国办",
+        "国务院",
+        "财政部",
+        "",
+    ],
+)
+def test_s4_the_issue_date_is_read_whoever_the_issuer_is(bodies: str) -> None:
+    for comma in ("", "，"):
+        source = record(f"《丙办法》\n2020年12月1日{comma}{bodies}印发《丙办法》。", "丙办法", "c")
+        assert source.value("issued_on") == date(2020, 12, 1)
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        "2020年12月1日，省政府印发《戊办法》。",
+        "2020年12月1日，省政府印发《戊办法》，配套《丙办法》。",
+        "2020年12月1日，省政府印发《戊办法》，省教育厅制定《丙办法》。",
+        "2020年12月1日，省政府印发《关于废止〈丙办法〉的决定》。",
+        "2020年12月1日，省政府印发修订前的《丙办法》。",
+        "2020年12月1日，省政府研究后印发《丙办法》。",
+        "2020年12月1日，省政府未印发《丙办法》。",
+        "2020年12月1日前，省政府印发《丙办法》。",
+        "省政府印发《丙办法》。",
+    ],
+)
+def test_s4_the_date_of_another_event_or_document_is_not_the_issue_date(sentence: str) -> None:
+    assert record("《丙办法》\n" + sentence, "丙办法", "c").value("issued_on") is None
+
+
+@pytest.mark.parametrize("bodies", ["财政部", "省政府", "国务院"])
+@pytest.mark.parametrize(
+    "planned",
+    [
+        "拟于{day}由{bodies}印发《丙办法》。",
+        "拟由{bodies}于{day}印发《丙办法》。",
+        "计划{day}，{bodies}印发《丙办法》。",
+        "预计于{day}，{bodies}印发《丙办法》。",
+        "原定于{day}由{bodies}印发《丙办法》。",
+        "将于{day}由{bodies}印发《丙办法》。",
+        "将由{bodies}于{day}印发《丙办法》。",
+    ],
+)
+def test_s4_a_planned_issue_is_not_a_known_date(planned: str, bodies: str) -> None:
+    sentence = planned.format(day="2020年12月1日", bodies=bodies)
+    assert record("《丙办法》\n" + sentence, "丙办法", "c").value("issued_on") is None
+    # nor does it date a commencement or a repeal, before or after that day
+    source = record(f"《丙办法》\n{sentence}本办法自印发之日起施行。", "丙办法", "c")
+    assert source.value("effective_on") is None
+    statement = "《丁办法》自本办法印发之日起废止。"
+    for as_of in (date(2020, 12, 15), date(2021, 6, 1)):
+        assert _repeal_status(statement, as_of, sentence) is TemporalStatus.REPEAL_UNRESOLVED
+
+
+@pytest.mark.parametrize(
+    "before",
+    [
+        "经省委同意，",
+        "经批准后于",
+        "方案拟定后，",
+        "起草组草拟文本后",
+        "该计划于",
+        "五年计划",
+        "拟修订的条款另行公布。",
+        "计划外的项目不受理，",
+        "《拟议事项清单》于",
+        "财政部将该办法于",
+    ],
+)
+def test_s4_other_words_before_the_date_do_not_make_it_a_plan(before: str) -> None:
+    text = f"《丙办法》\n{before}2020年12月1日，财政部印发《丙办法》。"
+    assert record(text, "丙办法", "c").value("issued_on") == date(2020, 12, 1)
+
+
 # --- S5: exceptions -------------------------------------------------------------------
+
+NUMBERED = "（国办发〔2019〕3号）"
+# how the repeal is treated: statement with {x} for the exception, text before it, status
+UNDECIDED_REPEALS = {
+    "conditional": ("新系统上线后，《丁办法》废止{x}。", REPEALER, "repeal_unresolved"),
+    "event": ("《丁办法》自新系统上线之日起废止{x}。", REPEALER, "repeal_unresolved"),
+    "issue date unknown": ("《丁办法》自本办法印发之日起废止{x}。", REPEALER, "repeal_unresolved"),
+    "undated": ("《丁办法》同时废止{x}。", "《丙办法》\n", "repeal_unresolved"),
+    "future": ("《丁办法》自2030年1月1日起废止{x}。", REPEALER, "effective_no_end_stated"),
+    "partial": ("《丁办法》第三条同时废止{x}。", REPEALER, "effective_no_end_stated"),
+    "proposed": (
+        "拟自2021年6月1日起，《丁办法》同时废止{x}。",
+        REPEALER,
+        "effective_no_end_stated",
+    ),
+}
+
+
+@pytest.mark.parametrize("treatment", UNDECIDED_REPEALS)
+def test_s5_an_exception_is_reported_however_the_repeal_is_treated(treatment: str) -> None:
+    statement, head, status = UNDECIDED_REPEALS[treatment]
+    target = record("《丁办法》\n本办法自2019年1月1日起施行。", "丁办法", "d")
+
+    def assess(exception: str) -> Any:
+        source = record(head + statement.format(x=exception), "丙办法", "c")
+        results = [
+            PolicyKnowledgeBase(list(order)).status_as_of("丁办法", date(2022, 1, 1))
+            for order in itertools.permutations([source, target])
+        ]
+        assert results[0] == results[1]
+        return results[0]
+
+    plain, carved = assess(""), assess("，但已登记的机构除外")
+    assert plain.status.value == carved.status.value == status  # an exception decides nothing
+    quoted = [item for item in carved.evidence if item.quote == "但已登记的机构除外"]
+    assert [item.document_id for item in quoted] == ["c"]
+    assert any("废止" in item.quote for item in carved.evidence)  # what it is an exception to
+    said = [note for note in carved.notes if "例外" in note]
+    assert len(said) == 1 and "《丙办法》" in said[0] and "但已登记的机构除外" in said[0]
+    assert "不表示废止已经生效" in said[0]
+    assert not any("例外" in note for note in plain.notes)
+
+
+def test_s5_an_exception_is_reported_for_a_namesake_and_an_expired_policy() -> None:
+    bare = record(
+        "《丁办法》\n本办法自2023年1月1日起施行。原《丁办法》同时废止，但旧证除外。", "丁办法", "n"
+    )
+    old = record(f"《丁办法》{NUMBERED}\n本办法自2019年1月1日起施行。", "丁办法", "d")
+    namesake = PolicyKnowledgeBase([bare, old]).status_as_of(
+        "丁办法", date(2024, 1, 1), number="国办发〔2019〕3号"
+    )
+    assert namesake.status is TemporalStatus.REPEAL_UNRESOLVED
+    assert "但旧证除外" in [item.quote for item in namesake.evidence]
+    source = record(REPEALER + "新系统上线后，《丁办法》废止，但旧证除外。", "丙办法", "c")
+    ended = record(
+        "《丁办法》\n本办法自2019年1月1日起施行，有效期至2020年12月31日。", "丁办法", "d"
+    )
+    expired = PolicyKnowledgeBase([source, ended]).status_as_of("丁办法", date(2022, 1, 1))
+    assert expired.status is TemporalStatus.EXPIRED_PER_VALIDITY
+    assert "但旧证除外" in [item.quote for item in expired.evidence]
+    assert any("例外" in note for note in expired.notes)
+
+
+def test_s5_an_undecided_exception_stays_next_to_a_repeal_that_took_effect() -> None:
+    target = record("《丁办法》\n本办法自2019年1月1日起施行。", "丁办法", "d")
+    undecided = record(REPEALER + "新系统上线后，《丁办法》废止，但旧证除外。", "丙办法", "c")
+    for title in ("乙办法", "戊办法"):  # sorted before and after 《丙办法》
+        decided = record(f"《{title}》\n自2021年6月1日起，《丁办法》废止。", title, title)
+        for order in itertools.permutations([undecided, decided, target]):
+            result = PolicyKnowledgeBase(list(order)).status_as_of("丁办法", date(2022, 1, 1))
+            assert result.status is TemporalStatus.REPEALED_PER_STATEMENT
+            # a note about the exception never comes without its source
+            noted = any("但旧证除外" in note for note in result.notes)
+            assert noted == ("但旧证除外" in [item.quote for item in result.evidence])
 
 
 @pytest.mark.parametrize(

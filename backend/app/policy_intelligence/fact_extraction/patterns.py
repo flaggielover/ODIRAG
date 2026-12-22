@@ -196,10 +196,22 @@ _VALIDITY = re.compile(
 _VALID_UNTIL = re.compile(rf"有效期(?:至|到)\s*{DATE}")
 _PAGE_PUBLISHED = re.compile(rf"发布时间[：:]\s*{ISO}")
 _SIGNATURE_DATE = re.compile(rf"{DATE}(?=\s*(?:$|[{CJK}《]|（))")
+# PI-2 (S4): bodies ``_ORG`` does not read, by the level and the kind of organ (省政府, 市委,
+# 国办). They only let the date of an event be read; ``issuers`` is not taken from them.
+# The list is atomic, so a long run of bodies is read in one way only.
+_SHORT_BODY = r"(?:国务院|[中国省市县区州盟旗乡镇](?:政府|党委|委|办)(?![员会公办]))"
+_EVENT_BODY = rf"(?:{_SHORT_BODY}|{_ORG}{_ORG_NOTE})"
+_EVENT_BODIES = rf"(?>{_EVENT_BODY}(?:\s*[、和与及]\s*{_EVENT_BODY}){{0,24}})"
 _NARRATIVE_ISSUE = re.compile(
-    rf"{DATE}\s*[，,]?\s*(?P<issuer>{_ORG_LIST})?\s*"
+    rf"{DATE}\s*[，,]?\s*(?:(?P<issuer>{_ORG_LIST})|{_EVENT_BODIES})?\s*"
     rf"(?:等[\d一二三四五六七八九十]+(?:个)?部门(?:[（(][^）)]{{0,6}}[）)])?)?"
     rf"(?:联合|正式)?(?:公告)?(?P<verb>颁布|印发|发布|出台|公布)了?[^。《]{{0,24}}《(?P<t>[^《》]{{2,80}})》"
+)
+# PI-2 (S4): what precedes the date of an event that is only intended ("拟于", "计划",
+# "拟由省政府于"). 模拟, 草拟, 拟定 and the noun in "该计划", "五年计划" are not intentions.
+_PLANNED_EVENT = re.compile(
+    r"(?:(?:(?<![模虚草])拟(?![定订])|(?<![该本此项年度作])计划|预计|预定|暂定|原定)"
+    r"[^，,。；;：:！？\n《》]{0,20}|将(?:由[^，,。；;：:！？\n《》]{1,12})?(?:于|在)?\s*)$"
 )
 _ISSUER_VERB = re.compile(
     rf"(?P<issuer>{_ORG_LIST})(?:[^，。《》]{{0,24}}?)"

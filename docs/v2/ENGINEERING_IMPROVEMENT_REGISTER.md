@@ -266,7 +266,8 @@
 | #24（PI-1 纯重构） | `0d26610` | [Codex PASS](https://github.com/flaggielover/ODIRAG/pull/24#pullrequestreview-6463161643)，绑定同一 SHA；L3 语料未执行 | `866e9f5` | [CI](https://github.com/flaggielover/ODIRAG/actions/runs/51098998521) · [卫生](https://github.com/flaggielover/ODIRAG/actions/runs/51098998601)，4/4 通过 |
 
 - 合并由项目所有者指示执行，合并树与受审树一致。
-- PI-2（S1–S6）先冻结[契约](PI2_SEMANTIC_CONTRACT.md)再实现。实现方自测见[报告](PI2_SEMANTIC_REPORT.md)，独立验收未进行。
+- PI-2（S1–S6）先冻结[契约](PI2_SEMANTIC_CONTRACT.md)再实现。实现方自测见[报告](PI2_SEMANTIC_REPORT.md)，首轮独立验收绑定 `0a9783d`，[Codex FAIL](https://github.com/flaggielover/ODIRAG/pull/25#pullrequestreview-6463641673)，两处阻断。第二轮已修订，待复验。
 - 新登记 PI-S10 至 S12（P1，基线已有）：动词在前、并列标题、“已被废止”等写法的废止声明识别不到，已废止的文件会被判为仍在施行。状态判断未接入问答，当前不影响线上回答。接入前必须修复，归入 WP-POL。
 - NEW-16 仍为 P1，未修复，不因 PI-2 改变。
+- 新登记 NEW-21（P2，基线已有，归 Claude，批量抽取或接入问答前必须修复）：`_ORG_LIST` 正则在机关名以空格、换行分隔或连写时指数级回溯。20 个部门的联合落款全文抽取约 10 秒，每多两个机关约增至 4 倍；用顿号分隔时正常。`rag/timing.py` 按句调用，同一输入实测无影响。
 - 未部署、未发布、未修改仓库权限或保护设置、未改写历史。
