@@ -219,6 +219,23 @@ def _reference_cases():
         yield f"现将《有关{kind}》的施行日期调整为{NEW}。", False, True
 
 
+def _relation_cases():
+    event = f"《{B}》施行日期调整为{NEW}。"
+    third = "远山科技创新促进规定"
+    dependency = f"《{A}》的施行日期以《{third}》为准。"
+    sync = f"《{third}》与《{B}》同步施行。"
+    for gap in ("", f"\n\n{PARA}\n\n"):
+        yield dependency + gap + event, False, False
+        yield dependency + sync + gap + event, False, True
+        yield event + gap + sync + dependency, False, True
+        yield event + gap + f"《{A}》补贴金额为3000元，施行时间同步推后。", False, True
+        yield event + gap + f"《{A}》仍自{OLD}起施行。", False, False
+        yield event + gap + f"本次调整不涉及《{A}》。", False, False
+        yield f"《{A}》不受影响。" + gap + event + dependency + sync, False, True
+        yield event + gap + f"《{A}》具体安排另行研究。", False, True
+    yield f"鉴于《{B}》尚待完善，经研究，其施行日期推迟至{NEW}。", False, False
+
+
 CASES = [
     *_cases(),
     *_mixed_cases(),
@@ -231,6 +248,7 @@ CASES = [
     *_parallel_cases(),
     *_linked_cases(),
     *_reference_cases(),
+    *_relation_cases(),
 ]
 matrix = pytest.mark.parametrize(
     "body,with_b,conflict",

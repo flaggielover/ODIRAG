@@ -84,6 +84,11 @@ class Mention:
     role: Role
 
 
+def is_anaphor(name: str) -> bool:
+    """A demonstrative followed by a document kind carries no new identity."""
+    return bool(_REFERENCE.fullmatch(name))
+
+
 def is_generic_kind(name: str) -> bool:
     """A class noun embedded in a different title is not an alias occurrence."""
     return bool(_END.fullmatch(name))
@@ -129,6 +134,15 @@ def matches(name: str, title: str) -> bool:
         return False
     stem = name[: end.start()]
     return len(stem) >= 2 and title.startswith(stem)
+
+
+def omitted_title(name: str, title: str) -> bool:
+    """A document stem with internal omissions can veto but never certify identity."""
+    end = _END.search(name)
+    if not end or end.start() < 2 or not title.endswith(end[0]) or _FORM_ONLY.fullmatch(name):
+        return False
+    letters = iter(title[: -len(end[0])])
+    return all(c in letters for c in name[: end.start()])
 
 
 def possible_alias(name: str, title: str) -> bool:
@@ -192,7 +206,7 @@ def _identity(
 ) -> Identity:
     if _END.fullmatch(name):
         return Identity.NAME if quoted else Identity.GENERIC
-    if not quoted and _REFERENCE.fullmatch(name):
+    if not quoted and is_anaphor(name):
         return Identity.GENERIC
     if any(matches(name, title) for title in titles):
         return Identity.ENTITY
