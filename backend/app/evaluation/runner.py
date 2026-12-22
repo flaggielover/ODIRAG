@@ -246,8 +246,12 @@ class EvaluationRunner:
         try:
             results = list(await asyncio.gather(*tasks))
         except BaseException:
+            # Cancelling gather already cancels its children. A second
+            # cancellation can interrupt a sibling's rollback/driver close
+            # while SQLAlchemy is still finalizing an active statement.
             for task in tasks:
-                task.cancel()
+                if not task.cancelling():
+                    task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             raise
         finished_at = datetime.now(UTC)

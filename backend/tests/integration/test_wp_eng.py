@@ -285,3 +285,35 @@ async def test_cancel_during_sqlite_insert_releases_writer(tmp_path, memory):
     finally:
         release.set()
         await db.dispose()
+
+
+async def test_parent_cancellation_does_not_interrupt_a_sibling_rollback():
+    from app.evaluation import EvaluationCase, EvaluationRunner
+
+    entered = asyncio.Barrier(3)
+    finished = asyncio.Event()
+
+    async def retrieve(case):
+        await entered.wait()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            if case.question_id == "slow":
+                # One sibling propagates cancellation immediately. Its peer
+                # must still be able to finish asynchronous driver cleanup.
+                await asyncio.sleep(0.05)
+                finished.set()
+
+    async def unexpected(*args):
+        pytest.fail("no case should reach chat")
+
+    runner = EvaluationRunner(retrieve, unexpected, concurrency=2)
+    cases = [EvaluationCase(question_id=name, question=name) for name in ("first", "slow")]
+    async with asyncio.timeout(3):
+        work = asyncio.create_task(runner.run(cases, run_name="cancel"))
+        await entered.wait()
+        await asyncio.sleep(0)
+        work.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await work
+    assert finished.is_set()

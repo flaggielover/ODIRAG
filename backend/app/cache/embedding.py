@@ -98,7 +98,7 @@ class RedisEmbeddingCache:
                 socket_timeout=self.timeout_seconds,
                 retry_on_timeout=False,
                 max_connections=16,
-                timeout=None,  # the enclosing operation owns the total deadline
+                timeout=self.timeout_seconds / 2,  # reserve time for actual I/O
             )
             client = Redis.from_pool(pool)
             self._clients[loop] = client
