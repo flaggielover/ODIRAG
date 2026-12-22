@@ -787,6 +787,10 @@ class _Clause:
             return self.owner or EventOwner.UNCERTAIN
         if not _ellipsis(part, self.text):
             return None
+        # An older section cannot exclude the object just named before
+        # a pronoun or an elided commencement. Conflicting links only veto.
+        if self.owner is not None and self.owner.blocks_old_date and _subjectless_date(part):
+            return EventOwner.UNCERTAIN
         if topic is not None:
             return topic
         if self.text:

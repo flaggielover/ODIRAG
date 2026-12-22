@@ -196,6 +196,9 @@ def _linked_cases():
         yield f"鉴于《{name}》配套系统尚未建成，其施行日期延期至{NEW}。", False, name == A
         yield f"《{name}》随本通知印发，自{NEW}起施行。", False, name == A
         yield f"《{B}》施行日期调整为{NEW}，《{name}》同步调整。", False, name == A
+        intro = f"现对《{B}》作如下调整。"
+        yield intro + f"鉴于《{name}》配套系统尚未建成，其施行日期延期至{NEW}。", False, name == A
+        yield intro + f"《{name}》随本通知印发，自{NEW}起施行。", False, name == A
     for kind in ("办法", "细则", "规定"):
         yield f"现将《暂行管理{kind}》的施行日期调整为{NEW}。", False, True
 
