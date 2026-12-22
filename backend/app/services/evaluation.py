@@ -74,6 +74,28 @@ RESUMABLE_STATUSES = frozenset({RUN_STATUS_QUEUED, RUN_STATUS_FAILED, RUN_STATUS
 ChatServiceFactory = Callable[[], AbstractAsyncContextManager[ChatService]]
 
 
+def _renewal_can_retry(exc: Exception) -> bool:
+    # asyncpg connect errors can escape directly (SQLAlchemy 2.0) or be
+    # wrapped by the dialect (2.1). Classify both by the server's SQLSTATE.
+    cause = exc.orig if isinstance(exc, DBAPIError) else exc
+    state = getattr(cause, "sqlstate", None) or getattr(cause, "pgcode", None)
+    if state:
+        return state in {
+            "08000",
+            "08001",
+            "08003",
+            "08006",  # connection loss
+            "40001",
+            "40P01",
+            "55P03",  # transaction conflict or lock contention
+            "53300",  # connection slots exhausted
+            "57P01",
+            "57P02",
+            "57P03",  # shutdown or recovery
+        }
+    return isinstance(exc, (DBAPIError, PoolTimeout, OSError))
+
+
 class EvaluationConfigMismatchError(ValueError):
     """The pipeline differs from the one a run was started with."""
 
@@ -541,7 +563,9 @@ class EvaluationApplicationService:
                     if started >= deadline:
                         raise TimeoutError
                     await self._renew_heartbeat(run_id, token)
-            except (DBAPIError, PoolTimeout, OSError) as exc:
+            except Exception as exc:
+                if not _renewal_can_retry(exc):
+                    raise
                 if clock() >= deadline:
                     raise EvaluationLeaseLostError("heartbeat renewal deadline elapsed") from exc
                 _logger.warning(

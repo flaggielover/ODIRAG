@@ -317,3 +317,42 @@ async def test_parent_cancellation_does_not_interrupt_a_sibling_rollback():
         with pytest.raises(asyncio.CancelledError):
             await work
     assert finished.is_set()
+
+
+@pytest.mark.parametrize("wrapped", [False, True], ids=["asyncpg", "sqlalchemy"])
+@pytest.mark.parametrize(
+    ("error", "retry"),
+    [
+        ("CannotConnectNowError", True),
+        ("TooManyConnectionsError", True),
+        ("InvalidPasswordError", False),
+        ("InvalidCatalogNameError", False),
+    ],
+)
+async def test_heartbeat_postgres_startup_sqlstate(app, monkeypatch, error, retry, wrapped):
+    """2.0 may expose raw driver errors during connect, 2.1 wraps them."""
+    import asyncpg
+    from sqlalchemy.exc import OperationalError
+
+    from app.services.evaluation import EvaluationApplicationService
+
+    attempts = []
+    fault = getattr(asyncpg, error)()
+    if wrapped:
+        fault = OperationalError(None, None, fault)
+
+    async def renew(self, run_id, token):
+        attempts.append((run_id, token))
+        if len(attempts) == 1:
+            raise fault
+        raise EvaluationLeaseLostError("owner changed")
+
+    monkeypatch.setattr(EvaluationApplicationService, "_renew_heartbeat", renew)
+    async with app.state.database.session_factory() as session, asyncio.timeout(3):
+        service = build_evaluation_service(session, app.state.settings, app.state.runtime)
+        service.stale_after_seconds = 1
+        with pytest.raises(EvaluationLeaseLostError if retry else type(fault)) as caught:
+            await service._heartbeat(42, "holder")
+        assert attempts == [(42, "holder")] * (2 if retry else 1)
+        if not retry:
+            assert caught.value is fault
