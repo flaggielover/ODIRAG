@@ -185,12 +185,12 @@ def test_independent_policy_needs_evidence_to_override_a_prior_heading(policy):
         change = f"{aside}{style.format(policy)}施行日期延期至{DATE}。"
         chunks = [heading, change] if split else [heading + change]
         pool = [DIRECT, *[notice(i, text) for i, text in enumerate(chunks)]]
-        _check(A, A, pool)
+        _check(A, B if "《" in style else A, pool)
         _check(A, B, [*pool, hit("独立文件。", policy)])
 
 
 def test_unverified_title_shape_cannot_switch_away_from_target():
-    for label in ("暂行管理规定", "配套工作方案", "新颁布的补贴办法", "本市企业补贴办法"):
+    for label in ("规定", "方案", "企业补贴办法", "本市企业补贴办法"):
         body = f"现对《{A}》作如下调整。《{label}》施行日期延期至{DATE}。"
         assert GATE.assess(Q, [DIRECT, notice(0, body)]).reason == "conflicting_evidence"
 

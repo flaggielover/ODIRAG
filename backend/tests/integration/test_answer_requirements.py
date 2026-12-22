@@ -239,10 +239,9 @@ ROUND3 = {
                 ),
             ),
             _OTHER,
-            (B, "已公布。"),
         ],
         EFFECT,
-        [("2026年3月1日",), (), ()],
+        [("2026年3月1日",), ()],
     ),
     "scope_tail": (
         [(A, "本办法适用于本市中小企业。" + "请妥善保管证明材料。" * 30 + "不含房地产开发企业。")],
@@ -305,12 +304,10 @@ async def test_boundary_notice(app, client, auth_headers, text, block):
     day = "2026年1月1日"
     notice = "关于调整政策施行日期的通知"
     corpus = [(A, f"本办法自{day}起施行。"), (notice, text)]
-    if B in text:
-        corpus.append((B, "已公布。"))
     result, trace, _, _ = await replay(
         app, client, auth_headers, "boundary", cases={"boundary": (corpus, EFFECT, None)}
     )
-    assert {hit["title"] for hit in trace["final_context_json"]} == {t for t, _ in corpus}
+    assert {hit["title"] for hit in trace["final_context_json"]} == {A, notice}
     if block:
         assert result["refusal"] and not result["citations"]
         assert "conflicting_evidence" in result["refusal_reasons"]
@@ -329,8 +326,6 @@ async def test_notice_with_intervening_text(app, client, auth_headers, split, ow
     change = "一、该办法施行日期延期至2026年9月1日。"
     title = "关于调整政策施行日期的通知"
     corpus = [(A, "本办法自2026年1月1日起施行。"), (title, "\n\n".join([intro, gap, change]))]
-    if owner == B:
-        corpus.append((B, "已公布。"))
     result, trace, _, _ = await replay(
         app, client, auth_headers, "gap", cases={"gap": (corpus, EFFECT, None)}
     )

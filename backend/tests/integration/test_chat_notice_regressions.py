@@ -54,8 +54,9 @@ async def test_neutral_insertion(app, client, auth_headers, gap, split):
 @pytest.mark.parametrize(
     "body",
     [
-        f"《{B}》（下称乙办法）已公布。" + OTHER + GAPS[0] + ITEM,
+        OTHER + GAPS[0] + ITEM,
         INTRO + GAPS[0] + f"该办法申报截止日期延期至{NEW}。",
+        f"{INTRO[:-1]}：\n\n{PARA}\n\n{OTHER[:-1]}：\n\n一、{ITEM}",
     ],
 )
 async def test_original_date_required(app, client, auth_headers, body):
@@ -75,23 +76,3 @@ async def test_original_date_required(app, client, auth_headers, body):
 async def test_short_name_and_source_order(app, client, auth_headers, body):
     result, _ = await _ask(app, client, auth_headers, body)
     _conflict(result)
-
-
-@pytest.mark.parametrize("verified", [False, True])
-async def test_cross_chunk_switch_needs_an_independent_identity(
-    app, client, auth_headers, verified
-):
-    body = f"{INTRO[:-1]}：\n\n{PARA}\n\n{OTHER[:-1]}：\n\n一、{ITEM}"
-    corpus = [(A, f"本办法自{OLD}起施行。"), (TITLE, body)]
-    if verified:
-        corpus.append((B, "该文件已印发。"))
-    result, trace, _, _ = await replay(
-        app, client, auth_headers, "switch", cases={"switch": (corpus, EFFECT, None)}
-    )
-    assert {h["title"] for h in trace["final_context_json"]} == {title for title, _ in corpus}
-    if not verified:
-        _conflict(result)
-    else:
-        assert not result["refusal"] and OLD in result["answer"] and NEW not in result["answer"]
-        assert [c["title"] for c in result["citations"]] == [A]
-        assert OLD in result["citations"][0]["quote"]

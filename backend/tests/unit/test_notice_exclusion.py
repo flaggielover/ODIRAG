@@ -32,6 +32,11 @@ def _owner(scope, text):
     for identity, source in proof.identities:
         if source == "retrieved_title":
             assert identity in scope.names.titles and identity != scope.target.title
+        elif source == "notice_title":
+            assert f"《{identity}》" in part
+            assert identity != scope.target.title
+            letters = iter(scope.target.title)
+            assert not all(char in letters for char in identity)
         elif source == "declaration":
             declaration = scope.names.declarations[identity]
             assert declaration.ordered and identity in declaration.titles
@@ -108,7 +113,7 @@ def test_only_an_event_subject_can_prove_exclusion():
 
 
 def test_declarations_cannot_prove_an_earlier_occurrence():
-    body = INTRO + f"现将《{B}》" + EVENT + f"《{B}》（下称乙办法）已公布。"
+    body = INTRO + f"现将{B}" + EVENT + f"《{B}》（下称乙办法）已公布。"
     assert GATE.assess(Q, [DIRECT, notice(0, body)]).reason == "conflicting_evidence"
     assert GATE.assess(Q, [DIRECT, notice(0, body), hit("已公布。", B)]).supported_chunk_ids == (A,)
 
@@ -183,7 +188,7 @@ def test_unresolved_commencement_heading_carries_veto_across_structure(boundary,
     "name", ["浦东区补贴办法", "自贸区补贴办法", "任意未注册名称", "补贴办法申报指引", "办法"]
 )
 def test_unverified_first_event_cannot_fall_through_as_ellipsis(name):
-    for text in (f"现将{name}" + EVENT, f"现将《{name}》" + EVENT):
+    for text in (f"现将{name}" + EVENT, f"现将“{name}”" + EVENT):
         assert _owner(_scope(), text) is EventOwner.UNCERTAIN
         result = GATE.assess(Q, [DIRECT, notice(0, text)])
         assert result.reason == "conflicting_evidence" and not result.supported_chunk_ids
@@ -191,10 +196,110 @@ def test_unverified_first_event_cannot_fall_through_as_ellipsis(name):
 
 
 def test_unverified_heading_and_incomplete_name_must_not_clear_a_veto():
-    assert _owner(_scope(), f"现对《{B}》作如下调整") is EventOwner.UNCERTAIN
+    assert _owner(_scope(), f"现对{B}作如下调整") is EventOwner.UNCERTAIN
+    assert _owner(_scope(), f"现对《{B}》作如下调整") is EventOwner.OTHER
     for name in (B + "附录", B + "申报指引", B + "单行本"):
         assert _owner(_scope(B), "现将" + name + EVENT) is EventOwner.UNCERTAIN
     for title in (A, B, "未收录文件"):
         scope = _scope(target=hit(DIRECT.content, document_number=NUMBER))
         assert _owner(scope, f"《{title}》（{FOREIGN}）" + EVENT) is EventOwner.OTHER
         assert _owner(scope, f"《{title}》（{NUMBER}）" + EVENT) is EventOwner.TARGET
+
+
+@pytest.mark.parametrize("separator", ["：", ":"])
+@pytest.mark.parametrize("split", [False, True])
+def test_table_value_inherits_only_the_verified_row_subject(separator, split):
+    other = hit("本办法自2026年3月1日起施行。", B)
+    for name, sources, block in [(B, [other], False), (B, [], True), (A, [other], True)]:
+        row = f"政策名称{separator}{name}；原施行日期{separator}2026年3月1日；"
+        for object_name in ("", "未核实主体的"):
+            cell = f"调整后{object_name}施行日期{separator}2026年9月1日。"
+            chunks = [notice(0, row), notice(1, cell)] if split else [notice(0, row + cell)]
+            decision = GATE.assess(Q, [*reversed(chunks), DIRECT, *sources])
+            if block or object_name:
+                assert decision.reason == "conflicting_evidence"
+                assert not decision.supported_chunk_ids
+            else:
+                assert decision.supported_chunk_ids == (A,)
+
+
+def test_explicit_title_requires_a_distinct_identity_and_a_governing_event():
+    title = "浦东新区企业补贴办法"
+    source = hit(DIRECT.content, title)
+    for name in (B, title + "实施细则", "远山企业补贴办法"):
+        scope = _scope(target=source)
+        assert _owner(scope, f"现将《{name}》" + EVENT) is EventOwner.OTHER
+        assert scope.exclusions[-1].identities == ((name, "notice_title"),)
+        assert _owner(scope, f"现将{name}" + EVENT).blocks_old_date
+        assert _owner(scope, f"现将《{name}》和《{title}》" + EVENT).blocks_old_date
+    for name in (
+        "办法",
+        "企业补贴办法",
+        "浦东区补贴办法",
+        "上海市" + title,
+        title + "（试行）",
+        title + "（2026年修订）",
+    ):
+        assert _owner(_scope(target=source), f"现对《{name}》" + EVENT).blocks_old_date
+    rng = Random(2112)
+    for _ in range(100):
+        name = "".join(c for c in title[:-2] if rng.getrandbits(1)) + title[-2:]
+        assert _owner(_scope(target=source), f"现将《{name}》" + EVENT).blocks_old_date
+
+
+@pytest.mark.parametrize("split", [False, True])
+@pytest.mark.parametrize("pronoun", ["该办法", "其", ""])
+def test_background_cannot_own_a_following_change(split, pronoun):
+    for cause in (
+        "鉴于实际情况，",
+        f"因《{B}》延期施行，",
+        f"为与《{B}》施行相衔接，",
+        f"据悉《{B}》已印发，",
+        f"《{B}》施行后，",
+    ):
+        for lead in (INTRO, f"《{A}》（下称补贴办法）已印发。"):
+            for event in ("施行日期延期至", "生效时间调整为", "延期至"):
+                change = pronoun + event + "2026年9月1日。"
+                parts = [lead + cause, change] if split else [lead + cause + change]
+                pool = [DIRECT, hit("另文公布。", B), *[notice(i, x) for i, x in enumerate(parts)]]
+                for ranked in (pool, pool[::-1]):
+                    result = GATE.assess(Q, ranked)
+                    assert result.reason == "conflicting_evidence"
+                    assert not result.supported_chunk_ids
+
+
+@pytest.mark.parametrize(
+    "frame",
+    [
+        "{}与本通知同步施行。",
+        "本通知与{}同时施行。",
+        "{}参照本通知施行。",
+        "{}自本通知施行之日起执行。",
+        "{}的施行日期参照本通知执行。",
+    ],
+)
+def test_joint_or_dependent_commencement_never_supplies_a_date(frame):
+    date = "本通知自2026年9月1日起施行。"
+    for subject in (A, B):
+        joint = frame.format(f"《{subject}》")
+        for texts in ([date + joint], [joint + date], [joint, date], [date, joint]):
+            decision = GATE.assess(Q, [DIRECT, *[notice(i, t) for i, t in enumerate(texts)]])
+            if subject == A:
+                assert decision.reason == "conflicting_evidence"
+                assert not decision.supported_chunk_ids
+            else:
+                assert decision.supported_chunk_ids == (A,)
+
+
+def test_explicit_notice_declaration_is_not_a_change_to_a_referenced_policy():
+    title = "关于调整政策施行日期的通知"
+    body = f"《{title}》（以下简称《通知》）已印发。《通知》施行日期延期至2026年9月1日。"
+    result = GATE.assess(Q, [DIRECT, replace(notice(0, body), title=title)])
+    assert result.supported_chunk_ids == (A,)
+
+
+@pytest.mark.parametrize("quotes", ["「」", "“”", "『』", "‘’", '""'])
+def test_normalizing_ordinary_quotes_cannot_create_a_formal_title(quotes):
+    change = f"现将{quotes[0]}{B}{quotes[1]}" + EVENT
+    assert _owner(_scope(), change) is EventOwner.UNCERTAIN
+    assert GATE.assess(Q, [DIRECT, notice(0, change)]).reason == "conflicting_evidence"

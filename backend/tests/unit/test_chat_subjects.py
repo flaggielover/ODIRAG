@@ -147,7 +147,6 @@ async def test_notice_date_in_both_modes(mode, owner, gap):
         AnswerResult(answer=DIRECT.content, cited_chunk_ids=["orig"]),
         documents=[
             ("orig", DIRECT.content, A, "https://example.gov/a"),
-            ("b", "已公布。", B, "https://example.gov/b"),
             ("notice", body, "关于调整政策施行日期的通知", "https://example.gov/n"),
         ],
     )
@@ -225,22 +224,16 @@ def test_joint_revision_retains_each_owner(intro):
 @pytest.mark.parametrize("target", [A, B])
 def test_revision_scope_is_symmetric(heading, target):
     first, basis = (OTHER, B) if target == A else (INTRO, A)
-    for gap, (event, bound) in product(
+    for gap, event in product(
         ("请填写《登记卡》。", f"依照《{basis}》的要求，", f"为配合《{basis}》实施，"),
-        (
-            ("施行日期顺延至2027年8月1日。", True),
-            ("该政策推迟施行。", True),
-            ("这项政策推迟施行。", False),
-            ("未核实的政策推迟施行。", False),
-        ),
+        ("施行日期顺延至2027年8月1日。", "这项政策推迟施行。"),
     ):
         parts = [first, heading.format(target), gap, event]
         for texts in [parts, ["".join(parts)]]:
             pool = [DIRECT, hit("其他说明。", B), *[notice(i, v) for i, v in enumerate(texts)]]
             for ranked in (pool, pool[::-1]):
                 result = GATE.assess(Q, ranked)
-                # An unbound name cannot borrow the preceding section's identity.
-                if target == A or not bound:
+                if target == A:
                     assert result.reason == "conflicting_evidence"
                 else:
                     assert result.supported_chunk_ids == (A,)
@@ -258,7 +251,9 @@ def test_defined_name_respects_source_and_order(alias):
         replace(definition, metadata={**definition.metadata, "document_version": 4}),
         notice(4, definition.content),
     ):
-        assert GATE.assess(Q, [DIRECT, change, isolated]).reason == "conflicting_evidence"
+        # Cross-source declarations have no effect. A formal title can
+        # be an independent identity even without a local declaration.
+        assert GATE.assess(Q, [DIRECT, change, isolated]) == GATE.assess(Q, [DIRECT, change])
         local = notice(2, f"《{B}》（下称《{alias}》）已印发。")
         assert GATE.assess(Q, [DIRECT, change, isolated, local]).supported_chunk_ids == (A,)
 

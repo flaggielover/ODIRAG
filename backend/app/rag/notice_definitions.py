@@ -7,7 +7,8 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 
 QUOTED = r'《[^《》\n]+》|“[^“”\n]+”|"[^"\n]+"'
-_QUOTES = str.maketrans("「」『』‘’〈〉", "《》《》《》《》")
+# Retain the distinction between a formal title and ordinary quotation.
+_QUOTES = str.maketrans("「」『』‘’〈〉", "“”“”“”“”")
 # The distributive operator and the naming verb are independent. A list
 # without an explicit order is evidence of association only.
 _DECLARATION = re.compile(

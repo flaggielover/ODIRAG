@@ -28,7 +28,9 @@ _MENTION = re.compile(
 _PREFIX = re.compile(
     r"^(?:(?:根据|依据|按照|依照|关于|涉及|现对|现将|现就|针对|对于|经研究|请问|参照|就|按|对|而|另|将|一是))+"
 )
-_REFERENCE = re.compile(rf"(?:本|该|前述|上述|此)(?:实施)?(?:{_KIND})$")
+_DETERMINER = r"(?:本|该|前述|上述|此)"
+_REFERENCE = re.compile(rf"{_DETERMINER}(?:实施)?(?:{_KIND})$")
+_QUALIFIED = re.compile(rf"^{_DETERMINER}")
 # Evidence on both sides of the object, independent of its document type.
 _BASIS = re.compile(r"(?:根据|依据|按照|依照|参照|按)$")
 # A heading can consist of a title alone. Separate its framing words
@@ -77,6 +79,21 @@ class Mention:
 def is_generic_kind(name: str) -> bool:
     """A class noun embedded in a different title is not an alias occurrence."""
     return bool(_END.fullmatch(name))
+
+
+def distinct_titled_document(name: str, target: str) -> bool:
+    """Validate a formal title supplied by the notice, never an inferred name."""
+    kind = _END.search(name)
+    if not kind or not kind.start() or _QUALIFIED.match(name) or _REVISION.search(name):
+        return False
+    # Any order-preserving abbreviation remains a possible target.
+    letters = iter(target)
+    if all(char in letters for char in name):
+        return False
+    if target in name:
+        # A jurisdictional prefix or a version label cannot change identity.
+        return kind.start() >= name.rindex(target) + len(target)
+    return True
 
 
 def is_provision(name: str) -> bool:

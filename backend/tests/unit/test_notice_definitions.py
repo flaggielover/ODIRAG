@@ -171,8 +171,10 @@ def test_mirror_two_explicit_revision_headings(places):
         pool = [direct, *[notice(i, chunk) for i, chunk in enumerate(chunks)]]
         for context in (pool, pool[::-1]):
             result = GATE.assess(f"《{target}》何时开始施行？", context)
-            assert result.reason == "conflicting_evidence"
-            if target != second:
+            if target == second:
+                assert result.reason == "conflicting_evidence"
+            else:
+                assert result.supported_chunk_ids == (target,)
                 confirmed = GATE.assess(
                     f"《{target}》何时开始施行？", [*context, hit("已公布。", second)]
                 )

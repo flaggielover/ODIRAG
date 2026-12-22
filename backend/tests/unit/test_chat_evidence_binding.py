@@ -114,7 +114,9 @@ def test_title_does_not_override_more_recent_section():
     title = f"关于《{A}》的说明"
     first = replace(notice(0, OTHER), title=title)
     second = replace(notice(1, CHANGE), title=title)
-    assert GATE.assess(Q, [second, DIRECT, first]).reason == "conflicting_evidence"
+    assert GATE.assess(Q, [second, DIRECT, first]).supported_chunk_ids == (A,)
+    plain = replace(first, content=OTHER.replace("《", "").replace("》", ""))
+    assert GATE.assess(Q, [second, DIRECT, plain]).reason == "conflicting_evidence"
     assert GATE.assess(Q, [second, DIRECT, first, hit("已印发。", B)]).supported_chunk_ids == (A,)
 
 
