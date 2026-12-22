@@ -16,7 +16,7 @@
 | WP-VER | 声明级校验影子接入（`hybrid-v2`，无 judge） | I01 | Claude | WP-CFG、WP-TR、WP-AP | `rag/verification/*`、`runtime._shadow_verifiers` | 影子数据与分歧统计 |
 | WP-JDG | 真实 LLM Judge / NLI 验证 | I02 | Claude 执行，负责人批准费用 | WP-VER；模型访问与预算 | 离线脚本 + 结果文件 | 验证报告（误放/误拒、费用、延迟） |
 | WP-ADA | 自适应检索真实环境影子评估 | I03 | Claude | WP-TR；Codex 检索改动合并 | `retrieval/adaptive/*`、离线脚本 | 是否调整固定 k / 是否按题型启用的决策记录 |
-| WP-POL | 政策智能重构与在线增强 | A01、I04、I05 | Claude | PI-0…PI-2（重构计划） | `policy_intelligence/*`、`PolicyEnricher` | 影子增强 + as-of 证据 |
+| WP-POL | 政策智能重构与在线增强；含台账 NEW-12、NEW-16、NEW-19（改期后的新日期、跨通知时效关系、多通知先后与撤销） | A01、I04、I05 | Claude | PI-0…PI-2（重构计划） | `policy_intelligence/*`、`PolicyEnricher` | 影子增强 + as-of 证据 |
 | WP-OCR | OCR provider 接入（本地优先） | P05 | Claude | CX-3（解析拆分）；负责人选型 | `ocr/*`、`services/parsing.py`、`scripts/process_attachments.py` | 本地 provider + 审计字段 + 质量评测 |
 | WP-IHS | 独立人工测试集首批 | Q01、Q03 | 人工（负责人组织） | EV-1、EV-2 | 私有题集 + 公开承诺 | 150 题封存集 |
 | WP-EVAL | 首份独立评测报告 | Q03、Q05 | 评测负责人 | WP-IHS、WP-0、候选配置 | 报告 | Staging 中 2.0 基线与 Phase 6 候选的对比 |
@@ -121,6 +121,7 @@ flowchart LR
 | 独立人工集人力不足 | 无法做 enforce 决策 | 先做 30–50 题人工试标，用于校准标注规范和工时（不作为验收）；正式集首批可降到 100 题，但各层结论标注为方向性 |
 | 影子线程无法取消 | 高峰期 CPU 占用 | 线程池上限 + 输入字符上限 + 采样率 |
 | 政策状态判断"确定但错误" | 用户被误导 | 不完成 PI-2 不上线；`UNKNOWN` 优先 |
+| 已知旧日期误答（台账 NEW-16）：关系与改期分处不同通知或附件、政策原文自述同步、通知标题错别字 | 用户得到已失效的施行日期 | WP-POL 验收须覆盖这三类；修复前不得宣称改期问答已完整验收 |
 | 把 Staging 验收当作生产验收 | 未经真实负载就宣布可用 | 生产 SLO、灰度、长期稳定性只在 Phase 7 判定（§8） |
 
 ## 8. Phase 7（不属于本计划）
