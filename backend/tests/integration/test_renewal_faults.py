@@ -1,6 +1,7 @@
 """E03 / N6: PostgreSQL cancels a statement, not the caller's task."""
 
 import asyncio
+from types import SimpleNamespace
 
 import asyncpg
 import pytest
@@ -9,6 +10,7 @@ from sqlalchemy.exc import DBAPIError, OperationalError
 
 from app.api.routes.evaluations import build_evaluation_service
 from app.repositories.evaluation import EvaluationRepository
+from app.services import evaluation
 from app.services.chat import ChatService
 from app.services.evaluation import EvaluationLeaseLostError
 
@@ -74,6 +76,29 @@ async def test_one_pg_renewal_fault_does_not_cancel_long_case(
     )
 
 
+def _lease_clock(monkeypatch, *, first_wakeup=None):
+    """Advance only the heartbeat's clock. The outer real-time guard stays live."""
+    now = 0.0
+
+    async def advance(delay):
+        nonlocal now
+        if now == 0 and first_wakeup is not None:
+            delay = max(delay, first_wakeup)
+        now += delay
+        await asyncio.sleep(0)
+
+    # Rebase each remaining lease budget onto the real loop. A stuck checkout
+    # still times out even if it never calls the simulated sleep again.
+    clock = SimpleNamespace(time=lambda: now)
+    scheduler = SimpleNamespace(
+        get_running_loop=lambda: clock,
+        sleep=advance,
+        timeout_at=lambda deadline: asyncio.timeout(deadline - now),
+    )
+    monkeypatch.setattr(evaluation, "asyncio", scheduler)
+    return clock.time
+
+
 @pytest.mark.parametrize("wrapped", [False, True])
 @pytest.mark.parametrize(
     ("fault", "transient"),
@@ -88,11 +113,12 @@ async def test_one_pg_renewal_fault_does_not_cancel_long_case(
 async def test_persistent_renewal_fault_respects_original_deadline(
     app, monkeypatch, fault, transient, wrapped
 ):
+    elapsed = _lease_clock(monkeypatch)
     attempts = []
     error = OperationalError(None, None, fault()) if wrapped else fault()
 
     async def fail(*args, **kwargs):
-        attempts.append(1)
+        attempts.append(elapsed())
         raise error
 
     monkeypatch.setattr(EvaluationRepository, "renew_lease", fail)
@@ -102,6 +128,29 @@ async def test_persistent_renewal_fault_respects_original_deadline(
         with pytest.raises(EvaluationLeaseLostError if transient else type(error)):
             await service._heartbeat(12, "holder")
     assert 2 <= len(attempts) <= 5 if transient else len(attempts) == 1
+    assert all(0 < when < 1 for when in attempts)
+    if transient:
+        assert 1 <= elapsed() < 1 + 1 / 6 + 1e-6
+
+
+@pytest.mark.parametrize(("wakeup", "count"), [(0.91, 1), (1.01, 0)])
+async def test_late_wakeup_never_borrows_from_next_lease(app, monkeypatch, wakeup, count):
+    elapsed = _lease_clock(monkeypatch, first_wakeup=wakeup)
+    attempts = []
+
+    async def fail(*args, **kwargs):
+        attempts.append(elapsed())
+        raise asyncpg.QueryCanceledError()
+
+    monkeypatch.setattr(EvaluationRepository, "renew_lease", fail)
+    async with app.state.database.session_factory() as session, asyncio.timeout(3):
+        service = build_evaluation_service(session, app.state.settings, app.state.runtime)
+        service.stale_after_seconds = 1
+        with pytest.raises(EvaluationLeaseLostError):
+            await service._heartbeat(12, "holder")
+    assert len(attempts) == count
+    assert all(when < 1 for when in attempts)
+    assert 1 <= elapsed() < 1.1
 
 
 async def test_task_cancellation_still_stops_renewal(app, monkeypatch):

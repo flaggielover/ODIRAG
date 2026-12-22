@@ -14,6 +14,7 @@ implementation entries remain under `Unreleased`.
   require reconciliation before explicit resume.
 - E03 follow-up (N6) tolerates a cancelled renewal statement, an idle session timeout
   or a read-only transaction only within the existing lease. Task cancellation is unchanged.
+- N6 test coverage now controls scheduler time and checks late wakeups at the lease boundary.
 
 ### Added
 
