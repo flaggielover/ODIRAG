@@ -58,9 +58,8 @@ def repeal_timing(ctx: ExtractionContext, facts: FactView, match: re.Match[str])
 
     begin = ctx.sentence_start(match.start())
     before, clause = ctx.text[begin : match.start()], ctx.text[begin : match.end()]
-    day = match_date(match)
-    if day is None and (prior := _REPEAL_DATE_BEFORE.search(before)):
-        day = match_date(prior)
+    dated = match if match.group("wr") else _REPEAL_DATE_BEFORE.search(before)
+    day = None if dated is None else match_date(dated)
     if _is_report(ctx) or _REPORT_CUE.search(clause):
         return RepealTiming(EffectModality.REPORTED, day=day)
     if ctx.draft or _PROPOSED_CUE.search(before):
@@ -71,6 +70,8 @@ def repeal_timing(ctx: ExtractionContext, facts: FactView, match: re.Match[str])
             return RepealTiming(EffectModality.CONDITIONAL, condition.group("c"), day)
     if day is not None:
         return RepealTiming(day=day)
+    if dated is not None:  # an impossible date (2月30日) is not "no date"
+        return RepealTiming(EffectModality.CONDITIONAL, dated.group(0).rstrip("，, \u3000"))
     if match.group("event"):
         return _named_moment(ctx, facts, _event_text(match)) or RepealTiming()
     return _moment_before(ctx, facts, match.start())

@@ -58,7 +58,7 @@ SNAPSHOT_DIR = DATA / "snapshot"
 UNIT_TEST_INPUTS = SNAPSHOT_DIR / "inputs_unit_tests_v1.jsonl"
 CONTRACT_INPUTS = SNAPSHOT_DIR / "inputs_contract_v1.jsonl"
 REGRESSION_SET = DATA / "regression_dev_v1.jsonl"
-SNAPSHOT = SNAPSHOT_DIR / "snapshot_v4.json"
+SNAPSHOT = SNAPSHOT_DIR / "snapshot_v5.json"
 # Earlier snapshots are kept frozen for comparison. v1 had no output document_id
 # (see explain_v1()); v2 pins the behaviour before the PI-2 semantic fixes.
 SNAPSHOT_V1 = SNAPSHOT_DIR / "snapshot_v1.json"

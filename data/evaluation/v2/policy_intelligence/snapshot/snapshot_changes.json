@@ -53,5 +53,23 @@
     "reason": "废止关系新增 exceptions，引用“但本办法施行前已批准的项目除外”；其余字段不变"
    }
   ]
+ },
+ {
+  "from": "snapshot_v4.json",
+  "to": "snapshot_v5.json",
+  "work_package": "PI-2 第三轮",
+  "changes": [
+   {
+    "source": "contract",
+    "id": "c-invalid-date",
+    "change": "output_changed",
+    "fields": [
+     "fact:effective_on_written",
+     "fact_names_in_write_order"
+    ],
+    "fix": "PI-S2",
+    "reason": "“自2021年2月30日起施行”的日期不存在，仍不得到施行日，但新增 effective_on_written 保留原文，不再当作未载明；其余字段不变"
+   }
+  ]
  }
 ]

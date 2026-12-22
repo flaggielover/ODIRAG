@@ -5,12 +5,18 @@ and no value, exactly as disagreeing statements inside one document do; nothing 
 picked by order, by majority or because a value is stated rather than derived. What
 is derived from other facts (the nominal window, the check of the period against a
 stated expiry) is never copied: it is derived again from the merged facts.
+
+Dates the strict rules do not read (``{field}_written``) are weighed last: one that names
+a day counts as that day, one that names a month or a year must contain the agreed day,
+and one that cannot be read agrees with nothing. Without an agreed day they give
+``{field}_imprecise``.
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence, Set
+from dataclasses import dataclass
 from datetime import date
 from typing import Any
 
@@ -51,6 +57,10 @@ def merge_records(records: Sequence[PolicyRecord]) -> PolicyRecord:
     if (disputed := _disputed_commencement(ordered, merged)) is not None:
         merged.facts.pop("effective_on", None)
         merged.facts[disputed.field] = disputed
+    for name in ("effective_on", "expires_on"):
+        if (weighed := _weighed(ordered, merged, name)) is not None:
+            merged.facts.pop(name, None)
+            merged.facts[weighed.field] = weighed
     if "validity_period_conflict" in merged.facts:
         merged.facts.pop("validity_years", None)
     if "expires_on_conflict" not in merged.facts and (derived := derived_validity(merged.facts)):
@@ -62,7 +72,7 @@ def merge_records(records: Sequence[PolicyRecord]) -> PolicyRecord:
 
 def _field_names(records: Sequence[PolicyRecord]) -> list[str]:
     names = dict.fromkeys(name for record in records for name in record.facts)
-    return [name for name in names if name not in _DERIVED_AGAIN]
+    return [name for name in names if name not in _DERIVED_AGAIN and not name.endswith("_written")]
 
 
 def _first(records: Sequence[PolicyRecord], name: str) -> PolicyFact | None:
@@ -115,6 +125,85 @@ def _disputed_commencement(
         statements,
         "the event this policy takes effect on is dated differently; none is chosen",
     )
+
+
+@dataclass(frozen=True, slots=True)
+class _Written:
+    """One date in another notation and the days it may mean (none: unreadable)."""
+
+    text: str
+    earliest: date | None
+    latest: date | None
+    evidence: Evidence
+
+    @property
+    def day(self) -> date | None:
+        return self.earliest if self.earliest == self.latest else None
+
+    @property
+    def shown(self) -> str:
+        return self.text if self.day is None else self.day.isoformat()
+
+    def may_be(self, day: date) -> bool:
+        return self.earliest is not None and self.earliest <= day <= (self.latest or day)
+
+
+def _weighed(records: Sequence[PolicyRecord], merged: PolicyRecord, name: str) -> PolicyFact | None:
+    """``name`` with the dates in other notations taken into account; None without any."""
+
+    written = _written(records, name)
+    if not written:
+        return None
+    agreed, conflict = merged.get(name), merged.get(f"{name}_conflict")
+    days = {item.day for item in written if item.day is not None}
+    if agreed is not None:
+        days.add(agreed.value)
+    bounds = _common_days(written)
+    if conflict is not None or bounds is None or not _agree(days, written):
+        statements = [*_statements([merged], name)]
+        statements.extend((item.shown, (item.evidence,)) for item in written)
+        return _conflict(name, statements, "the statements of this policy disagree; none is chosen")
+    if agreed is not None:
+        return agreed
+    evidence = tuple(item.evidence for item in written)
+    if days:
+        return PolicyFact(name, days.pop(), FactStatus.STATED, evidence, "written_date")
+    texts = sorted({item.text for item in written})
+    return PolicyFact(
+        f"{name}_imprecise",
+        {"texts": texts, "earliest": bounds[0], "latest": bounds[1]},
+        FactStatus.STATED,
+        evidence,
+        "written_date",
+        "stated without an exact day; only days outside its range can be decided",
+    )
+
+
+def _written(records: Sequence[PolicyRecord], name: str) -> list[_Written]:
+    facts = [fact for record in records if (fact := record.get(f"{name}_written")) is not None]
+    return [
+        _Written(evidence=evidence, **value)
+        for fact in facts
+        for value, evidence in zip(fact.value, fact.evidence, strict=True)
+    ]
+
+
+def _agree(days: Set[date], written: Sequence[_Written]) -> bool:
+    """Every statement may mean every day that is named, so there is at most one."""
+
+    return all(item.may_be(day) for day in days for item in written)
+
+
+def _common_days(written: Sequence[_Written]) -> tuple[date | None, date | None] | None:
+    """The days all the dates may mean, no days when one is unreadable, None when none fit."""
+
+    earliest = [item.earliest for item in written if item.earliest is not None]
+    latest = [item.latest for item in written if item.latest is not None]
+    if earliest and max(earliest) > min(latest):
+        return None
+    if len(earliest) < len(written):
+        return None, None
+    return max(earliest), min(latest)
 
 
 def _conflict(

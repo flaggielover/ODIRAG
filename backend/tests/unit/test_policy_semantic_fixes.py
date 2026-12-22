@@ -20,8 +20,13 @@ from typing import Any
 import pytest
 
 from app.policy_intelligence.extraction import PolicyFactExtractor
-from app.policy_intelligence.fact_extraction.values import VALIDITY_MARGIN_DAYS
+from app.policy_intelligence.fact_extraction.values import (
+    VALIDITY_MARGIN_DAYS,
+    read_written_date,
+)
+from app.policy_intelligence.merge import merge_records
 from app.policy_intelligence.models import (
+    EffectModality,
     FactStatus,
     PolicyRecord,
     PolicyRelation,
@@ -36,11 +41,13 @@ from app.policy_intelligence.temporal import (
 )
 
 REPO = Path(__file__).resolve().parents[3]
-# the first development set, Codex's opened set A and the second development set
+# the development sets of the three rounds and Codex's opened sets A and B
 _DIGESTS = {
     "dev_v1": "57517a280f6af79bee6bff53c4e26a1c974762a02d1aa26cbd1115adc2c0759b",
     "codex_a": "0a0ed2875830c3fa7a753cfb1256939223943c0b5d43b3e8481a558d2b5b1bbe",
     "dev_r2": "021fa9e5cf2db2a92b2cb16954e9eeaae5faf96e19aa420993429a1dbd4b8cf6",
+    "codex_b": "6e746f8245ec2204a2e115ee269de906815234fde42eeb7b67a3b4c72e8193e5",
+    "dev_r3": "f0a961c181aa493c995bc48dd725246430f115dd7bf0fd09fa744b1daab782cb",
 }
 FROZEN_SETS = {f"pi2_semantic_{name}.jsonl": digest for name, digest in _DIGESTS.items()}
 
@@ -565,3 +572,221 @@ def test_long_sentences_are_read_in_reasonable_time() -> None:
     started = time.perf_counter()
     record(REPEALER + ("除" * 70 + "《丁办法》废止") * 300, "丙办法", "c")
     assert time.perf_counter() - started < 5
+
+
+# --- dates in other notations (S1, S2, S4) ------------------------------------------------
+
+EXACT = [
+    "2022年十二月1日",
+    "二○二二年十二月一日",
+    "二〇二二年12月1日",
+    "2022年12月1号",
+    "2022.12.1",
+]
+
+
+@pytest.mark.parametrize(
+    ("text", "earliest", "latest"),
+    [
+        *((text, date(2022, 12, 1), date(2022, 12, 1)) for text in EXACT),
+        ("2022年元月1日", date(2022, 1, 1), date(2022, 1, 1)),
+        ("2022年十二月三十一日", date(2022, 12, 31), date(2022, 12, 31)),
+        ("2024 年 2 月", date(2024, 2, 1), date(2024, 2, 29)),
+        ("2022年12月下旬", date(2022, 12, 1), date(2022, 12, 31)),
+        ("2022年", date(2022, 1, 1), date(2022, 12, 31)),
+        ("2022年底", date(2022, 12, 1), date(2022, 12, 31)),
+        ("2022年年末", date(2022, 12, 1), date(2022, 12, 31)),
+        ("2022年初", date(2022, 1, 1), date(2022, 12, 31)),
+        ("2022年第三季度", date(2022, 1, 1), date(2022, 12, 31)),
+        ("2022年2月30日", None, None),
+        ("2022年二十二月1日", None, None),
+        ("新规定出台之日", None, None),
+    ],
+)
+def test_a_written_date_means_the_days_it_covers(
+    text: str, earliest: date | None, latest: date | None
+) -> None:
+    assert read_written_date(text) == (earliest, latest)
+
+
+@pytest.mark.parametrize("text", EXACT)
+def test_other_notations_do_not_change_effective_on(text: str) -> None:
+    """``rag/timing.py`` reads ``effective_on``: the new readings stay beside it."""
+
+    found = record(f"《甲办法》\n本办法自{text}起施行。")
+    assert found.get("effective_on") is None
+    fact = found.get("effective_on_written")
+    assert fact is not None and fact.value[0]["earliest"] == date(2022, 12, 1)
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "申报工作自2026年一月1日起执行。",
+        "《甲办法》的申报工作自2026年一月起执行。",
+        "第五条自2026年一月1日起施行。",
+        "本办法第五条自2026年一月1日起施行。",
+        "《乙办法》自2026年一月1日起施行。",
+        "附件自2026年一月起施行。",
+        "本办法拟自2026年一月1日起施行。",
+        "自2026年起执行新标准。",
+        "许可证有效期至2022年十二月31日。",
+        "《甲办法》核发的许可证有效期至2022年底。",
+        "有效期至2022年底的许可证应当换发。",
+        "有效期到期后另行评估。",
+        "有效期到期之日前三个月可以申请延续。",
+        "有效期到期后继续执行至新规定出台之日止。",
+    ],
+)
+def test_a_date_of_something_else_is_not_a_written_date_of_the_policy(
+    statement: str,
+) -> None:
+    found = record(f"《甲办法》\n本办法自2020年4月1日起施行。{statement}")
+    assert [name for name in found.facts if name.endswith("_written")] == []
+
+
+@pytest.mark.parametrize(
+    ("until", "day", "status"),
+    [
+        ("2024年1月", date(2024, 1, 1), TemporalStatus.WITHIN_STATED_VALIDITY),
+        ("2024年1月", date(2024, 1, 2), TemporalStatus.UNKNOWN),
+        ("2024年1月", date(2024, 1, 31), TemporalStatus.UNKNOWN),
+        ("2024年1月", date(2024, 2, 1), TemporalStatus.EXPIRED_PER_VALIDITY),
+        ("新规定出台之日", date(2030, 1, 1), TemporalStatus.UNKNOWN),
+    ],
+)
+def test_s1_an_end_without_a_day_is_undecided_only_inside_its_range(
+    until: str, day: date, status: TemporalStatus
+) -> None:
+    text = f"《甲办法》\n本办法自2020年4月1日起施行，有效期至{until}。"
+    assert PolicyKnowledgeBase([record(text)]).status_as_of("甲办法", day).status is status
+
+
+@pytest.mark.parametrize(
+    ("rest", "day", "status"),
+    [
+        ("", date(2020, 3, 31), TemporalStatus.NOT_YET_EFFECTIVE),
+        ("", date(2020, 4, 1), TemporalStatus.UNKNOWN),
+        ("", date(2020, 4, 29), TemporalStatus.UNKNOWN),
+        ("", date(2020, 4, 30), TemporalStatus.EFFECTIVE_NO_END_STATED),
+        ("，有效期五年", date(2021, 1, 1), TemporalStatus.UNKNOWN),
+        (
+            "，有效期至2022年12月31日",
+            date(2021, 1, 1),
+            TemporalStatus.WITHIN_STATED_VALIDITY,
+        ),
+        (
+            "，有效期至2022年12月31日",
+            date(2023, 1, 1),
+            TemporalStatus.EXPIRED_PER_VALIDITY,
+        ),
+    ],
+)
+def test_s2_a_commencement_without_a_day_is_undecided_only_inside_its_range(
+    rest: str, day: date, status: TemporalStatus
+) -> None:
+    text = f"《甲办法》\n本办法自2020年4月起施行{rest}。"
+    result = PolicyKnowledgeBase([record(text)]).status_as_of("甲办法", day)
+    assert result.status is status
+    assert any("2020年4月" in item.quote for item in result.evidence)
+
+
+def test_s1_a_period_and_an_end_without_a_day_must_agree() -> None:
+    text = "《甲办法》\n本办法自2019年1月1日起施行，有效期五年，至2026年底。"
+    base = PolicyKnowledgeBase([record(text)])
+    for day, status in (
+        (date(2023, 1, 1), TemporalStatus.WITHIN_STATED_VALIDITY),
+        (date(2024, 6, 1), TemporalStatus.UNKNOWN),
+        (date(2027, 6, 1), TemporalStatus.EXPIRED_PER_VALIDITY),
+    ):
+        assert base.status_as_of("甲办法", day).status is status
+
+
+@pytest.mark.parametrize(
+    ("dates", "outcome"),
+    [
+        (["2020年4月1日", "2020年四月1日"], "effective_on"),
+        (["2020年4月1日", "2020年4月"], "effective_on"),
+        (["2020年四月1日", "2020年"], "effective_on"),
+        (["2020年4月", "2020年"], "effective_on_imprecise"),
+        (["2020年4月", "2020年5月"], "effective_on_conflict"),
+        (["2020年4月1日", "2020年5月"], "effective_on_conflict"),
+        (["2020年4月1日", "2020年2月30日"], "effective_on_conflict"),
+        (["2020年四月1日", "2020年四月2日"], "effective_on_conflict"),
+        (["2020年4月1日", "2021年4月1日", "2020年4月"], "effective_on_conflict"),
+    ],
+)
+def test_s2_written_dates_are_weighed_in_any_order(dates: list[str], outcome: str) -> None:
+    texts = [f"《甲办法》\n本办法自{item}起施行。" for item in dates]
+    records = [record(text, document_id=str(index)) for index, text in enumerate(texts)]
+    merged = [merge_records(list(order)) for order in itertools.permutations(records)]
+    assert [item.as_dict() for item in merged] == [merged[0].as_dict()] * len(merged)
+    names = [name for name in merged[0].facts if name.startswith("effective_on")]
+    assert names == [outcome]
+    if outcome != "effective_on":  # every statement is cited
+        fact = merged[0].facts[outcome]
+        assert {item.document_id for item in fact.evidence} == {
+            item.document_id for item in records
+        }
+    # the statements of one document are weighed in the same way
+    alone = merge_records([record("《甲办法》\n" + "".join(t.split("\n")[1] for t in texts))])
+    assert [name for name in alone.facts if name.startswith("effective_on")] == [outcome]
+
+
+def test_s2_several_dates_without_a_day_leave_the_days_they_share() -> None:
+    texts = ["2020年", "2020年4月", "2020年"]
+    records = [
+        record(f"《甲办法》\n本办法自{text}起施行。", document_id=str(index))
+        for index, text in enumerate(texts)
+    ]
+    assert merge_records(records).facts["effective_on_imprecise"].value == {
+        "texts": ["2020年", "2020年4月"],
+        "earliest": date(2020, 4, 1),
+        "latest": date(2020, 4, 30),
+    }
+
+
+def test_s1_an_end_without_a_day_does_not_hide_the_margin_of_the_period() -> None:
+    text = "《甲办法》\n本办法自2019年1月1日起施行，有效期五年，至2023年11月。"
+    base = PolicyKnowledgeBase([record(text)])  # nominal end 2023-12-31
+    unknown, expired = TemporalStatus.UNKNOWN, TemporalStatus.EXPIRED_PER_VALIDITY
+    assert base.status_as_of("甲办法", date(2024, 1, 10)).status is unknown
+    assert base.status_as_of("甲办法", date(2024, 1, 16)).status is expired
+
+
+def test_s2_comparison_quotes_a_date_without_a_day() -> None:
+    base = PolicyKnowledgeBase([record("《甲办法》\n本办法自2020年4月起施行。")])
+    comparison = base.compare(["甲办法"], "effective_on")
+    assert comparison.order is None
+    assert "2020年4月" in comparison.notes[0] and "未载明" not in comparison.notes[0]
+    shown = render_comparison(comparison, "施行日期").splitlines()[0]
+    assert "2020年4月" in shown and "冲突" not in shown
+
+
+def test_s4_an_impossible_repeal_date_is_not_the_commencement_of_the_source() -> None:
+    for written in ("2020年2月30日", "2020年二月30日"):
+        relation = _repeal(f"《丁办法》自{written}起废止。")
+        assert relation.modality is EffectModality.CONDITIONAL
+        assert relation.effective_from is None and written in str(relation.condition)
+
+
+@pytest.mark.parametrize("verb", ["印发", "发布", "公布"])
+@pytest.mark.parametrize(
+    "bodies",
+    [
+        "省政府",
+        "市委",
+        "县党委",
+        "国办",
+        "国务院",
+        "省委会同省政府",
+        "省委、省政府联合",
+        "省政府办公厅",
+        "市委办公室",
+        "市教育委员会",
+    ],
+)
+def test_s4_a_verb_after_a_short_name_is_not_part_of_the_name(bodies: str, verb: str) -> None:
+    text = f"《甲办法》\n2020年12月1日，{bodies}{verb}《甲办法》。"
+    field = {"印发": "issued_on", "发布": "released_on", "公布": "promulgated_on"}[verb]
+    assert record(text).value(field) == date(2020, 12, 1)

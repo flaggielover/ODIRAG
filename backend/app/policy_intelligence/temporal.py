@@ -16,7 +16,8 @@ The knowledge base never claims more than the corpus states:
   convention: dates within ``VALIDITY_MARGIN_DAYS`` of it are ``unknown``;
 * documents of one policy that disagree on a date or period, and a period that
   contradicts the stated expiry, are not resolved: days on which the readings
-  differ are ``unknown`` (see ``merge``);
+  differ are ``unknown`` (see ``merge``); the same holds for a date stated
+  without an exact day ("有效期至2022年12月");
 * same-titled policies of different issuers or regions are different policies
   (see ``identity``); an ambiguous title gives ``unknown`` instead of a merge;
 * "in effect" is reported as ``effective_no_end_stated`` or
@@ -113,7 +114,7 @@ class ComparisonRow:
     subject: str
     field: str
     fact: PolicyFact | None
-    conflict: PolicyFact | None = None  # why there is no usable value, when statements disagree
+    conflict: PolicyFact | None = None  # why there is no usable value, when something is stated
 
     def as_dict(self) -> dict[str, Any]:
         conflict = {} if self.conflict is None else {"conflict": self.conflict.as_dict()}
@@ -525,7 +526,7 @@ class PolicyKnowledgeBase:
                 else merge_records(identity.records)
             )
             fact = None if record is None else record.get(field_name)
-            conflict = None if record is None else record.get(f"{field_name}_conflict")
+            conflict = None if record is None else _no_value(record, field_name)
             subject = title if record is None else record.subject
             rows.append(ComparisonRow(subject, field_name, fact, conflict))
             if record is None:
@@ -588,9 +589,17 @@ def _unresolved_reason(relation: PolicyRelation) -> str:
     return "声明废止本文件，但未载明废止或施行日期，无法判断截至该日是否已废止"
 
 
+def _no_value(record: PolicyRecord, field_name: str) -> PolicyFact | None:
+    """What the record says about a field it gives no usable value for."""
+
+    return record.get(f"{field_name}_conflict") or record.get(f"{field_name}_imprecise")
+
+
 def _value_note(row: ComparisonRow) -> str | None:
     """What limits the use of a compared value."""
 
+    if row.conflict is not None and row.conflict.field.endswith("_imprecise"):
+        return _written_note(f"《{row.subject}》的 {row.field} ", row.conflict)
     if row.conflict is not None:
         return f"《{row.subject}》的 {row.field} 有互相冲突的陈述，未选取"
     if row.fact is None:
@@ -616,12 +625,9 @@ def _own_status(
 ) -> StatusAssessment:
     """The status from the policy's own dates; ``notes`` may be added to."""
 
-    effective = record.get("effective_on")
-    if (
-        effective is not None
-        and record.get("effective_on_conflict") is None
-        and as_of < effective.value
-    ):
+    effective = record.get("effective_on") or record.get("effective_on_imprecise")
+    started = None if effective is None else _reached(effective, as_of)
+    if effective is not None and record.get("effective_on_conflict") is None and started is False:
         return StatusAssessment(
             record.subject,
             as_of,
@@ -632,12 +638,14 @@ def _own_status(
         )
     if (conflicting := _conflicting_dates(record, as_of, notes)) is not None:
         return conflicting
-    if effective is None:
+    if effective is None or started is None:
         return _without_commencement(record, as_of, notes)
     if (contradictory := _contradictory_ends(record, as_of, notes)) is not None:
         return contradictory
-    if (expires := record.get("expires_on")) is not None:
-        expired = as_of > expires.value
+    if (vague := _vague_end(record, effective, as_of, notes)) is not None:
+        return vague
+    if (expires := _stated_end(record)) is not None:
+        expired = _passed(expires, as_of)
         return StatusAssessment(
             record.subject,
             as_of,
@@ -660,6 +668,81 @@ def _own_status(
         effective.evidence,
         (*notes, "原文未载明有效期", caveat),
     )
+
+
+def _span(fact: PolicyFact) -> tuple[date | None, date | None]:
+    """The first and last day a date fact may mean; no days when it cannot be read."""
+
+    if isinstance(fact.value, date):
+        return fact.value, fact.value
+    return fact.value["earliest"], fact.value["latest"]
+
+
+def _reached(fact: PolicyFact, as_of: date) -> bool | None:
+    """Whether ``as_of`` is on or after the date; None on the days it depends on the reading."""
+
+    earliest, latest = _span(fact)
+    if earliest is None or latest is None or earliest <= as_of < latest:
+        return None
+    return as_of >= latest
+
+
+def _passed(fact: PolicyFact, as_of: date) -> bool | None:
+    """Whether the date is over on ``as_of``; None when it depends on the reading."""
+
+    earliest, latest = _span(fact)
+    if earliest is None or latest is None or earliest < as_of <= latest:
+        return None
+    return as_of > latest
+
+
+def _stated_end(record: PolicyRecord) -> PolicyFact | None:
+    return record.get("expires_on") or record.get("expires_on_imprecise")
+
+
+def _written_note(label: str, fact: PolicyFact) -> str:
+    return f"{label}写作“{'、'.join(fact.value['texts'])}”，无法确定到日"
+
+
+def _vague_end(
+    record: PolicyRecord, effective: PolicyFact, as_of: date, notes: list[str]
+) -> StatusAssessment | None:
+    """PI-2 (S1): undecided when the end, stated without an exact day, does not settle it.
+
+    That is on the days its readings differ, and on the days a validity period next to it
+    says otherwise or, without an exact commencement, cannot be placed at all.
+    """
+
+    end, period = record.get("expires_on_imprecise"), record.get("validity_period")
+    window = record.get("validity_window")
+    evidence = effective.evidence
+    if end is not None:
+        notes.append(_written_note("到期日", end))
+        evidence += end.evidence
+        passed = _passed(end, as_of)
+        if passed is not None and (window is None or _window_passed(window, as_of) is passed):
+            return None
+    elif period is None or window is not None or record.get("expires_on") is not None:
+        return None
+    else:
+        notes.append(_written_note("施行日期", effective))
+    if period is not None:
+        notes.append("载明了有效期，但与查询日期的关系无法确定")
+        evidence += period.evidence
+    return StatusAssessment(
+        record.subject,
+        as_of,
+        TemporalStatus.UNKNOWN,
+        FactStatus.UNKNOWN,
+        evidence,
+        tuple(notes),
+    )
+
+
+def _window_passed(window: PolicyFact, as_of: date) -> bool | None:
+    end: date = window.value["nominal_end"]
+    margin = timedelta(days=VALIDITY_MARGIN_DAYS)
+    return None if end - margin <= as_of <= end + margin else as_of > end
 
 
 def _conflicting_dates(
@@ -696,23 +779,26 @@ def _without_commencement(record: PolicyRecord, as_of: date, notes: list[str]) -
             notes.append(f"{wording}：{fact.value.isoformat()}")
     if record.get("effective_rule") is not None:
         notes.append("文件规定自印发/发布/公布之日起施行，但未载明该日期")
-    expires = record.get("expires_on")
-    if expires is not None and as_of > expires.value:
+    missing = "施行日期未载明"
+    if (vague := record.get("effective_on_imprecise")) is not None:
+        missing = _written_note("施行日期", vague)
+    expires = _stated_end(record)
+    if expires is not None and _passed(expires, as_of):
         return StatusAssessment(
             record.subject,
             as_of,
             TemporalStatus.EXPIRED_PER_VALIDITY,
             expires.status,
             expires.evidence,
-            (*notes, "施行日期未载明"),
+            (*notes, missing),
         )
     return StatusAssessment(
         record.subject,
         as_of,
         TemporalStatus.UNKNOWN,
         FactStatus.UNKNOWN,
-        () if expires is None else expires.evidence,
-        (*notes, "原文未载明施行日期"),
+        tuple(item for fact in (vague, expires) if fact is not None for item in fact.evidence),
+        (*notes, "原文未载明施行日期" if vague is None else missing),
     )
 
 

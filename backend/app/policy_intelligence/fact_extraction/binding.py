@@ -16,11 +16,13 @@ from app.policy_intelligence.fact_extraction.context import ExtractionContext
 from app.policy_intelligence.fact_extraction.patterns import (
     _ANAPHOR,
     _ANY_TITLE,
+    _ARTICLE_ALONE,
     _ATTACHMENT,
     _BRACKET_NUMBER,
     _BRACKETED,
     _CLAUSE_EDGE,
     _CLAUSE_NOISE,
+    _EFFECT_END,
     _EXPLICIT_SELF,
     _FORMER_BEFORE,
     _NUMBER,
@@ -58,6 +60,25 @@ class SubjectBinder:
 
     def is_subject(self, position: int) -> bool:
         return self.clause(position) is SubjectBinding.SELF
+
+    def is_plainly_subject(self, position: int) -> bool:
+        """``is_subject``, when nothing but the policy is named right before the statement.
+
+        "申报工作自…起执行", "《甲办法》核发的许可证有效期至…" and "第五条自…起施行" are not
+        statements about the policy as a whole.
+        """
+
+        _, segment = self._clauses(self._ctx.hard_sentence_start(position), position)[-1]
+        segment = _ANY_TITLE.sub("", _BRACKETED.sub("", segment)).lstrip()
+        bare = _CLAUSE_NOISE.sub("", _CLAUSE_NOISE.sub("", segment))
+        plain = (
+            _SELF_REFERENCE.match(bare)
+            or _EXPLICIT_SELF.search(bare)
+            or _EFFECT_END.search(bare)
+            or bare.endswith("的通知")
+            or normalize_title(bare) in self._ctx.mentions
+        )
+        return bool(plain) and not _ARTICLE_ALONE.search(segment) and self.is_subject(position)
 
     def clause(self, position: int) -> SubjectBinding:
         """Bind a clause to the nearest topic, retaining unresolved references."""

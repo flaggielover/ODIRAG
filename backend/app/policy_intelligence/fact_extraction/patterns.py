@@ -25,6 +25,28 @@ def date_pattern(tag: str = "", *, iso: bool = False) -> str:
     return rf"(?:{arabic}|{chinese}{numeric})"
 
 
+# PI-2 (S1, S2, S4): dates as people also write them: numerals of both kinds mixed
+# ("2026年一月1日"), 元月, 1号, 2026.1.1, or a circle
+# as the zero; and without a day ("2026年1月", "2026年底").
+# ``date_pattern`` stays strict because ``rag/timing.py`` reads answers with it.
+_YEAR = r"(?:(?<!\d)\d{4}|[〇○◯零一二三四五六七八九]{4})"
+_NUMERAL = r"(?:\d{1,2}|[元正]|[一二三四五六七八九十]{1,3})"
+_WRITTEN_DAY = (
+    rf"(?:{_YEAR}\s*年\s*{_NUMERAL}\s*月\s*{_NUMERAL}\s*[日号]"
+    r"|(?<!\d)\d{4}\s*[-./／．]\s*\d{1,2}\s*[-./／．]\s*\d{1,2}(?!\d))"
+)
+_WRITTEN_DATE = (
+    rf"(?>{_WRITTEN_DAY}|{_YEAR}\s*年(?:\s*{_NUMERAL}\s*月份?)?"
+    r"(?:\s*(?:年?[初中底末内]|[上中下]旬|[上下]半年|第?[一二三四1-4]季度))?)"
+)
+
+
+def written_day(tag: str = "") -> str:
+    """A date with a day in any notation; see ``values.match_date``."""
+
+    return rf"(?P<w{tag}>{_WRITTEN_DAY})"
+
+
 DATE = date_pattern()
 ISO = r"(?P<iy>\d{4})-(?P<im>\d{1,2})-(?P<id>\d{1,2})"
 _DATE = re.compile(DATE)
@@ -96,6 +118,10 @@ _OTHER_DOCUMENT = re.compile(
 _CLAUSE_NOISE = re.compile(
     r"第[一二三四五六七八九十百零〇\d]+条|\s+|[“”\"'（）()]|(?:将|并|且|均|统一|正式|拟|计划|预计|于|暂定)+$"
 )
+# "自印发之日起施行有效期至…": the clause goes on after the commencement
+_EFFECT_END = re.compile(r"(?:施行|实施|执行|生效|试行)$")
+# "第五条自…起施行" speaks of the article; in "第五条 自…起施行" it is the number of the clause
+_ARTICLE_ALONE = re.compile(r"第[一二三四五六七八九十百零〇\d]+[条款项章]$")
 _BRACKETED = re.compile(r"[（(][^（）()]{0,40}[）)]")
 # Round 7 (review): binding a clause to its subject.
 # any 《…》, one character or more: a short title is still another document's
@@ -194,16 +220,31 @@ _VALIDITY = re.compile(
     rf"(?:(?P<m>{_NUM})\s*个(?:月)?)?"
 )
 _VALID_UNTIL = re.compile(rf"有效期(?:至|到)\s*{DATE}")
+# PI-2 (S1, S2): the same two statements with a date in any notation, or an end given by an
+# event ("有效期至新规定出台之日止"). What follows shows that the statement ends there:
+# "自2020年起执行新标准" and "有效期至2022年底的证书" are about something else.
+_WRITTEN_EFFECTIVE = re.compile(
+    rf"(?:(?:自|于|将于|从)\s*(?P<when>{_WRITTEN_DATE})\s*起?\s*(?:正式)?(?:开始)?"
+    r"(?:施行|实施|执行|生效|试行)(?=\s*(?:$|[。；;，,、！!）)\n]|至|有效期))"
+    rf"|(?:施行|实施|生效)(?:日期|时间)\s*(?:为|是|：|:)\s*(?P<other>{_WRITTEN_DATE}))"
+)
+_WRITTEN_UNTIL = re.compile(
+    r"有效期限?\s*(?:为|是|：|:)?\s*"
+    rf"(?:{_NUMERAL}\s*年\s*[，,（(]?\s*|(?:自|从)[^，,。；;《》\n]{{1,30}}?(?=至|到|截)"
+    rf"|{_WRITTEN_DATE}\s*起?\s*)?"
+    r"(?:截至|截止(?:日期)?(?:为|是|到|至|：|:)?|至|到(?!期))\s*"
+    rf"(?>(?P<when>{_WRITTEN_DATE})|(?P<other>[^，,。；;《》\n]{{2,40}}?(?:之日|为止|止)))(?!\s*的)"
+)
 _PAGE_PUBLISHED = re.compile(rf"发布时间[：:]\s*{ISO}")
 _SIGNATURE_DATE = re.compile(rf"{DATE}(?=\s*(?:$|[{CJK}《]|（))")
 # PI-2 (S4): bodies ``_ORG`` does not read, by the level and the kind of organ (省政府, 市委,
 # 国办). They only let the date of an event be read; ``issuers`` is not taken from them.
 # The list is atomic, so a long run of bodies is read in one way only.
-_SHORT_BODY = r"(?:国务院|[中国省市县区州盟旗乡镇](?:政府|党委|委|办)(?![员会公办]))"
+_SHORT_BODY = r"(?:国务院|[中国省市县区州盟旗乡镇](?:政府|党委|委|办)(?![员会办]|公[厅室]))"
 _EVENT_BODY = rf"(?:{_SHORT_BODY}|{_ORG}{_ORG_NOTE})"
 _EVENT_BODIES = rf"(?>{_EVENT_BODY}(?:\s*[、和与及]\s*{_EVENT_BODY}){{0,24}})"
 _NARRATIVE_ISSUE = re.compile(
-    rf"{DATE}\s*[，,]?\s*(?:(?P<issuer>{_ORG_LIST})|{_EVENT_BODIES})?\s*"
+    rf"{written_day()}\s*[，,]?\s*(?:(?P<issuer>{_ORG_LIST})|{_EVENT_BODIES})?\s*"
     rf"(?:等[\d一二三四五六七八九十]+(?:个)?部门(?:[（(][^）)]{{0,6}}[）)])?)?"
     rf"(?:联合|正式)?(?:公告)?(?P<verb>颁布|印发|发布|出台|公布)了?[^。《]{{0,24}}《(?P<t>[^《》]{{2,80}})》"
 )
@@ -245,10 +286,10 @@ _REPEAL_EVENT = (
 _REPEAL = re.compile(
     r"(?:原)?《(?P<t>[^《》]{2,80})》\s*(?:[（(](?P<paren>[^（）()]{0,80})[）)])?\s*"
     rf"(?P<parts>{_PARTS})?\s*(?P<carved>除[^《》。；！？，,\n]{{1,60}}?外\s*[，,]?\s*)?"
-    rf"(?:(?:已经?)?(?:自|从|于){date_pattern('r')}起?\s*|(?P<event>{_REPEAL_EVENT})\s*)?"
+    rf"(?:(?:已经?)?(?:自|从|于){written_day('r')}起?\s*|(?P<event>{_REPEAL_EVENT})\s*)?"
     r"(?:同时|即行|自行|一并|相应)?(?:予以)?(?P<verb>废止|失效|停止执行)"
 )
-_REPEAL_DATE_BEFORE = re.compile(rf"(?:自|从|于){date_pattern('p')}起?\s*[，,]?\s*(?:原)?$")
+_REPEAL_DATE_BEFORE = re.compile(rf"(?:自|从|于){written_day('p')}起?\s*[，,]?\s*(?:原)?$")
 # PI-2 (S3): a clause before the repeal that names a moment ("新系统上线后").
 _MOMENT_CLAUSE = re.compile(rf"^(?P<c>.{{2,}}?(?:{_MOMENT}|届满|期满))$", re.DOTALL)
 # connectives that end like a moment but name none
@@ -267,7 +308,7 @@ _SELF_COMMENCES = re.compile(
     r"(?:施行|实施|执行|生效|试行)"
 )
 _MOMENT_DATE = re.compile(
-    rf"(?:本[^自从于]{{1,8}})?\s*(?:自|从|于|在)?\s*{date_pattern('q')}\s*(?:[（(]含[^（）()]{{0,4}}[）)])?"
+    rf"(?:本[^自从于]{{1,8}})?\s*(?:自|从|于|在)?\s*{written_day('q')}\s*(?:[（(]含[^（）()]{{0,4}}[）)])?"
     r"\s*(?:[0零〇]\s*时|零点)?\s*(?:起|以后|之后|后)?"
 )
 _CLAUSE_LABEL = re.compile(
