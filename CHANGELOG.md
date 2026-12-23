@@ -20,6 +20,10 @@ implementation entries remain under `Unreleased`.
   or a read-only transaction only within the existing lease. Task cancellation is unchanged.
 - N6 test coverage now controls scheduler time and checks late wakeups at the lease boundary.
 
+### Notice interpretation
+
+- NEW-18 recognizes an explicit confirmation of the original commencement schedule.
+
 ### Added
 
 - Phase 1-5 production-engineering closure: Redis-backed fail-closed rate limiting, live Bailian /

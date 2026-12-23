@@ -280,6 +280,35 @@ class _Extractor:
             self.topic = clause
 
 
+def _confirm_original_schedule(reader: _Extractor, target: str) -> None:
+    """C6 applies only to a complete affirmation with no competing clause.
+
+    Keep the original parsing of pronouns, conditions and subsequent changes.
+    A neutral heading can bind the single statement to the target.
+    """
+    if len(reader.records) not in (1, 2):
+        return
+    event = reader.records[-1]
+    if event.kind is not EventKind.CHANGE or event.subjects != (target,):
+        return
+    subjects = {target, f"《{target}》"}
+    if len(reader.records) == 2:
+        heading = reader.records[0]
+        if (
+            heading.kind is not EventKind.MENTION
+            or heading.owner is not EventOwner.TARGET
+            or heading.subjects != (target,)
+            or not re.fullmatch(
+                rf"(?:现)?对《{re.escape(target)}》作(?:如下|以下)(?:调整|说明)", heading.clause
+            )
+        ):
+            return
+        if event.owner is EventOwner.TARGET:
+            subjects.add("该办法")
+    if event.clause in {f"{subject}仍按原定日期施行" for subject in subjects}:
+        reader.records[-1] = replace(event, kind=EventKind.REAFFIRMED)
+
+
 def _document_conflict(
     hits: list[RetrievalHit], target: RetrievalHit, timing: Timing, titles: frozenset[str]
 ) -> bool:
@@ -295,6 +324,11 @@ def _document_conflict(
         return True
     reader = _Extractor(scope, timing, _Clause(title, named, scope.subject_keys((), named)))
     _read_chunks(reader, compatible)
+    # Inspect the original text before sentence splitting erases question marks.
+    if len(hits) == 1 and not re.search(
+        r"[?？]|征求意见|草案|拟稿", title + "\n" + hits[0].content
+    ):
+        _confirm_original_schedule(reader, target.title)
     return conflict(reader.records, target.title, unordered_target=reader.unordered_target)
 
 

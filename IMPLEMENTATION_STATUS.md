@@ -31,6 +31,12 @@ may leave too little time for a second attempt. Cases at 0.91 and 1.01 seconds
 cover one and zero attempts under the same one-second lease. Real server tests
 and the outer three-second guard still use the system clock. These changes have not been deployed.
 
+## Phase 6 notice interpretation
+
+NEW-18 keeps separate changes and unresolved dates as vetoes. Run
+`python -m pytest -q tests/integration/test_original_schedule.py` from backend.
+See the [acceptance matrix](docs/v2/NEW_18_ACCEPTANCE.md).
+
 ## Production Engineering Closure (2026-08-17, latest authoritative)
 
 This section supersedes older deployment, provider-availability, security, disaster-recovery,
