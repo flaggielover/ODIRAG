@@ -54,6 +54,8 @@ def inside():
             raise ValueError(f"image mismatch: {path}")
     from app.config import Settings
 
+    if os.getuid() != 10001 or Path("backend/.env").exists() or Path(".env").exists():
+        raise ValueError("unexpected baseline environment")
     config = Settings(_env_file=None)
     if config.untrusted_content_mode != "off" or config.answer_shadow_verifiers:
         raise ValueError("baseline capability enabled")
@@ -91,6 +93,9 @@ def compare(runs):
 
 
 def verify(manifest, reference):
+    for record in (manifest, reference):
+        if digest(record["configuration"]) != record["config_hash"]:
+            raise ValueError("config_hash does not match configuration snapshot")
     for key in (
         "revision",
         "image",
@@ -118,6 +123,9 @@ def main():
     )[0]
     if info["Config"]["Labels"]["org.opencontainers.image.revision"] != REVISION:
         raise ValueError("unexpected image revision")
+    reference = json.loads(args.reference.read_text()) if args.reference else None
+    if reference is not None and reference["image"] != info["Id"]:
+        raise ValueError("unexpected image digest before replay")
     suites = [
         f"data/evaluation/v2/policy_intelligence/pi2_semantic_{k}.jsonl" for k in SUITES
     ]
@@ -142,7 +150,7 @@ def main():
     files = {path: hashlib.sha256(frozen(path).encode()).hexdigest() for path in names}
     payload = json.dumps(dict(inputs=inputs, suites=suites, files=files))
     if any(
-        k.split("=")[0].startswith("ODIRAG_")
+        k.split("=")[0].upper().startswith("ODIRAG_")
         and not k.startswith("ODIRAG_SOURCE_REVISION=")
         for k in info["Config"]["Env"]
     ):
@@ -173,6 +181,7 @@ def main():
                 "--rm",
                 "-i",
                 "--network=none",
+                "--user=10001:10001",
                 "--tmpfs=/app/backend/.test-data:rw,nosuid,nodev,noexec,size=128m,uid=10001,gid=10001",
                 "--cap-drop=ALL",
                 "--no-healthcheck",
@@ -217,8 +226,8 @@ def main():
         json.dumps(manifest, indent=2, sort_keys=True) + "\n"
     )
 
-    if args.reference:
-        verify(manifest, json.loads(args.reference.read_text()))
+    if reference is not None:
+        verify(manifest, reference)
 
 
 if __name__ == "__main__":

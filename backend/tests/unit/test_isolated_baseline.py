@@ -35,7 +35,10 @@ def test_comparison_retains_all_cases_cost_and_quality():
         "metrics": {"p95_latency_ms": 1, "citation_accuracy": 0.5, "average_cost": 0},
         "cases": [1],
     }
-    run = {"fixed": {"suite": 396}, "experiment": {"baseline": variant, "candidate": variant}}
+    run = {
+        "fixed": {"suite": 396},
+        "experiment": {"baseline": variant, "candidate": variant},
+    }
     second = deepcopy(run)
     second["experiment"]["baseline"]["metrics"]["p95_latency_ms"] = 12
     assert BASE["compare"]([run, second]) == BASE["compare"]([run, run])
@@ -47,3 +50,11 @@ def test_comparison_retains_all_cases_cost_and_quality():
     second["experiment"]["baseline"]["cases"].clear()
     with pytest.raises(ValueError):
         BASE["compare"]([run, second])
+
+
+def test_snapshot_must_match_its_digest():
+    expected = json.loads(REFERENCE.read_text())
+    corrupt = deepcopy(expected)
+    corrupt["configuration"]["settings"]["untrusted_content_mode"] = "observe"
+    with pytest.raises(ValueError, match="snapshot"):
+        BASE["verify"](expected, corrupt)
