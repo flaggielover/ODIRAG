@@ -272,3 +272,21 @@
 - NEW-16 仍为 P1，未修复，不因 PI-2 改变。
 - 新登记 NEW-21（P2，基线已有，归 Claude，批量抽取或接入问答前必须修复）：`_ORG_LIST` 正则在机关名以空格、换行分隔或连写时指数级回溯。20 个部门的联合落款全文抽取约 10 秒，每多两个机关约增至 4 倍；用顿号分隔时正常。`rag/timing.py` 按句调用，同一输入实测无影响。
 - 未部署、未发布、未修改仓库权限或保护设置、未改写历史。
+
+## 13. PI-2 与四个工程 PR 合并，WP-POL 启动（第六版，2026-12-23，基线 `fab6325`）
+
+| PR | 合入 HEAD | 独立验收 | merge commit | 合并后 master CI |
+|---|---|---|---|---|
+| #25（PI-2，S1–S6） | `059d7fc` | [Codex 整体 PASS](https://github.com/flaggielover/ODIRAG/pull/25#pullrequestreview-6466045247)，公开 396/396，封存卷 C 72/72 | `34c9e2f` | [CI](https://github.com/flaggielover/ODIRAG/actions/runs/51229973605) · [卫生](https://github.com/flaggielover/ODIRAG/actions/runs/51229973651)，4/4 通过 |
+| #28（NEW-17） | `7c4b639` | [Claude 技术通过](https://github.com/flaggielover/ODIRAG/pull/28#pullrequestreview-6465582696) | `cee080d` | [CI](https://github.com/flaggielover/ODIRAG/actions/runs/51232338529) · [卫生](https://github.com/flaggielover/ODIRAG/actions/runs/51232338590)，4/4 通过 |
+| #29（NEW-18 ①） | `f693414` | [Claude 技术通过](https://github.com/flaggielover/ODIRAG/pull/29#pullrequestreview-6465629915) | `151afeb` | [CI](https://github.com/flaggielover/ODIRAG/actions/runs/51234770097) · [卫生](https://github.com/flaggielover/ODIRAG/actions/runs/51234770173)，4/4 通过 |
+| #30（WP-AP） | `dfc4612` | [Claude 技术通过](https://github.com/flaggielover/ODIRAG/pull/30#pullrequestreview-6465630234) | `fab6325` | [CI](https://github.com/flaggielover/ODIRAG/actions/runs/51236655387) · [卫生](https://github.com/flaggielover/ODIRAG/actions/runs/51236655294)，本次提交时卫生检查已通过，其余仍在运行 |
+
+- 四个 PR 由项目所有者指示合并，按上表顺序逐个合并，前一个的 master CI 全部通过后才合并下一个。每次合并树都与本地预演一致，最终树为 `0cea62504d46299c0c98a4e8303ac0bca7d9f294`。#23、#26、#27 此前已合并。
+- 上表更新 §12 中 PI-2 “待复验”的状态。§12 保留为当时的记录。
+- PI-2 通过只覆盖冻结契约的 S1–S6，不代表真实语料上的准确率。
+- NEW-17 已按其验收矩阵修复。标题不含“补助资金”时，部分混合问题只答日期而不说明漏答，这一历史问题未解决，见[验收记录](NEW_17_ACCEPTANCE.md)。NEW-18 只修复①，②仍按证据规则拒答。
+- WP-POL 分两包，判据见 [WP-POL 契约](WP_POL_CONTRACT.md)。第一包处理 PI-S10、S11、S12、S16，契约和公开题集已冻结，尚未实现。第二包处理 NEW-16、NEW-12、NEW-19，尚未开始。
+- 新登记 PI-S17、S18、S19（均为 P1，基线已有，接入前必须修复）：文件自身的试行期或执行期限读不出；被引用为依据的文件判为已废止；提到本文件终止但读不懂的句子仍判为在效。复现见契约 §5。
+- **NEW-16 仍为 P1，未修复。**
+- 未部署、未发布、未修改仓库权限或保护设置、未改写历史。
