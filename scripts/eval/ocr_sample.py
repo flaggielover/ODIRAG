@@ -41,15 +41,18 @@ def metrics(reference, detected, fields):
         raise ValueError("page outside scoring bounds")
     # Annotate the complete field line, label and unit included. A substring
     # (for example a shorter amount) is never an exact match.
-    lines = {compact(line) for line in detected.splitlines()}
-    gold = {compact(line) for line in reference.splitlines()}
-    if any(not compact(f) or compact(f) not in gold for f in fields):
+    if not isinstance(fields, list) or any(not isinstance(f, str) for f in fields):
+        raise ValueError("fields must be a list of complete lines")
+    lines = Counter(map(compact, detected.splitlines()))
+    gold = Counter(map(compact, reference.splitlines()))
+    annotated = Counter(map(compact, fields))
+    if "" in annotated or annotated - gold:
         raise ValueError("key field is not an annotated line")
     return Counter(
         chars=len(expected),
         edits=distance(expected, actual),
         fields=len(fields),
-        correct=sum(compact(f) in lines for f in fields),
+        correct=(annotated & lines).total(),
     )
 
 

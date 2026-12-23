@@ -135,3 +135,19 @@ async def test_isolated_parser_keeps_page_numbers_and_never_persists_rejected_pa
     assert item.ocr_provider == engine.name and item.ocr_version == engine.version
     assert item.ocr_page_count == 3 and item.ocr_status == "partial"
     assert item.extraction_method == "image_ocr"
+
+
+def test_field_scoring_requires_one_distinct_annotation_and_hit_per_occurrence():
+    import runpy
+    from pathlib import Path
+
+    score = runpy.run_path(str(Path(__file__).resolve().parents[3] / "scripts/eval/ocr_sample.py"))[
+        "metrics"
+    ]
+    line = "补助50元"
+    repeated = f"{line}\n{line}"
+    assert score(repeated, line, [line, line])["correct"] == 1
+    with pytest.raises(ValueError):
+        score(line, line, [line, line])
+    with pytest.raises(ValueError):
+        score("一", "一", "一")
