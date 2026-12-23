@@ -4,6 +4,7 @@ import asyncio
 import math
 import re
 import time
+import weakref
 from collections import Counter, defaultdict, deque
 from collections.abc import Iterable
 from contextlib import suppress
@@ -109,7 +110,7 @@ class MetricsRecorder(Protocol):
     ) -> None: ...
 
 
-@dataclass(slots=True)
+@dataclass(slots=True, weakref_slot=True)
 class MetricsRegistry:
     """Bounded in-process metrics with an isolated Prometheus registry.
 
@@ -372,6 +373,10 @@ class MetricsRegistry:
             self._database_duration.observe(duration)
 
     def attach_database_engine(self, engine: Engine) -> None:
+        # SQLAlchemy keeps handle_error on the dialect. ORM statement caches
+        # can retain that dialect long after the application is disposed.
+        owner = weakref.ref(self)
+
         @event.listens_for(engine, "before_cursor_execute")
         def before_cursor_execute(
             connection: Any,
@@ -394,7 +399,9 @@ class MetricsRegistry:
         ) -> None:
             starts = connection.info.get("odirag_query_started")
             if starts:
-                self.record_database(time.perf_counter() - starts.pop())
+                duration = time.perf_counter() - starts.pop()
+                if (registry := owner()) is not None:
+                    registry.record_database(duration)
 
         @event.listens_for(engine, "handle_error")
         def handle_error(exception_context: Any) -> None:
@@ -405,7 +412,8 @@ class MetricsRegistry:
                 )
                 if starts:
                     starts.pop()
-                self._database_errors_total.inc()
+                if (registry := owner()) is not None:
+                    registry._database_errors_total.inc()
 
     def route_label(self, path: str | None) -> str:
         """Return a bounded route template label, never a query-bearing URL."""
