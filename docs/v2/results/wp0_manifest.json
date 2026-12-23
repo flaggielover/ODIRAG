@@ -1,0 +1,56 @@
+{
+  "config_hash": "c586523e51cad241a362fed1199847f792a5bb4e080a93cb50c326ede66c706d",
+  "configuration": {
+    "config_files": {
+      "config/chunking.yaml": "6c2ff7f8c0c0eb59c9f2008ac100e1cd77a988636d1c3b6cfc7cba1813662949",
+      "config/filters.yaml": "0c8db47e79abc35d83771129a19c2538e727b5f3bf6e326f4844208f2f753331",
+      "config/prompts/document_review_v1.txt": "8427d96c107680535cf60485a7c2af45218f6b2fb7428d22c3f9e9b306eb518f",
+      "config/prompts/grounded_answer_v1.txt": "b8e9d35f01f5cbc1314738d1a99250e90cd5118f27765e243008a3212706b35f",
+      "config/prompts/grounded_answer_v2_untrusted.txt": "03d148976fd67a3b15d03aeef786c8f38013aa7fb7cbc571bbe2bf8006ab9f46",
+      "config/sites.yaml": "3c03d0dcbe1bd47bf765e6573224b0855978e70b125b5939ab97f2de0914060b"
+    },
+    "experiment": "schema_version: 1\nname: chunk_600_vs_800\nexperiment_type: chunking\ndataset: data/evaluation/demo_benchmark.yaml\noutput_directory: data/experiments/runs/chunk_600_vs_800\nrunner: app.experiments.demo:DemoDatasetExperimentRunner\nregression_tolerance: 0.0\nlower_is_better:\n  - p50_latency_ms\n  - p95_latency_ms\n  - average_cost\n  - hallucination_rate\nbaseline:\n  name: chunk_600\n  parameters:\n    chunking:\n      target_chars: 600\n      min_chars: 160\n      max_chars: 900\n      overlap_chars: 100\ncandidate:\n  name: chunk_800\n  parameters:\n    chunking:\n      target_chars: 800\n      min_chars: 160\n      max_chars: 1200\n      overlap_chars: 120\n",
+    "settings": {
+      "answer_provider": "extractive",
+      "answer_shadow_verifiers": "[]",
+      "embedding_cache_provider": "memory",
+      "embedding_provider": "deterministic",
+      "environment": "test",
+      "rerank_provider": "deterministic",
+      "untrusted_content_mode": "off",
+      "vector_store_provider": "memory"
+    }
+  },
+  "corpus_generation": "06d258901c7097398cf9de8738ecb718f6ed6d5f13d25bbe7b565cf21ad3d440",
+  "image": "sha256:42a2464f83c65d33ed8c4b5b15fc110cd215639a4642ac319f2d426e4c953eba",
+  "latency_ms": [
+    {
+      "baseline": [
+        2.0,
+        4.0
+      ],
+      "candidate": [
+        2.0,
+        2.0
+      ]
+    },
+    {
+      "baseline": [
+        3.0,
+        4.0
+      ],
+      "candidate": [
+        2.0,
+        2.0
+      ]
+    }
+  ],
+  "regression_flags": [
+    false,
+    false
+  ],
+  "result_hash": "7d6edf59f74559d442e14ed006243aec4d4b5fa1832cea1c3fd39cddeb97662c",
+  "revision": "fab6325940570ae47ec3043e5a374ef3f6147010",
+  "runner_sha256": "17c4a93459a432da3fee1bdb9796c378753b2b2095cdd5dc15d1e916ac615e07",
+  "source_hash": "85082aa646a538810e049203222016a03c2d7d66d9fcc577c449795b7bd2950b"
+}
