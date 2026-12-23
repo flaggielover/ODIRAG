@@ -30,17 +30,17 @@
         4.0
       ],
       "candidate": [
-        1.0,
+        2.0,
         2.0
       ]
     },
     {
       "baseline": [
-        2.0,
+        3.0,
         4.0
       ],
       "candidate": [
-        1.0,
+        2.0,
         2.0
       ]
     }
@@ -51,6 +51,6 @@
   ],
   "result_hash": "7d6edf59f74559d442e14ed006243aec4d4b5fa1832cea1c3fd39cddeb97662c",
   "revision": "fab6325940570ae47ec3043e5a374ef3f6147010",
-  "runner_sha256": "c24fc0318b12de7f2b7ed09b3fbe11652b59d53d10045b82e0f3601e68834448",
+  "runner_sha256": "17c4a93459a432da3fee1bdb9796c378753b2b2095cdd5dc15d1e916ac615e07",
   "source_hash": "85082aa646a538810e049203222016a03c2d7d66d9fcc577c449795b7bd2950b"
 }

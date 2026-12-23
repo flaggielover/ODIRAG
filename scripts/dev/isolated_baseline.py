@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import os
 import subprocess
@@ -18,6 +19,18 @@ LATENCY = ("p50_latency_ms", "p95_latency_ms")
 ROOT = Path(__file__).resolve().parents[2] if "__file__" in globals() else Path.cwd()
 
 
+SETTINGS = {
+    "environment": "test",
+    "embedding_provider": "deterministic",
+    "embedding_cache_provider": "memory",
+    "vector_store_provider": "memory",
+    "rerank_provider": "deterministic",
+    "answer_provider": "extractive",
+    "untrusted_content_mode": "off",
+    "answer_shadow_verifiers": "[]",
+}
+
+
 def digest(value):
     return hashlib.sha256(
         json.dumps(value, sort_keys=True, allow_nan=False).encode()
@@ -28,6 +41,26 @@ def frozen(path):
     return subprocess.check_output(
         ["git", "show", f"{REVISION}:{path}"], cwd=ROOT
     ).decode()
+
+
+def source_hashes(names):
+    # Read all frozen blobs from one Git process, not from the working tree.
+    spec = "".join(f"{REVISION}:{name}\n" for name in names)
+    stream = io.BytesIO(
+        subprocess.check_output(
+            ["git", "cat-file", "--batch"], input=spec.encode(), cwd=ROOT
+        )
+    )
+    files = {}
+    for path in names:
+        _, kind, size = stream.readline().split()
+        if kind != b"blob":
+            raise ValueError("expected a frozen blob")
+        content = stream.read(int(size))
+        if len(content) != int(size) or stream.read(1) != b"\n":
+            raise ValueError("truncated frozen blob")
+        files[path] = hashlib.sha256(content).hexdigest()
+    return files
 
 
 def outcomes(report):
@@ -57,6 +90,12 @@ def inside():
     if os.getuid() != 10001 or Path("backend/.env").exists() or Path(".env").exists():
         raise ValueError("unexpected baseline environment")
     config = Settings(_env_file=None)
+    for key, expected in SETTINGS.items():
+        actual = getattr(config, key)
+        if isinstance(actual, list):
+            actual = json.dumps(actual)
+        if actual != expected:
+            raise ValueError(f"effective setting differs: {key}")
     if config.untrusted_content_mode != "off" or config.answer_shadow_verifiers:
         raise ValueError("baseline capability enabled")
     scores = {}
@@ -147,7 +186,7 @@ def main():
         cwd=ROOT,
         text=True,
     ).splitlines()
-    files = {path: hashlib.sha256(frozen(path).encode()).hexdigest() for path in names}
+    files = source_hashes(names)
     payload = json.dumps(dict(inputs=inputs, suites=suites, files=files))
     if any(
         k.split("=")[0].upper().startswith("ODIRAG_")
@@ -157,16 +196,7 @@ def main():
         raise ValueError("unexpected baked-in ODIRAG configuration")
     args.output.mkdir(parents=True, exist_ok=False)
     script = Path(__file__).read_text()
-    settings = {
-        "environment": "test",
-        "embedding_provider": "deterministic",
-        "embedding_cache_provider": "memory",
-        "vector_store_provider": "memory",
-        "rerank_provider": "deterministic",
-        "answer_provider": "extractive",
-        "untrusted_content_mode": "off",
-        "answer_shadow_verifiers": "[]",
-    }
+    settings = SETTINGS
     env = [
         part
         for key, value in settings.items()
@@ -222,12 +252,11 @@ def main():
         ],
         "regression_flags": [r["experiment"]["has_regression"] for r in runs],
     }
-    (args.output / "manifest.json").write_text(
-        json.dumps(manifest, indent=2, sort_keys=True) + "\n"
-    )
-
     if reference is not None:
         verify(manifest, reference)
+    temporary = args.output / "manifest.tmp"
+    temporary.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+    temporary.replace(args.output / "manifest.json")
 
 
 if __name__ == "__main__":

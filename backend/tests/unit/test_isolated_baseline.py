@@ -58,3 +58,59 @@ def test_snapshot_must_match_its_digest():
     corrupt["configuration"]["settings"]["untrusted_content_mode"] = "observe"
     with pytest.raises(ValueError, match="snapshot"):
         BASE["verify"](expected, corrupt)
+
+
+def test_rejected_replay_cannot_publish_a_reference(tmp_path, monkeypatch):
+    import subprocess
+    import sys
+
+    reference = json.loads(REFERENCE.read_text())
+    bad = tmp_path / "drift.json"
+    bad.write_text(json.dumps(reference | {"result_hash": "drift"}))
+    destination = tmp_path / "run"
+    image = {
+        "Id": reference["image"],
+        "Config": {
+            "Env": [],
+            "Labels": {"org.opencontainers.image.revision": reference["revision"]},
+        },
+    }
+    metrics = {"p50_latency_ms": 1, "p95_latency_ms": 2}
+    variant = {"metrics": metrics, "cases": []}
+    run = {
+        "fixed": {},
+        "experiment": dict(baseline=variant, candidate=variant, has_regression=False),
+    }
+
+    def invoke(argv, **kwargs):
+        if argv[0] == "git":
+            return "" if kwargs.get("text") else b""
+        if argv[1] == "image":
+            return json.dumps([image])
+        assert argv[1] == "run"
+        return json.dumps(run)
+
+    monkeypatch.setattr(subprocess, "check_output", invoke)
+    monkeypatch.setattr(
+        sys, "argv", ["baseline", "test", str(destination), "--reference", str(bad)]
+    )
+    with pytest.raises(ValueError):
+        BASE["main"]()
+    assert not (destination / "manifest.json").exists()
+    assert (destination / "run-2.json").exists()
+
+
+def test_batch_uses_byte_lengths_and_rejects_truncation(monkeypatch):
+    import hashlib
+    import subprocess
+
+    data = "中文\n".encode()
+    raw = b"hash blob 7\n" + data + b"\nhash blob 0\n\n"
+    monkeypatch.setattr(subprocess, "check_output", lambda *a, **kw: raw)
+    assert BASE["source_hashes"](["one", "two"]) == {
+        "one": hashlib.sha256(data).hexdigest(),
+        "two": hashlib.sha256(b"").hexdigest(),
+    }
+    raw = raw[:-1]
+    with pytest.raises(ValueError, match="truncated"):
+        BASE["source_hashes"](["one", "two"])

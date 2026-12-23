@@ -34,3 +34,11 @@ python scripts/dev/isolated_baseline.py odirag/wp0:fab6325 replay --reference ne
 旧提交 2bb977b 的 [PostgreSQL 16 + SQLAlchemy 2.0.52](https://github.com/flaggielover/ODIRAG/actions/runs/51240742946/job/158276297723) 出现 test_long_case_renews_while_blocked 失败，长任务租约过期，根因待查。保留原租期、断言及失败记录。
 
 另外，旧版只比较配置摘要字段，篡改快照而保留原摘要可以通过对照。新增负例在旧版失败。现对两份配置重新计算摘要，重放前检查镜像 ID，并强制 UID/GID 为 10001。重新运行两组共四个全新容器，第二组指定首组清单复验通过。该检查用于发现漂移，参考清单和镜像仍须来自可信来源。
+
+## 失败清单与复验边界
+
+3f87e9e 的 [PG 16 + SQLAlchemy 2.0.52](https://github.com/flaggielover/ODIRAG/actions/runs/51243115951/job/158284104339) 再次发现活跃租约失败，堆栈为 1 秒续期截止时仍在等待 1/3 秒的 sleep。本地单独运行原用例和 Redis 突发用例，SQLite 与 PostgreSQL 各两版均通过。另在隔离进程延迟首个续期 800 ms、释放连接 300 ms，原断言均按预期失败。该注入证明门禁有效，不能证明 GitHub 实例发生同类延迟的具体原因。本包不调整 GC、测试顺序、阈值、重试或生产心跳逻辑。
+
+另经故障注入，旧重放逻辑会先写 manifest.json 再比较参考值，失败目录也可能被误当成新基线。新增负例原版失败。现在先校验进程内生效配置和参考结果，再原子发布清单，失败保留逐次原始结果。按冻结树批量读取源码，避免为每个文件单独启动 Git，实测源码、配置、语料与非时延结果四项摘要均保持不变。
+
+开发过程一次测得候选 p50 从 2 ms 增至 3 ms，按零容差记录 has_regression=true。另一次在重放期间编辑了运行脚本，命中 runner_sha256 漂移，未发布清单。两者均不作为有效的成对复验。当前提交重新以不变脚本运行两组，四个容器均 396/396，非时延结果一致且四次时延回退标志均为 false。再故意改变参考 result_hash，保留两份原始文件且不产生成功清单。以上均不作为真实性能提升证据。
