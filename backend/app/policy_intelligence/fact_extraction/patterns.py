@@ -292,10 +292,11 @@ _REPEAL_EVENT = (
     + _MOMENT
     + r"\s*[，,]?"
 )
+# possessive: three runs of spaces in a row would be divided in every possible way
 _REPEAL = re.compile(
-    r"(?:原)?《(?P<t>[^《》]{2,80})》\s*(?:[（(](?P<paren>[^（）()]{0,80})[）)])?\s*"
-    rf"(?P<parts>{_PARTS})?\s*(?P<carved>除[^《》。；！？，,\n]{{1,60}}?外\s*[，,]?\s*)?"
-    rf"(?:(?:已经?)?(?:自|从|于){written_day('r')}起?\s*|(?P<event>{_REPEAL_EVENT})\s*)?"
+    r"(?:原)?《(?P<t>[^《》]{2,80})》\s*+(?:[（(](?P<paren>[^（）()]{0,80})[）)])?\s*+"
+    rf"(?P<parts>{_PARTS})?\s*+(?P<carved>除[^《》。；！？，,\n]{{1,60}}?外\s*+[，,]?\s*+)?"
+    rf"(?:(?:已经?)?(?:自|从|于){written_day('r')}起?\s*+|(?P<event>{_REPEAL_EVENT})\s*+)?"
     r"(?:同时|即行|自行|一并|相应)?(?:予以)?(?P<verb>废止|失效|停止执行)"
 )
 # PI-2 (S3): a clause before the repeal that names a moment ("新系统上线后").

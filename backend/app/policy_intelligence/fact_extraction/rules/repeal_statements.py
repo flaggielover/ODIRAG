@@ -18,31 +18,36 @@ from bisect import bisect_left, bisect_right
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
 
+from app.policy_intelligence.fact_extraction import repeal_lines as lines
 from app.policy_intelligence.fact_extraction import repeal_words as words
 from app.policy_intelligence.fact_extraction.context import ExtractionContext
 from app.policy_intelligence.fact_extraction.values import normalize_title
 from app.policy_intelligence.models import EffectModality
 
+# "《A》" and "一并废止" on the next line are one sentence; "废止《B》" there is another one.
+# Blank lines are read once (possessive): they are common, and trying every way to divide
+# them takes time that grows with a power of their number.
 _SENTENCE = re.compile(
-    rf"(?:[^。；;！!？?\n]|\n(?=\s*{words.WORDS}(?:{words.PREDICATE.pattern}))|(?<=[，,、])\s*\n)+"
+    rf"(?:(?<=[，,、])\s*\n|[^。；;！!？?\n]|\n\s*+(?=(?:{words.BARE.pattern})[，,]?\s*+{words.WORDS}"
+    rf"(?:{words.PREDICATE.pattern})(?![^。；，,\n]{{0,40}}《)))+"
 )
 _TARGET = re.compile(
-    rf"(?:(?P<former>原(?:来的)?|旧)\s*)?《(?P<t>{words.FILL}+)》(?:\s*[（(]{words.FILL}*[）)])*"
+    rf"(?:(?P<former>原(?:来的)?|旧)\s*+)?《(?P<t>{words.FILL}+)》(?:{words.NOTE})*"
 )
 _CLAUSE_EDGE = re.compile(r"[，,：:]")
 _ISSUING_NOTICE = re.compile(
-    r"^关于(?:联合)?(?:印发|发布|公布|颁布|下发|出台|转发)\s*[〈<《](?P<t>[^〈〉<>《》]{2,80})[〉>》]"
+    r"^关于(?:联合)?(?:印发|发布|公布|颁布|下发|出台|转发)\s*+[〈<《](?P<t>[^〈〉<>《》]{2,80})[〉>》]"
 )
 _REPEALING_TITLE = re.compile(
-    r"(?:废止|废除|停止执行)\s*[〈<《](?P<t>[^〈〉<>《》]{2,80})[〉>》](?P<rest>[^，。]{0,12})"
+    r"(?:废止|废除|停止执行)\s*+[〈<《](?P<t>[^〈〉<>《》]{2,80})[〉>》](?P<rest>[^，。]{0,12})"
 )
 _PART_OF = re.compile(r"部分|有关|个别|第.{1,6}条")
 _ACT_OF_REPEAL = re.compile(
-    r"《(?P<lead>[^《》〈〉<>\n]{0,40}?)(?:废止|废除|停止执行|宣布失效)\s*[〈<《]"
+    r"《(?P<lead>[^《》〈〉<>\n]{0,40}?)(?:废止|废除|停止执行|宣布失效)\s*+[〈<《]"
     r"(?P<t>[^〈〉<>《》\n]{2,80})[〉>》](?P<rest>[^《》\n]{0,40})》"
 )
 _NOT_AN_ACT = re.compile(r"建议|请示|提案|草案|征求|意见|说明|解读")
-_OMITTED = re.compile(r"\s*(?:第?[一二三四五六七八九十\d]+[、.．]\s*)?(?:现|决定|自|从|予以|即)")
+_OMITTED = re.compile(r"\s*+(?:第?[一二三四五六七八九十\d]+[、.．]\s*+)?(?:现|决定|自|从|予以|即)")
 _TERM_OVER = {"届满", "期满", "到期"}
 # a longer quotation would repeat a whole list for each of its documents
 _LONGEST_QUOTE = 1000
@@ -122,36 +127,55 @@ class _Reader:
         self._ctx = ctx
         self._text = ctx.text
         self._masked = words.mask(ctx.text)
-        self._edges = [edge.end() for edge in _CLAUSE_EDGE.finditer(self._masked)]
+        self._breaks = lines.breaks(self._masked)
+        edges = {edge.end() for edge in _CLAUSE_EDGE.finditer(self._masked)}
+        self._edges = sorted(edges | {position + 1 for position in self._breaks})
         self._names = _short_names(ctx.text)
         self._targets = [self._target(match) for match in _TARGET.finditer(self._masked)]
         self._starts = [item.start for item in self._targets]
         self._by_mark = {self._masked.index("《", item.start): item for item in self._targets}
         self._listed = 0  # the text up to here was read as the items of a list
         self._recent: list[Target] = []  # the documents the latest sentences named
+        self._earlier: list[Target] = []  # those of the sentence before them
+        self._listing = False  # the latest sentence was an item of a list
+        self._doubtful: set[int] = set()  # the titles above a predicate that may share it
 
     def sentences(self) -> Iterator[tuple[int, int]]:
-        for match in _SENTENCE.finditer(self._masked):
-            if words.ENDING.search(match.group(0)) or "《" in match.group(0):
-                yield match.span()
+        spans = (match.span() for match in _SENTENCE.finditer(self._masked))
+        for start, end in lines.merged(spans, self._breaks):
+            if words.ENDING.search(self._masked, start, end) or "《" in self._masked[start:end]:
+                yield start, end
 
     def read(self, start: int, end: int) -> list[RepealStatement]:
         first, last = (bisect_left(self._starts, position) for position in (start, end))
         inside = self._targets[first:last]
         found: list[RepealStatement] = []
         explained: set[int] = set()  # the titles whose role was understood
+        self._doubtful = set()
         if words.ENDING.search(self._masked, start, end) and end > self._listed:
             for predicate in self._predicates(start, end):
                 items, understood = self._around(predicate, inside, start, end)
                 found.extend(items)
                 explained |= understood
+            explained -= self._doubtful - _starts(item.target for item in found)
             for item in inside:
-                if item.start not in explained and self._may_end(item, start, end):
+                if item.start in explained:
+                    continue
+                if item.start in self._doubtful or self._may_end(item, start, end):
                     found.append(self._unclear(item, start, end))
         named = [item for item in inside if not self._is_subject(item)]
         if named:
-            self._recent = named
+            self._remember(named, lines.only_items(self._masked[start:end]))
         return [item for item in found if item.target.title]
+
+    def _remember(self, named: list[Target], listing: bool) -> None:
+        """What "上述文件" may point back to: "1.《A》" and "2.《B》" are one list."""
+
+        if listing and self._listing:
+            self._recent.extend(named)
+        else:
+            self._earlier, self._recent = self._recent, named
+        self._listing = listing
 
     # --- the predicate and its arguments ------------------------------------------------ #
     def _predicates(self, start: int, end: int) -> Iterator[_Predicate]:
@@ -173,11 +197,8 @@ class _Reader:
         return self._before(predicate, inside, start)
 
     def _negated(self, predicate: _Predicate, inside: list[Target]) -> set[int]:
-        after = [item for item in inside if item.start >= predicate.end]
-        if after and words.OBJECT.match(self._masked, predicate.end):
-            return _starts(self._following(after[0], inside))
         chain = self._chain_before(predicate.start, inside)
-        return _starts(chain)
+        return _starts(chain) | self._doubtful
 
     # --- 废止《A》 ---------------------------------------------------------------------- #
     def _after(
@@ -187,7 +208,7 @@ class _Reader:
         first = next((item for item in inside if item.start >= predicate.end), None)
         if match is None or first is None or "《" in self._masked[predicate.end : first.start]:
             return None
-        chain, tail = self._tail(self._following(first, inside), end)
+        chain, tail = self._tail(self._objects(first, inside), end)
         clause = (item for item in inside if predicate.clause <= item.start < predicate.start)
         understood = _starts(clause) | _starts(chain)
         if tail is None:  # "废止《A》核发的许可证": the title only qualifies the object
@@ -208,7 +229,7 @@ class _Reader:
         lead = self._masked[predicate.clause : predicate.start]
         if words.FRAME.search(self._masked, start, predicate.start):
             return _Reading(EffectModality.REPORTED)
-        match = words.LEAD.fullmatch(lead)
+        match = words.LEAD.fullmatch(words.MOMENT_LEAD.sub("", lead))
         if words.INTENDED.search(lead):
             return _Reading(EffectModality.PROPOSED)
         return _worded(_said(lead), understood=match is not None)
@@ -226,7 +247,7 @@ class _Reader:
             assert stop is not None
             parts = self._text[position : stop.end()].strip()
             return [*chain[:-1], replace(last, parts=parts)], EffectModality.DEFINITE
-        elif group := re.compile(rf"\s*{words.GROUP}").match(self._masked, position, end):
+        elif group := re.compile(rf"\s*+{words.GROUP}").match(self._masked, position, end):
             position = group.end()
         if words.STOP.match(self._masked[position:end]):
             return chain, EffectModality.DEFINITE
@@ -319,13 +340,21 @@ class _Reader:
             return None
         if topic := self._topic(earlier, start, predicate):
             reading = self._reading(bare, predicate.clause)
-            if words.MODIFIER.match(self._masked[topic[-1].end : predicate.clause]):
+            between = self._masked[topic[-1].end : predicate.clause]
+            if words.MOMENT.fullmatch(between) and self._has_object(predicate):
+                return [], _starts(topic)  # "《A》施行前, 废止旧规定"
+            if words.MODIFIER.match(between):
                 # "《A》规定的补贴已经发放完毕, 现予废止": A, or what A grants
                 return [self._quoted(item, predicate, _UNCLEAR) for item in topic], set()
             return self._subjects(predicate, topic, reading, start, topic=topic)
         if not earlier and (named := self._own_title(predicate, bare)):
             return named, set()
         return None
+
+    def _has_object(self, predicate: _Predicate) -> bool:
+        after = self._masked[predicate.end : predicate.end + 30]
+        named = words.ANAPHOR.match(after.lstrip("了 "))
+        return words.STOP.match(after) is None and (named is None or named.group("old") is not None)
 
     def _unread(self, predicate: _Predicate, earlier: list[Target]) -> _Result:
         """The words between the title and the predicate are not all understood."""
@@ -338,7 +367,8 @@ class _Reader:
         qualifies = words.MODIFIER.match(between + self._masked[predicate.start])
         about = words.PARTIAL_START.match(between) or words.ABOUT.match(between)
         if not chain or qualifies or about:
-            return self._partial(predicate, local[-1], between)
+            items, understood = self._partial(predicate, local[-1], between)
+            return items, understood | (_starts(chain[:-1]) if not items else set())
         items = [self._quoted(item, predicate, _UNCLEAR) for item in chain]
         return items, _starts(local)
 
@@ -397,17 +427,17 @@ class _Reader:
             return _UNCLEAR
         if words.MOMENT_CLAUSE_END.search(self._masked[start:clause]):
             lead = lead.replace("届时", "")  # the clause before it names the moment
+        said = _said(_without_case(lead))
+        if reading.wording in {None, EffectModality.UNCLEAR} and words.NEGATED.search(said):
+            return None  # "不得将《A》擅自废止"
         if reading.wording is not None:
             return reading
-        said = _said(_without_case(lead))
-        if words.NEGATED.search(said):
-            return None
         return replace(reading, wording=_worded(said, understood=True).wording)
 
     def _followed(self, predicate: _Predicate, reading: _Reading) -> _Reading:
         """What stands after the predicate: "不再适用于外商投资企业", "废止后", "停止执行三个月"."""
 
-        done = re.compile(r"\s*了").match(self._masked, predicate.end)
+        done = re.compile(r"\s*+了").match(self._masked, predicate.end)
         position = done.end() if done else predicate.end
         if done and reading.wording is None:
             reading = replace(reading, wording=EffectModality.REPORTED)
@@ -441,7 +471,19 @@ class _Reader:
             self._statement(item, (begin, predicate.end), begin, predicate.end, reading)
             for item in named
         ]
+        items.extend(self._pointed_past(match, named, begin, predicate.end))
         return items, _starts(named)
+
+    def _pointed_past(
+        self, anaphor: re.Match[str], named: list[Target], begin: int, end: int
+    ) -> Iterator[RepealStatement]:
+        """What a plural that one title does not explain may mean besides it."""
+
+        if anaphor.group("all") is None or named is not self._recent or len(named) > 1:
+            return
+        for item in self._earlier:
+            if words.ROLE.search(self._masked[max(0, item.start - 12) : item.start]) is None:
+                yield self._statement(item, (begin, end), begin, end, _UNCLEAR)
 
     def _commences(self, item: Target) -> bool:
         return words.COMMENCES.match(self._masked, item.end) is not None
@@ -513,8 +555,10 @@ class _Reader:
 
         if words.MODIFIER.match(words.OWN_ASPECT.sub("", after) + "止"):
             return False
-        later = words.GOES_ON.search(rest.split("《")[0])
-        return later is not None and words.NEGATED.search(rest[: later.start("cue")]) is None
+        later = words.GOES_ON.search(rest)
+        if later is None or "《" in rest[: later.end()]:
+            return False
+        return words.NEGATED.search(rest[: later.start("cue")]) is None
 
     def _unclear(self, item: Target, start: int, end: int) -> RepealStatement:
         return self._statement(item, (start, end), start, end, _UNCLEAR)
@@ -544,7 +588,9 @@ class _Reader:
         clause = self._masked[predicate.clause : predicate.start]
         return predicate.start - len(_said(clause))
 
-    def _following(self, first: Target, inside: list[Target]) -> list[Target]:
+    def _following(
+        self, first: Target, inside: list[Target], *, exempt: bool = True
+    ) -> list[Target]:
         """The coordination that begins with ``first``."""
 
         chain = [first]
@@ -552,11 +598,28 @@ class _Reader:
             if item.start <= first.start:
                 continue
             joined = self._joined(chain[-1], item)
-            if joined is None or words.EXEMPT.match(self._masked, item.end):
+            if joined is None or (exempt and words.EXEMPT.match(self._masked, item.end)):
                 break
             chain[-1] = joined
             chain.append(item)
         return chain
+
+    def _objects(self, first: Target, inside: list[Target]) -> list[Target]:
+        """The coordination after "废止", without a line that has words of its own."""
+
+        chain, doubtful = lines.objects(
+            self._following(first, inside, exempt=False), self._masked, self._has_own_words
+        )
+        self._doubtful |= _starts(doubtful)
+        exempt = (
+            index for index, item in enumerate(chain) if words.EXEMPT.match(self._masked, item.end)
+        )
+        return chain[: next((index for index in exempt if index), len(chain))]
+
+    def _has_own_words(self, item: Target) -> bool:
+        tail = re.compile(rf"(?:{words.PARTS}|\s*+{words.GROUP})?").match(self._masked, item.end)
+        assert tail is not None
+        return words.STOP.match(self._masked, tail.end()) is None
 
     def _chain_before(
         self, position: int, inside: list[Target], *, same_clause: int = 0
@@ -572,18 +635,11 @@ class _Reader:
             if joined is None:
                 break
             chain.insert(0, joined)
-        before = self._masked[max(0, chain[0].start - 12) : chain[0].start]
-        if words.ROLE.search(before) is None:
-            return chain
-        cut = next(
-            (
-                index
-                for index in range(len(chain) - 1, 0, -1)
-                if re.search(r"[，,]", self._masked[chain[index - 1].end : chain[index].start])
-            ),
-            len(chain),
-        )
-        return chain[cut:]
+        chain, doubtful = lines.subjects(chain, self._masked, self._is_subject)
+        self._doubtful |= _starts(doubtful)
+        if chain and words.ROLE.search(self._masked[max(0, chain[0].start - 12) : chain[0].start]):
+            return []
+        return chain
 
     def _joined(self, item: Target, following: Target) -> Target | None:
         """``item`` with its parts, when only a conjunction separates the two titles."""
@@ -591,7 +647,8 @@ class _Reader:
         between = self._masked[item.end : following.start]
         part = re.compile(words.PARTS).match(between)
         rest = between[part.end() :] if part else between
-        if words.JOINER.fullmatch(rest) is None or (part and not rest.strip()):
+        joined = words.JOINER.fullmatch(rest) or lines.apart(rest)
+        if not joined or (part and not rest.strip() and "\n" not in rest):
             return None
         parts = self._text[item.end : item.end + part.end()].strip() if part else item.parts
         return replace(item, parts=parts)
@@ -688,14 +745,14 @@ def _worded(said: str, *, understood: bool, timed: bool = False) -> _Reading:
 def _without_case(lead: str) -> str:
     """ "现将《A》", "对《A》": the marker of a fronted object says nothing about the mood."""
 
-    return re.sub(r"(?:将|把|对|对于|由|原)\s*$", "", lead)
+    return re.sub(r"(?:将|把|对|对于|由|原)\s*+$", "", lead)
 
 
 def _short_names(text: str) -> dict[str, str]:
     """The names other documents are given with "以下简称《X》"."""
 
     found = re.finditer(
-        r"《(?P<t>[^《》]{2,80})》\s*[（(][^（）()]{0,80}?以下(?:简称|统称)\s*[“\"]?《(?P<a>[^《》]{2,40})》",
+        r"《(?P<t>[^《》]{2,80})》\s*+[（(][^（）()]{0,80}?以下(?:简称|统称)\s*+[“\"]?《(?P<a>[^《》]{2,40})》",
         text,
     )
     return {normalize_title(match.group("a")): match.group("t") for match in found}

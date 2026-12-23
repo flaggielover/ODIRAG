@@ -11,6 +11,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import sys
+import time
 from datetime import date
 from pathlib import Path
 from types import ModuleType
@@ -695,12 +696,180 @@ def test_v3_a_term_with_a_clear_holder_in_another_document_is_used() -> None:
         assert merged.facts["validity_period"].value == {"years": 3, "months": 0}
 
 
+# --- several titles in one statement: which of them the predicate is about ---------------
+# Found by the independent review of 5a93336 (the first two kinds) and while following it up.
+THREE = ("南泽生态修复办法", "河川供水管理规定", "临港物流补贴细则")
+PLAN = "《河谷联合工作方案》\n本方案自2021年3月1日起施行。"
+SHORT = {"R": "repealed_per_statement", "E": "effective_no_end_stated", "U": "repeal_unresolved"}
+
+
+def three(statement: str) -> str:
+    """The status of 甲, 乙 and 丙 in ``statement``, one letter each, in both document orders."""
+
+    for mark, title in zip("甲乙丙", THREE, strict=True):
+        statement = statement.replace(mark, f"《{title}》")
+    source = record(PLAN + statement, "河谷联合工作方案", "s")
+    letters = {value: letter for letter, value in SHORT.items()}
+    found = ""
+    for title in THREE:
+        own = f"《{title}》\n本{title[-2:]}自2019年1月1日起施行。"
+        target = record(own, title, "t")
+        results = {
+            PolicyKnowledgeBase(order).status_as_of(title, date(2025, 12, 1)).status.value
+            for order in ([source, target], [target, source])
+        }
+        assert len(results) == 1
+        found += letters[results.pop()]
+    return found
+
+
+@pytest.mark.parametrize("lead", ["", "现将", "决定将", "二、", "下列文件：\n", "市财政局印发的"])
+@pytest.mark.parametrize("line", ["\n", "\n\n", "；\n", "；", " \n\u3000\u3000", "，\n", "、\n"])
+@pytest.mark.parametrize(
+    "ending",
+    [
+        "一并废止。",
+        "\n同时废止。",
+        "\n自2022年1月1日起，一并废止。",
+        "均停止执行。",
+        "\n上述文件同时废止。",
+    ],
+)
+def test_e1_one_predicate_after_titles_on_several_lines(lead: str, line: str, ending: str) -> None:
+    assert three(f"{lead}甲{line}乙{line}丙{ending}") == "RRR"
+
+
+@pytest.mark.parametrize(
+    ("statement", "expected"),
+    [
+        ("\n1.甲\n2.乙\n3.丙一并废止。", "RRR"),
+        ("\n（一）甲；\n（二）乙；\n（三）丙一并废止。", "RRR"),
+        ("\n①甲\n②乙\n③丙同时废止。", "RRR"),
+        ("\n1 甲\n2 乙\n3 丙\n同时废止。", "RRR"),
+        ("\n1.甲。\n2.乙。\n3.丙。\n以上3件文件同时废止。", "RRR"),
+        ("甲（甲发〔2015〕1号）\n乙（甲发〔2015〕2号）\n丙一并废止。", "RRR"),
+        ("甲 甲发〔2015〕1号\n乙，甲发〔2015〕2号\n丙一并废止。", "RRR"),
+        ("甲及其实施细则\n乙\n和丙一并废止。", "RRR"),
+        ("根据《戊条例》，甲\n乙\n丙一并废止。", "RRR"),
+        ("甲\n乙\n丙第三条废止。", "RRE"),
+        ("甲\n乙\n丙已被废止。", "UUU"),
+        ("甲\n乙\n丙已由新规取代。", "UUU"),
+        ("甲\n乙\n丙不予废止。", "EEE"),
+        ("建议将甲\n乙\n丙废止。", "EEE"),
+        ("不得将甲\n乙\n丙擅自废止。", "EEE"),
+        ("甲\n乙\n丙核发的许可证一并废止。", "EEE"),
+        ("现将甲\n乙\n印发给你们，丙同时废止。", "EER"),
+        ("将甲\n乙\n一并废止\n丙继续有效。", "RRE"),
+        ("甲\n乙\n一并废止\n丙\n继续有效。", "RRE"),
+        ("甲继续有效；\n乙\n丙废止。", "ERR"),
+        ("废止甲\n乙\n丙。", "RRR"),
+        ("现予废止\n甲\n乙\n丙\n特此通知。", "RRR"),
+        ("现予公布\n甲\n乙\n丙\n特此通知。", "EEE"),
+        ("废止甲\n乙由市局负责解释。", "REE"),
+        ("废止甲\n乙\n丙由市局负责解释。", "RUE"),
+        ("现印发下列文件：\n甲\n乙\n丙同时废止。", "EUR"),
+        ("涉及甲\n乙同时废止。", "URE"),
+        ("甲、乙附件废止。", "REE"),
+        ("甲\n乙所附目录废止。", "UEE"),
+        ("根据甲废止。", "EEE"),
+        ("根据甲附件停止执行。", "EEE"),
+        ("现印发甲。原乙。该文件同时废止。", "ERE"),
+        ("市政府印发了甲。2016年印发了乙。上述文件同时废止。", "URE"),
+        ("根据甲制定本方案。2016年印发了乙。上述文件同时废止。", "ERE"),
+    ],
+)
+def test_e1_e8_the_lines_of_a_list_and_what_stands_around_it(statement: str, expected: str) -> None:
+    assert three(statement) == expected
+
+
+@pytest.mark.parametrize("opening", ["根据", "按照", "现印发", "现发布", "市政府制定", "修订"])
+@pytest.mark.parametrize(
+    ("rest", "expected"),
+    [
+        ("甲，乙同时废止。", "ERE"),
+        ("甲\n乙同时废止。", "ERE"),
+        ("甲；乙同时废止。", "ERE"),
+        ("甲，乙、丙同时废止。", "ERR"),
+        ("甲、乙，丙同时废止。", "EER"),
+        ("甲，乙\n丙同时废止。", "ERR"),
+        ("甲，乙，丙同时废止。", "EUR"),
+        ("甲，同时废止乙。", "ERE"),
+        ("甲\n废止乙。", "ERE"),
+        ("甲，废止乙\n丙。", "ERR"),
+    ],
+)
+def test_e2_what_is_issued_or_relied_on_is_not_repealed_with_the_next_title(
+    opening: str, rest: str, expected: str
+) -> None:
+    assert three(opening + rest) == expected
+
+
+@pytest.mark.parametrize("before", ["在", "于", "待", ""])
+@pytest.mark.parametrize("moment", ["施行前", "生效后", "公布之前", "施行之日起", "修订后"])
+@pytest.mark.parametrize(
+    "ending",
+    ["废止乙", "停止执行乙", "现废止乙", "废止乙、丙", "取消乙", "乙不再执行", "废止旧规定"],
+)
+def test_e2_a_title_that_names_the_moment_is_not_ended(
+    before: str, moment: str, ending: str
+) -> None:
+    assert three(f"{before}甲{moment}，{ending}。")[0] == "E"
+
+
+@pytest.mark.parametrize(
+    ("statement", "expected"),
+    [
+        ("在甲施行前，废止乙。", "ERE"),
+        ("在甲施行前废止乙。", "ERE"),
+        ("甲运行多年，不再沿用。", "UEE"),
+        ("甲已不适应实际，废止该办法。", "UEE"),
+    ],
+)
+def test_e2_e8_the_moment_and_the_ending_of_the_title_itself(statement: str, expected: str) -> None:
+    assert three(statement) == expected
+
+
 def test_g6_fifty_coordinated_documents_and_a_long_sentence_are_read() -> None:
     titles = "、".join(f"《第{number}号办法》（甲发〔2015〕{number}号）" for number in range(50))
     assert len(repeals(f"{titles}同时废止。")) == 50
     assert len(repeals(f"废止{titles}。")) == 50
     listed = record(f"{SOURCE}下列文件予以废止：{titles}。", "丙办法", "c").relations
     assert len(listed) == 50 and max(len(item.evidence.quote) for item in listed) <= 1000
+    lines = titles.replace("、", "\n")
+    assert len(repeals(f"现将{lines}\n一并废止。")) == 50
     filler = "各有关单位应当做好组织实施工作" * 140
     assert len(filler) > 2000
     assert list(repeals(f"{filler}，《丁办法》同时废止。")) == ["丁办法"]
+
+
+@pytest.mark.parametrize("blank", ["\n", " ", "\u3000\n"])
+@pytest.mark.parametrize(
+    "before",
+    [
+        "",
+        "废止",
+        "《丁办法》",
+        "废止《丁办法》",
+        "《丁办法》等",
+        "自2022年1月1日起",
+        "下列文件",
+        "1.",
+    ],
+)
+def test_g6_a_run_of_blanks_is_read_once(before: str, blank: str) -> None:
+    """Neighbouring blank matches divided one run in every possible way: seconds for 200
+    blanks after "废止", and for 400 after a title. Now each case takes milliseconds, so the
+    limit leaves room for a slow machine only."""
+
+    started = time.perf_counter()
+    record(f"{SOURCE}\n{before}{blank * 400}继续有效。", "丙办法", "c")
+    assert time.perf_counter() - started < 2
+
+
+@pytest.mark.parametrize("ending", ["继续有效。", "由市局负责解释。", "一并废止。", ""])
+@pytest.mark.parametrize("line", ["\n", " \n", "\n\n", "。\n", "；\n"])
+def test_g6_a_long_list_takes_no_exponential_time(line: str, ending: str) -> None:
+    listed = line.join(f"《第{number}号办法》（甲发〔2015〕{number}号）" for number in range(60))
+    started = time.perf_counter()
+    record(f"{SOURCE}\n{listed}{ending}", "丙办法", "c")
+    assert time.perf_counter() - started < 2
