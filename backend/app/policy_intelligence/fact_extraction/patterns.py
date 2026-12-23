@@ -218,13 +218,51 @@ _NUM = r"\d{1,3}|[一二两三四五六七八九十]{1,3}"
 # WP-POL (V4): the names a policy gives to its own term; whose term it is: ``terms.py``
 _TERM = r"(?:有效(?:期限?|时间)|(?:试行|执行|施行|实施|适用)(?:期限?|时限))"
 _TERM_NAME = re.compile(_TERM)
-_VALIDITY = re.compile(
-    rf"(?:{_TERM}\s*(?:暂定|暂)?(?:为|是)?\s*[：:]?\s*(?:(?:自|从)[^，,。；;《》\n]{{1,20}}?起\s*(?:计算)?\s*)?"
-    rf"|(?:试行|有效)(?=\s*(?:{_NUM})\s*(?:年|个月)))"
-    rf"\s*(?:(?P<y>{_NUM})\s*年(?P<half>半)?)?\s*(?:零)?(?:(?P<m>{_NUM})\s*个(?:月)?)?"
+# "共", "定为", "为期": the words that make the number after them the whole term. "延长",
+# "不超过", "约" change it: they are not here, see ``_UNREAD_TERM``.
+_EQUALS = (
+    r"(?>(?:(?:暂定|确定|设定|规定|核定|限定|暂|定|统一|均|仅|总共|一共|共计|总计|合计|共|计"
+    r"|为期|为|是|即)\s*){0,4})"
 )
+_VALIDITY = re.compile(
+    rf"(?:{_TERM}\s*{_EQUALS}[：:]?\s*(?:(?:自|从)[^，,。；;《》\n]{{1,20}}?起\s*(?:计算)?\s*[，,]?\s*)?"
+    rf"|(?:试行|有效)(?=\s*{_EQUALS}(?:{_NUM})\s*(?:年|个月)))"
+    rf"\s*{_EQUALS}(?:(?P<y>{_NUM})\s*年(?P<half>半)?)?\s*(?:零)?(?:(?P<m>{_NUM})\s*个(?:月)?)?"
+)
+# WP-POL (V2, V4): a term and a length in one clause, whatever stands between them. It is
+# asked only where the patterns above read nothing, so that a wording they do not know leaves
+# the end open and is never taken for "no term is stated". "有效期届满前六个月" and
+# "有效期内每三年" speak of other lengths; the year of a date is not a length.
+_LENGTH = (
+    r"(?:(?<![\d〇零○一二三四五六七八九十百第每月])(?:\d{1,3}|[一二两三四五六七八九十百]{1,5}|[壹贰叁肆伍陆柒捌玖拾]{1,3}|数|若干)"
+    r"\s*(?:周?年(?![度底末初])|个(?:半)?(?:月|季度)|天|日(?![起前后]))|半年)"
+)
+_EXTEND = r"(?:延长|顺延|延续|展期|续期)"
+_OWN = "|".join(
+    f"(?<=本{kind}{of})"
+    for kind in ("办法", "规定", "细则", "通知", "方案", "标准", "意见", "条例", "措施", "政策")
+    for of in ("", "的")
+)
+_UNREAD_TERM = re.compile(
+    r"(?P<term>(?:有效|试行|执行|施行|实施|适用)(?:期限?|时限|时间|年限)"
+    rf"|(?:{_OWN})(?:期限|年限))(?!\s*(?:届?满|到期|终止|结束)(?!\s*{_LENGTH})|\s*[内间])"
+    rf"(?:[^，,。；;《》\n]{{0,30}}?起(?:计算)?\s*[，,])?[^，,。；;《》\n]{{0,30}}?"
+    rf"(?:{_LENGTH}|(?:至|到)\s*{_WRITTEN_DATE})"
+    r"|(?<!已)(?<!已经)(?P<verb>试行|有效|施行|执行|实施)\s*(?:[，,]\s*(?=为期))?"
+    rf"[满共约为期达\s]{{0,4}}{_LENGTH}"
+    r"(?=\s*(?:$|[。；;\n]|(?:后|[，,]\s*)?(?:自动|自行|自然|即行|即)?(?:失效|废止|终止|停止)))"
+)
+# "期满后自动延长两年": the end moves, by words that may stand far from the first term
+# (each optional part starts at a word and keeps the space it took: long gaps cost nothing)
+_EXTENDED = re.compile(
+    rf"(?:{_TERM}\s*+)?(?:(?:期满|届满|到期|满)(?:之?后|以后|时)?+\s*+[，,]?+\s*+)?"
+    r"(?:(?:自动|自行|再|予以|继续|均|统一|相应)\s*+){0,4}+"
+    rf"{_EXTEND}\s*+(?:执行|施行|实施|试行|适用|有效)?+(?:期限?+)?+\s*+(?:至|到|为)?+\s*+"
+    rf"(?:{_LENGTH}|{_WRITTEN_DATE})(?!\s*+的)"
+)
+_NOT_EXTENDED = re.compile(r"可|不|未|无|拟|是否|能否|需|申请|如|若|建议|计划")
 _VALID_UNTIL = re.compile(
-    rf"(?:{_TERM}|(?:试行|执行|施行|实施|适用|有效))"
+    rf"(?:{_TERM}(?:\s*+{_EXTEND})?|(?:试行|执行|施行|实施|适用|有效))"
     rf"\s*+[，,]?\s*+(?:至|到)\s*+{DATE}"
     rf"|(?:自|从)\s*+[\d{_CN_DIGIT}十年月日\s]{{8,24}}起?\s*+(?:至|到)\s*+{date_pattern('u')}\s*+止?\s*+"
     r"(?:期间|内)?\s*+(?:施行|实施|执行|试行|有效)"
@@ -238,7 +276,7 @@ _WRITTEN_EFFECTIVE = re.compile(
     rf"|(?:施行|实施|生效)(?:日期|时间)\s*(?:为|是|：|:)\s*(?P<other>{_WRITTEN_DATE}))"
 )
 _WRITTEN_UNTIL = re.compile(
-    rf"{_TERM}\s*+(?:为|是|：|:)?\s*+"
+    rf"{_TERM}\s*+(?:{_EXTEND}|为|是|：|:)?\s*+"
     rf"(?:{_NUMERAL}\s*+年\s*+[，,（(]?\s*+|(?:自|从)[^，,。；;《》\n]{{1,30}}?(?=至|到|截)"
     rf"|{_WRITTEN_DATE}\s*+起?\s*+)?"
     r"(?:截至|截止(?:日期)?(?:为|是|到|至|：|:)?|至|到(?!期))\s*"
@@ -316,6 +354,11 @@ _SELF_EVENT = re.compile(
 _SELF_COMMENCES = re.compile(
     r"(?:本[^，,《》自于从]{1,8}|《(?P<title>[^《》]+)》)?\s*(?:自|于|将于|从)[^《》]{1,40}"
     r"(?:施行|实施|执行|生效|试行)"
+)
+# WP-POL (E1, E6): "《B》自2026年1月1日起施行" or "...起废止" next to "《A》同时废止"
+_OTHER_DATED = re.compile(
+    rf"(?:原)?《(?P<title>[^《》]+)》[^《》]{{0,20}}?(?:自|从|于)\s*{written_day('q')}\s*起?\s*"
+    r"(?:正式|同时|即行|自行|一并|予以|停止|终止|\s)*(?:(?P<ends>废止|失效|作废|执行(?<=停止执行)|执行(?<=终止执行))|施行|实施|执行|生效|试行)"
 )
 _MOMENT_DATE = re.compile(
     rf"(?:本[^自从于]{{1,8}})?\s*(?:自|从|于|在)?\s*{written_day('q')}\s*(?:[（(]含[^（）()]{{0,4}}[）)])?"

@@ -14,12 +14,15 @@ from app.policy_intelligence.fact_extraction.binding import SubjectBinder, Subje
 from app.policy_intelligence.fact_extraction.candidates import Candidate, DatedStatement, FactView
 from app.policy_intelligence.fact_extraction.context import ExtractionContext
 from app.policy_intelligence.fact_extraction.patterns import (
+    _EXTENDED,
+    _NOT_EXTENDED,
+    _UNREAD_TERM,
     _VALID_UNTIL,
     _VALIDITY,
     _WRITTEN_UNTIL,
 )
 from app.policy_intelligence.fact_extraction.resolution import settle
-from app.policy_intelligence.fact_extraction.terms import owned_terms
+from app.policy_intelligence.fact_extraction.terms import TermHolders
 from app.policy_intelligence.fact_extraction.values import (
     VALIDITY_MARGIN_DAYS,
     add_period_minus_one_day,
@@ -28,12 +31,16 @@ from app.policy_intelligence.fact_extraction.values import (
 )
 from app.policy_intelligence.models import Evidence, FactStatus, PolicyFact
 
+TERM_NOT_UNDERSTOOD = "term_not_understood"
+_OF_A_THING = re.compile(r"\s*(?:以[上下内外])?的(?!\s*$)")  # "有效期三年的许可证"
+
 
 def validity(ctx: ExtractionContext, facts: FactView) -> list[Candidate]:
-    binder = SubjectBinder.of(ctx, facts)
-    own, unattributed = _terms(ctx, binder)
+    holders = TermHolders(ctx, SubjectBinder.of(ctx, facts))
+    own, unattributed, read = _terms(holders)
     candidates = _period(ctx, own[_VALIDITY])
-    candidates.extend(_unattributed(ctx, unattributed))
+    candidates.extend(_unattributed(ctx, unattributed) or _not_understood(ctx, holders, read))
+    candidates.extend(_extended(ctx, holders, read))
     expiry = settle(
         "expires_on",
         [
@@ -55,20 +62,24 @@ def validity(ctx: ExtractionContext, facts: FactView) -> list[Candidate]:
 
 
 def _terms(
-    ctx: ExtractionContext, binder: SubjectBinder
-) -> tuple[dict[re.Pattern[str], list[re.Match[str]]], list[re.Match[str]]]:
-    """The policy's own terms by pattern, and those that may be of something else."""
+    holders: TermHolders,
+) -> tuple[dict[re.Pattern[str], list[re.Match[str]]], list[re.Match[str]], set[int]]:
+    """The policy's own terms by pattern, those that may be of something else, and where
+    a term with its length or end was read, whoever it belongs to."""
 
     own: dict[re.Pattern[str], list[re.Match[str]]] = {}
     unattributed: list[re.Match[str]] = []
+    read: set[int] = set()
     for pattern in (_VALIDITY, _VALID_UNTIL, _WRITTEN_UNTIL):
         found = own.setdefault(pattern, [])
-        for match, holder in owned_terms(ctx, binder, pattern):
+        for match, holder in holders.owned(pattern):
+            if pattern is not _VALIDITY or _duration(match):
+                read.add(match.start())
             if holder is SubjectBinding.SELF:
                 found.append(match)
             elif holder is SubjectBinding.UNKNOWN:
                 unattributed.append(match)
-    return own, unattributed
+    return own, unattributed, read
 
 
 def derived_validity(facts: Mapping[str, PolicyFact]) -> Candidate | None:
@@ -123,6 +134,68 @@ def _unattributed(ctx: ExtractionContext, found: list[re.Match[str]]) -> list[Ca
             tuple(dict.fromkeys(ctx.evidence(match) for match in stated)),
             "term_without_clear_holder",
             "a term is stated, but not clearly for this policy; it is not used",
+            status=FactStatus.UNKNOWN,
+        )
+    ]
+
+
+def _not_understood(
+    ctx: ExtractionContext, holders: TermHolders, read: set[int]
+) -> list[Candidate]:
+    """WP-POL (V2, V4): a term of the policy whose length is not given in words that are read.
+
+    "有效期不超过六年", "执行期限延长两年": saying that the policy states no term would be
+    wrong, and so would be any length. The end stays open.
+    """
+
+    found = [
+        match
+        for match in _UNREAD_TERM.finditer(ctx.text)
+        if match.start() not in read
+        and not _OF_A_THING.match(ctx.text, match.end())
+        and holders.of(match.start()) is SubjectBinding.SELF
+    ]
+    if not found:
+        return []
+    return [
+        Candidate(
+            "validity_unattributed",
+            True,
+            tuple(dict.fromkeys(ctx.evidence(match) for match in found)),
+            TERM_NOT_UNDERSTOOD,
+            "the policy states a term, but not in words that give its length; it is not used",
+            status=FactStatus.UNKNOWN,
+        )
+    ]
+
+
+def _extended(ctx: ExtractionContext, holders: TermHolders, read: set[int]) -> list[Candidate]:
+    """WP-POL (V2): the policy's own term goes on after its first end.
+
+    "有效期三年" and then "期满后延长两年": the three years are not the end. A permission
+    ("可以延长") extends nothing.
+    """
+
+    found = []
+    for match in _EXTENDED.finditer(ctx.text):
+        near = max(0, match.start() - 40)
+        clause = max(near, *(ctx.text.rfind(m, near, match.start()) + 1 for m in "，,。；;\n"))
+        if (
+            match.start() in read
+            or _NOT_EXTENDED.search(ctx.text, clause, match.end())
+            or holders.of(match.start()) is not SubjectBinding.SELF
+        ):
+            continue
+        found.append(ctx.evidence(match))
+    if not found:
+        return []
+    return [
+        Candidate(
+            "validity_extended",
+            True,
+            tuple(dict.fromkeys(found)),
+            "term_extended",
+            "the policy's term is extended; the day on which it then ends is not derived",
             status=FactStatus.UNKNOWN,
         )
     ]

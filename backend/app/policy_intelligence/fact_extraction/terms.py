@@ -10,6 +10,7 @@ things that may expire is needed.
 from __future__ import annotations
 
 import re
+from bisect import bisect_left, bisect_right
 from collections.abc import Iterator
 
 from app.policy_intelligence.fact_extraction.binding import SubjectBinder, SubjectBinding
@@ -73,49 +74,138 @@ _NOUN_AFTER_SELF = re.compile(r"^(?:的(?!解释|施行|实施|执行)|所|[^，
 _QUALIFIES = re.compile(r"\s*(?:的(?!\s*$)|以[上下内外]|[及或]以[上下]|不等)")
 
 
-def owned_terms(
-    ctx: ExtractionContext, binder: SubjectBinder, pattern: re.Pattern[str]
-) -> Iterator[tuple[re.Match[str], SubjectBinding]]:
-    """The statements of ``pattern`` with the holder of the term each one gives."""
+_SENTENCE_END = re.compile(r"[。；！？]")
+_LONGEST_CLAUSE = 400  # a table without marks: what stands before a term there is not read
 
-    for match in pattern.finditer(ctx.text):
-        if match.end() > match.start() and not _QUALIFIES.match(ctx.text, match.end()):
-            yield match, term_holder(ctx, binder, match.start())
+Clause = tuple[int, str]
 
 
-def term_holder(ctx: ExtractionContext, binder: SubjectBinder, position: int) -> SubjectBinding:
-    start = ctx.hard_sentence_start(position)
-    clauses = _clauses(ctx.text, start, position)
-    before, head = clauses[:-1], clauses[-1]
-    if (holder := _holder(ctx, binder, head, adjacent=True)) is not None:
-        return holder
-    if (holder := _nearest(ctx, binder, before)) is not None:
-        return holder
-    if any(_OF_DOCUMENT.search(segment) for _, segment in before):
-        return SubjectBinding.SELF
-    # "许可证由市局核发。有效期三年。": the subject may go on, or not
-    earlier = ctx.hard_sentence_start(max(start - 1, 0))
-    previous = _nearest(ctx, binder, _clauses(ctx.text, earlier, max(start - 1, earlier)))
-    return SubjectBinding.UNKNOWN if previous is SubjectBinding.OTHER else SubjectBinding.SELF
+class TermHolders:
+    """Who each term of one document belongs to.
 
+    Many terms may stand in one sentence. What a clause says is worked out once and kept.
+    """
 
-def _nearest(
-    ctx: ExtractionContext, binder: SubjectBinder, clauses: list[tuple[int, str]]
-) -> SubjectBinding | None:
-    for index in range(len(clauses) - 1, -1, -1):
-        begin, segment = clauses[index]
-        if (holder := _holder(ctx, binder, clauses[index], adjacent=False)) is not None:
+    def __init__(self, ctx: ExtractionContext, binder: SubjectBinder) -> None:
+        self._ctx = ctx
+        self._binder = binder
+        self._sentences: dict[int, _Sentence] = {}
+        self._before: dict[int, SubjectBinding] = {}
+
+    def owned(self, pattern: re.Pattern[str]) -> Iterator[tuple[re.Match[str], SubjectBinding]]:
+        """The statements of ``pattern`` with the holder of the term each one gives."""
+
+        text = self._ctx.text
+        for match in pattern.finditer(text):
+            if match.end() > match.start() and not _QUALIFIES.match(text, match.end()):
+                yield match, self.of(match.start())
+
+    def of(self, position: int) -> SubjectBinding:
+        """Who the term that is stated at ``position`` belongs to."""
+
+        start = self._ctx.hard_sentence_start(position)
+        sentence = self._sentence(start)
+        if position - sentence.clause_begin(position) > _LONGEST_CLAUSE:
+            return SubjectBinding.UNKNOWN
+        count, own = sentence.until(position)
+        if (holder := _holder(self._ctx, self._binder, own[-1], adjacent=True)) is not None:
             return holder
-        opens_line = begin == 0 or ctx.text[begin - 1] == "\n"
-        if opens_line and _OF_DOCUMENT.search(_bare(segment)):
-            # after "各单位" and a line break only a title on the line above is its subject
-            above = clauses[index - 1] if index else (0, "")
-            return (
-                _holder(ctx, binder, above, adjacent=False)
-                if "《" in above[1]
-                else (SubjectBinding.SELF)
-            )
-    return None
+        if (holder := sentence.nearest(count, own[:-1])) is not None:
+            return holder
+        if sentence.speaks_of_document(count, own[:-1]):
+            return SubjectBinding.SELF
+        if start not in self._before:
+            self._before[start] = self._sentence_before(start)
+        return self._before[start]
+
+    def _sentence(self, start: int) -> _Sentence:
+        if start not in self._sentences:
+            self._sentences[start] = _Sentence(self._ctx, self._binder, start)
+        return self._sentences[start]
+
+    def _sentence_before(self, start: int) -> SubjectBinding:
+        """ "许可证由市局核发。有效期三年。": the subject may go on, or not."""
+
+        end = max(start - 1, 0)
+        sentence = self._sentence(self._ctx.hard_sentence_start(end))
+        other = sentence.nearest(*sentence.until(end)) is SubjectBinding.OTHER
+        return SubjectBinding.UNKNOWN if other else SubjectBinding.SELF
+
+
+class _Sentence:
+    """The clauses of one sentence, and the holder each of them leaves to those after it."""
+
+    def __init__(self, ctx: ExtractionContext, binder: SubjectBinder, start: int) -> None:
+        self._ctx = ctx
+        self._binder = binder
+        stop = _SENTENCE_END.search(ctx.text, start)
+        self._clauses, self._closed = _clauses(
+            ctx.text, start, stop.start() if stop else len(ctx.text)
+        )
+        self._begins = [begin for begin, _ in self._clauses]
+        self._found: dict[int, SubjectBinding | None] = {0: None}  # by number of clauses
+        self._of_document = next(
+            (n for n, (_, words) in enumerate(self._clauses) if _OF_DOCUMENT.search(words)),
+            len(self._clauses),
+        )
+
+    def clause_begin(self, position: int) -> int:
+        return self._begins[self._ended(position)]
+
+    def until(self, position: int) -> tuple[int, list[Clause]]:
+        """How many clauses end before ``position``, and the words from there on.
+
+        These are one clause, or several when ``position`` stands inside brackets: marks in
+        closed brackets do not end a clause, but those before it in the same brackets do.
+        """
+
+        count = self._ended(position)
+        return count, _clauses(self._ctx.text, self._begins[count], position)[0]
+
+    def _ended(self, position: int) -> int:
+        span = bisect_left(self._closed, position, key=lambda closed: closed[1])
+        if span < len(self._closed):
+            position = min(position, self._closed[span][0])
+        return bisect_right(self._begins, position) - 1
+
+    def speaks_of_document(self, count: int, more: list[Clause]) -> bool:
+        return self._of_document < count or any(_OF_DOCUMENT.search(words) for _, words in more)
+
+    def nearest(self, count: int, more: list[Clause]) -> SubjectBinding | None:
+        """The holder that ``more``, or else the nearest of the first ``count`` clauses, gives."""
+
+        above = self._clauses[count - 1] if count else None
+        for index in range(len(more) - 1, -1, -1):
+            decided, holder = self._gives(more[index], more[index - 1] if index else above)
+            if decided:
+                return holder
+        return self._kept(count)
+
+    def _kept(self, count: int) -> SubjectBinding | None:
+        known = count
+        while known not in self._found:
+            above = self._clauses[known - 2] if known > 1 else None
+            decided, holder = self._gives(self._clauses[known - 1], above)
+            if decided:
+                self._found[known] = holder
+            else:
+                known -= 1
+        self._found.update(dict.fromkeys(range(known, count + 1), self._found[known]))
+        return self._found[count]
+
+    def _gives(self, clause: Clause, above: Clause | None) -> tuple[bool, SubjectBinding | None]:
+        """Whether one clause ends the search for a holder, and the holder it gives."""
+
+        begin, words = clause
+        if (holder := _holder(self._ctx, self._binder, clause, adjacent=False)) is not None:
+            return True, holder
+        opens_line = begin == 0 or self._ctx.text[begin - 1] == "\n"
+        if not (opens_line and _OF_DOCUMENT.search(_bare(words))):
+            return False, None
+        # after "各单位" and a line break only a title on the line above is its subject
+        if above is not None and "《" in above[1]:
+            return True, _holder(self._ctx, self._binder, above, adjacent=False)
+        return True, SubjectBinding.SELF
 
 
 def _holder(
@@ -245,11 +335,15 @@ def _bare(segment: str) -> str:
     return rest
 
 
-def _clauses(text: str, start: int, end: int) -> list[tuple[int, str]]:
-    parts = []
+def _clauses(text: str, start: int, end: int) -> tuple[list[Clause], list[tuple[int, int]]]:
+    """The clauses between two offsets, and the titles and brackets that were kept whole."""
+
+    parts, closed = [], []
     for match in _CLAUSE_EDGE.finditer(text, start, end):
         if match.lastgroup == "edge":
             parts.append((start, text[start : match.start()]))
             start = match.end()
+        else:
+            closed.append(match.span())
     parts.append((start, text[start:end]))
-    return parts
+    return parts, closed

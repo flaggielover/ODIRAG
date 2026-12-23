@@ -1591,3 +1591,269 @@ def test_e1_the_title_below_a_lone_part(form: str, expected: str, part: str) -> 
 )
 def test_e1_a_heading_after_a_complete_statement_changes_nothing(statement: str) -> None:
     assert status(statement).status is TemporalStatus.REPEALED_PER_STATEMENT
+
+
+# --- fifth review of dae2e1d: lengths in words that are not known, and shared days --------
+
+
+EQUALS = (
+    "共 为 共计 总共 合计 一共 定为 确定为 统一为 为期 共为 自施行之日起共 自施行之日起，共 ：共"
+)
+
+
+@pytest.mark.parametrize("name", ["执行期限", "有效期", "有效期限", "试行期", "实施时限"])
+@pytest.mark.parametrize("link", ["", *EQUALS.split()])
+def test_v4_a_word_for_equals_does_not_hide_the_length(name: str, link: str) -> None:
+    ended = own_status(f"\n第十条 本办法{name}{link}九年。")
+    going_on = own_status(f"\n第十条 本办法{name}{link}十年。")
+    assert ended.status is TemporalStatus.EXPIRED_PER_VALIDITY
+    assert going_on.status is TemporalStatus.WITHIN_STATED_VALIDITY
+    facts = record(f"{TARGET}\n第十条 本办法{name}{link}九年。", "丁办法", "d").facts
+    assert "validity_unattributed" not in facts  # read once, and not doubted as well
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "本办法有效期不超过六年",
+        "本办法有效期约为六年",
+        "本办法有效期延长六年",
+        "本办法有效期最长六年",
+        "本办法有效期六年以上",
+        "本办法有效期为六年以内",
+        "本办法有效期由市政府核定为六年",
+        "本办法有效期（含试运行期）为六年",
+        "本办法有效期六周年",
+        "本办法有效期180天",
+        "本办法有效期半年",
+        "本办法有效期为施行后六年",
+        "本办法有效期限届满六年",
+        "本办法期限六年",
+        "本办法的年限为六年",
+        "本办法有效年限为六年",
+        "本办法试行，为期六年",
+        "本办法执行六年",
+        "本办法施行六年后自动失效",
+        "本办法施行六年，自动失效",
+        "有效期最长不超过六年",
+    ],
+)
+def test_v4_a_length_that_is_not_understood_leaves_the_end_open(statement: str) -> None:
+    result = own_status(f"\n第十条 {statement}。")
+    assert result.status is TemporalStatus.UNKNOWN
+    assert any("无法确认具体时长" in note for note in result.notes)
+    assert not any("未载明有效期" in note for note in result.notes)
+    assert any(item.quote in statement for item in result.evidence)
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "许可证有效期共六年",
+        "许可证有效期不超过六年",
+        "本办法核发的许可证执行期限共六年",
+        "《戊办法》有效期共六年",
+        "《戊办法》有效期延长六年",
+        "补贴执行期限最长六年",
+        "资质有效期延长两年",
+        "本办法有效期内，补贴共六年",
+        "本办法有效期届满前六个月，应当组织评估",
+        "本办法有效期内连续三年达标的，给予奖励",
+        "本办法已施行三年",
+        "已施行三年",
+        "本办法印发多年。该办法已执行三年",
+        "本办法已经实施三年",
+        "本办法实施三年来，成效明显",
+        "本办法施行满一年，应当开展评估",
+        "本办法规定的期限为六十日",
+        "在法定期限六十日内提出申请",
+        "执行期限超过六年的，不予支持",
+        "有效期不足六个月的，应当换证",
+        "执行时间：每年3月1日至5月31日，共92天",
+        "专项行动为期三年",
+    ],
+)
+def test_v1_other_lengths_say_nothing_of_the_policy(statement: str) -> None:
+    result = own_status(f"\n第十条 {statement}。")
+    assert result.status is TemporalStatus.EFFECTIVE_NO_END_STATED
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "对《丁办法》作废止决定。",
+        "对《丁办法》作出废止决定。",
+        "对《丁办法》作出予以废止的决定。",
+        "对《丁办法》作废止处理。",
+        "《丁办法》予以废止处理。",
+        "将《丁办法》作失效处理。",
+        "现作出废止《丁办法》的决定。",
+        "对《丁办法》、《戊细则》进行废止。",
+        "《丁办法》作废。",
+        "《丁办法》与《戊细则》同日予以废止。",
+        "《戊细则》与《丁办法》同日予以废止。",
+        "《戊细则》《丁办法》当日废止。",
+        "本办法自2021年1月1日起施行，《丁办法》同日废止。",
+        "废止《戊细则》，《丁办法》同日失效。",
+    ],
+)
+def test_e1_acts_of_repeal_and_a_shared_day(statement: str) -> None:
+    assert status(statement).status is TemporalStatus.REPEALED_PER_STATEMENT
+
+
+@pytest.mark.parametrize(
+    ("statement", "expected"),
+    [
+        ("对《丁办法》不作废止决定。", "effective_no_end_stated"),
+        ("对《丁办法》尚未作出废止决定。", "effective_no_end_stated"),
+        ("对《丁办法》暂不作废止处理。", "effective_no_end_stated"),
+        ("对《丁办法》拟作废止决定。", "effective_no_end_stated"),
+        ("对依据《丁办法》核发的许可证作废止处理。", "effective_no_end_stated"),
+        ("《丁办法》核发的许可证同日废止。", "effective_no_end_stated"),
+        ("对《丁办法》第三条作废止处理。", "effective_no_end_stated"),
+        ("对《丁办法》作出了废止决定。", "repeal_unresolved"),
+        ("对《丁办法》已作废止决定。", "repeal_unresolved"),
+        ("对《丁办法》作部分废止决定。", "repeal_unresolved"),
+        ("对《丁办法》作废止决定的，应当公告。", "repeal_unresolved"),
+        ("对《丁办法》作废止决定的程序另行规定。", "repeal_unresolved"),
+        ("市政府作出废止《丁办法》的决定前，应当听证。", "repeal_unresolved"),
+        ("作出废止《丁办法》的决定，应当听证。", "repeal_unresolved"),
+        ("废止《丁办法》的决定已经印发。", "repeal_unresolved"),
+        ("废止《丁办法》的决定。", "repeal_unresolved"),
+        ("新系统上线后，《丁办法》同日废止。", "repeal_unresolved"),
+        ("《戊细则》废止日期为2023年1月1日，《丁办法》同日废止。", "repeal_unresolved"),
+    ],
+)
+def test_e3_e4_acts_that_are_not_or_not_clearly_a_repeal(statement: str, expected: str) -> None:
+    assert status(statement).status.value == expected
+
+
+@pytest.mark.parametrize("shared", ["同时", "同日", "一并"])
+@pytest.mark.parametrize(
+    "before",
+    [
+        "《戊细则》自2023年1月1日起废止，",
+        "《戊细则》自2023年1月1日起废止；",
+        "《戊细则》自2023年1月1日起废止。",
+        "《戊细则》自2023年1月1日起停止执行，",
+        "《戊细则》自2023年1月1日起施行，",
+        "自2023年1月1日起，《戊细则》废止，",
+        "2023年1月1日《戊细则》施行，",
+    ],
+)
+def test_e6_the_day_of_another_document_is_shared(before: str, shared: str) -> None:
+    statement = f"{before}《丁办法》{shared}废止。"
+    assert status(statement, date(2022, 6, 1)).status is TemporalStatus.EFFECTIVE_NO_END_STATED
+    after = status(statement, date(2023, 6, 1))
+    assert after.status is TemporalStatus.REPEALED_PER_STATEMENT
+    assert any("2023年1月1日" in item.quote for item in after.evidence)
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "《戊细则》有效期至2023年1月1日，《丁办法》同时废止。",
+        "《戊细则》自2023年1月1日起废止，经研究，《丁办法》同时废止。",
+        "1.《戊细则》自2023年1月1日起废止。\n2.《丁办法》同时废止。",
+        "《戊细则》自2023年1月1日起废止，《丁办法》废止。",
+        "自2023年1月1日起适用《戊细则》，自2024年1月1日起适用《己标准》，《丁办法》同时废止。",
+        "新系统2023年1月1日上线，《丁办法》同日废止。",
+    ],
+)
+def test_e6_a_later_day_whose_role_is_not_plain_decides_nothing(statement: str) -> None:
+    assert status(statement, date(2022, 6, 1)).status is TemporalStatus.REPEAL_UNRESOLVED
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "本办法自2021年1月1日起施行，有效期至2028年12月31日，《丁办法》同时废止。",
+        "本办法自2021年1月1日起施行。有效期至2028年12月31日。《戊细则》、《丁办法》同时废止。",
+        "《戊细则》自2023年1月1日起废止，本办法自2021年1月1日起施行，《丁办法》同时废止。",
+        "根据2020年5月1日印发的《戊细则》，《丁办法》同时废止。",
+        "第十条 许可证有效期至2028年12月31日。\n第十一条 《丁办法》同时废止。",
+    ],
+)
+def test_e6_a_day_of_the_document_or_of_a_thing_is_not_shared(statement: str) -> None:
+    result = status(statement, date(2022, 6, 1))
+    assert result.status is TemporalStatus.REPEALED_PER_STATEMENT
+
+
+@pytest.mark.parametrize("extend", ["延长", "顺延", "延续"])
+@pytest.mark.parametrize("day", ["2025年12月31日", "2025年底"])
+def test_v4_a_term_extended_to_a_day_ends_on_that_day(extend: str, day: str) -> None:
+    documents = [record(f"{TARGET}\n本办法有效期{extend}至{day}。", "丁办法", "d")]
+    base = PolicyKnowledgeBase(documents)
+    before, after = (base.status_as_of("丁办法", date(year, 6, 1)) for year in (2025, 2026))
+    assert before.status is TemporalStatus.WITHIN_STATED_VALIDITY
+    assert after.status is TemporalStatus.EXPIRED_PER_VALIDITY
+
+
+@pytest.mark.parametrize("first", ["本办法有效期八年", "本办法有效期至2022年12月31日"])
+@pytest.mark.parametrize(
+    "then",
+    [
+        "，期满后延长两年",
+        "，到期自动续期两年",
+        "，延续两年",
+        "。有效期届满后自动延长两年",
+        "。\n经市政府同意，本办法有效期延长两年",
+        "，期满后顺延至2025年12月31日",
+    ],
+)
+def test_v2_an_extended_term_has_not_ended_with_the_first(first: str, then: str) -> None:
+    base = PolicyKnowledgeBase([record(f"{TARGET}\n{first}{then}。", "丁办法", "d")])
+    assert base.status_as_of("丁办法", date(2021, 6, 1)).status is (
+        TemporalStatus.WITHIN_STATED_VALIDITY
+    )
+    result = base.status_as_of("丁办法", AS_OF)
+    assert result.status is TemporalStatus.UNKNOWN
+    assert any("延" in item.quote or "续" in item.quote for item in result.evidence)
+    assert any("延长" in note for note in result.notes)
+
+
+@pytest.mark.parametrize(
+    "then",
+    [
+        "，可延长两年",
+        "，期满不再延长两年",
+        "。许可证有效期届满后延长两年",
+        "。补贴期限延长两年",
+        "。审核时间延长十日",
+        "。申请延长十日的，应当说明理由",
+    ],
+)
+def test_v1_what_extends_nothing_of_the_policy(then: str) -> None:
+    result = own_status(f"\n本办法有效期八年{then}。")
+    assert result.status is TemporalStatus.EXPIRED_PER_VALIDITY
+
+
+@pytest.mark.parametrize("day", ["原则上到2025年12月31日", "最晚至2025年12月31日"])
+def test_v4_a_day_that_is_not_plainly_the_end_leaves_it_open(day: str) -> None:
+    result = own_status(f"\n本办法有效期{day}。")
+    assert result.status is TemporalStatus.UNKNOWN
+
+
+PIECES = ["本办法有效期", "有效期限为期约", "本办法施行", "同日", "共", " ", "\n", "自动 "]
+# many terms in one sentence: whose each one is was looked for again from the start (G6)
+PIECES += [
+    "\n有效期",
+    "，有效期",
+    "，执行期限共",
+    "延长至2026年",
+    "该办法执行期限共\n",
+    "两年有效期",
+]
+
+
+@pytest.mark.parametrize("piece", [*PIECES, "延长 ", "期满 ", "延长两年"])
+def test_the_fifth_review_rules_take_no_quadratic_time(piece: str) -> None:
+    text = SOURCE + (piece * 12000)[:12000]
+    begin = time.perf_counter()
+    record(text, "丙办法", "c")
+    assert time.perf_counter() - begin < 5
+
+
+def test_v3_a_long_text_without_marks_names_no_holder() -> None:
+    result = own_status("\n" + "序号 名称 数量 " * 60 + "有效期八年")
+    assert result.status is TemporalStatus.UNKNOWN

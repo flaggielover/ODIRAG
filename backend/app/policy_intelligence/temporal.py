@@ -33,6 +33,7 @@ from enum import StrEnum
 from typing import Any
 
 from app.policy_intelligence.extraction import DOCUMENT_NUMBER, jurisdiction, normalize_title
+from app.policy_intelligence.fact_extraction.rules.validity import TERM_NOT_UNDERSTOOD
 from app.policy_intelligence.fact_extraction.values import (
     VALIDITY_MARGIN_DAYS,
     add_period_minus_one_day,
@@ -63,6 +64,8 @@ CORPUS_CAVEAT = f"本库未见废止或修改声明；{_INCOMPLETE}"
 # PI-2 (S6): the corpus does hold such statements; the notes before this one name them
 UNRESOLVED_CAVEAT = f"另有未能认定的废止声明，见上；{_INCOMPLETE}"
 DECLARED_CAVEAT = f"另有涉及本文件的废止或修改声明，见上；{_INCOMPLETE}"
+_WHOSE_TERM_NOTE = "文中载有一项期限，但无法确定属于本文件还是其他事物，未据此判断"
+_UNREAD_TERM_NOTE = "文中载有本文件的期限，但无法确认具体时长，未据此判断"
 _STILL_IN_FORCE = {"within_stated_validity", "effective_no_end_stated", "unknown"}
 
 
@@ -393,6 +396,7 @@ class PolicyKnowledgeBase:
                 )
 
         own = _own_status(record, as_of, notes, _caveat(incoming, unresolved))
+        own = _unless_extended(record, own)
         if unresolved and own.status.value in _STILL_IN_FORCE:
             return StatusAssessment(
                 record.subject,
@@ -667,6 +671,21 @@ def _own_status(
     return _without_stated_end(record, effective, as_of, notes, caveat)
 
 
+def _unless_extended(record: PolicyRecord, own: StatusAssessment) -> StatusAssessment:
+    """WP-POL (V2): a policy whose term was extended has not ended with its first term."""
+
+    extended = record.get("validity_extended")
+    if extended is None or own.status is not TemporalStatus.EXPIRED_PER_VALIDITY:
+        return own
+    return replace(
+        own,
+        status=TemporalStatus.UNKNOWN,
+        basis=FactStatus.UNKNOWN,
+        evidence=own.evidence + extended.evidence,
+        notes=(*own.notes, "原文另载明期限延长，延长后的届满日无法确认，未据此判断已到期"),
+    )
+
+
 def _without_stated_end(
     record: PolicyRecord, effective: PolicyFact, as_of: date, notes: list[str], caveat: str
 ) -> StatusAssessment:
@@ -689,7 +708,7 @@ def _without_stated_end(
 def _term_of_unknown_holder(
     subject: str, effective: PolicyFact, term: PolicyFact, as_of: date, notes: list[str]
 ) -> StatusAssessment:
-    """WP-POL (V3): a term is stated, but whose it is cannot be told."""
+    """WP-POL (V2-V4): a term is stated, but whose it is, or how long, cannot be told."""
 
     return StatusAssessment(
         subject,
@@ -697,7 +716,7 @@ def _term_of_unknown_holder(
         TemporalStatus.UNKNOWN,
         FactStatus.UNKNOWN,
         effective.evidence + term.evidence,
-        (*notes, "文中载有一项期限，但无法确定属于本文件还是其他事物，未据此判断"),
+        (*notes, _UNREAD_TERM_NOTE if term.rule == TERM_NOT_UNDERSTOOD else _WHOSE_TERM_NOTE),
     )
 
 

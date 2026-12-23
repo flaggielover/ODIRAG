@@ -274,7 +274,7 @@ class _Reader:
         if match is None or not later or match.end() < later[0].start:
             return None
         first = later[0]
-        chain, tail = self._tail(self._objects(first, inside), end)
+        chain, tail = self._tail(predicate, self._objects(first, inside), end)
         clause = (item for item in inside if predicate.clause <= item.start < predicate.start)
         understood = _starts(clause) | _starts(chain)
         if tail is None:  # "废止《A》核发的许可证": the title only qualifies the object
@@ -309,7 +309,19 @@ class _Reader:
             return _Reading(EffectModality.PROPOSED)
         return _worded(_said(lead), understood=match is not None)
 
-    def _tail(self, chain: list[Target], end: int) -> tuple[list[Target], EffectModality | None]:
+    def _act_named(self, predicate: _Predicate, position: int, end: int) -> EffectModality:
+        """ "作出废止《A》的决定" is the act itself, "废止《A》的决定已经印发" speaks of one."""
+
+        near = max(predicate.clause, predicate.start - _NEAR)
+        made = words.ACT_VERB.search(self._masked[near : predicate.start])
+        noun = words.ACT_DONE.match(self._masked, position, end)
+        if made and noun and not self._masked[noun.end() : end].strip():
+            return EffectModality.DEFINITE
+        return EffectModality.REPORTED
+
+    def _tail(
+        self, predicate: _Predicate, chain: list[Target], end: int
+    ) -> tuple[list[Target], EffectModality | None]:
         """What follows the last object: nothing more, a part of it, or a noun it qualifies."""
 
         last = chain[-1]
@@ -329,7 +341,7 @@ class _Reader:
         if words.STOP.match(self._masked[position:end]):
             return chain, EffectModality.DEFINITE
         if words.ACT_NOUN.match(self._masked, position, end):
-            return chain, EffectModality.REPORTED
+            return chain, self._act_named(predicate, position, end)
         if words.PLAN_NOUN.match(self._masked, position, end):
             return chain, EffectModality.PROPOSED
         if words.ACT_ASPECT.match(self._masked, position, end):
@@ -520,7 +532,7 @@ class _Reader:
         """What stands after the predicate: "不再适用于外商投资企业", "废止后", "停止执行三个月"."""
 
         done = re.compile(r"\s*+了").match(self._masked, predicate.end)
-        position = done.end() if done else predicate.end
+        position = done.end() if done else self._act_end(predicate)
         if done and reading.wording is None:
             reading = replace(reading, wording=EffectModality.REPORTED)
         if words.STOP.match(self._masked[position : position + 8] or "") or words.LISTED.match(
@@ -531,6 +543,17 @@ class _Reader:
             text = self._raw(predicate.start, limited.end())
             return replace(reading, parts=reading.parts or text)
         return _UNCLEAR
+
+    def _act_end(self, predicate: _Predicate) -> int:
+        """The end of "作废止决定", or of the predicate alone."""
+
+        if handled := words.ACT_HANDLED.match(self._masked, predicate.start):
+            return handled.end()
+        noun = words.ACT_DONE.match(self._masked, predicate.end)
+        near = max(predicate.clause, predicate.start - _NEAR)
+        if noun is None or not words.ACT_VERB.search(self._masked[near : predicate.start]):
+            return predicate.end
+        return noun.end()
 
     def _anaphor(self, predicate: _Predicate, earlier: list[Target], start: int) -> _Result | None:
         """ "该办法同时废止", "上述文件停止执行": the documents named just before."""

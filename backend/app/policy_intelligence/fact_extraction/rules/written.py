@@ -24,7 +24,7 @@ from app.policy_intelligence.fact_extraction.patterns import (
     _WRITTEN_EFFECTIVE,
     _WRITTEN_UNTIL,
 )
-from app.policy_intelligence.fact_extraction.terms import owned_terms
+from app.policy_intelligence.fact_extraction.terms import TermHolders
 from app.policy_intelligence.fact_extraction.values import match_date, read_written_date
 from app.policy_intelligence.models import EffectModality
 
@@ -39,7 +39,7 @@ def written_dates(ctx: ExtractionContext, facts: FactView) -> list[Candidate]:
     ]
     own = {
         match.start()
-        for match, holder in owned_terms(ctx, binder, _WRITTEN_UNTIL)
+        for match, holder in TermHolders(ctx, binder).owned(_WRITTEN_UNTIL)
         if holder is SubjectBinding.SELF
     }
     until = [match for match in _unread(ctx, _VALID_UNTIL, _WRITTEN_UNTIL) if match.start() in own]

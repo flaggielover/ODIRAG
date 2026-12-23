@@ -91,6 +91,7 @@ STAGES: tuple[Stage, ...] = (
                 "validity_window",
                 "validity_inconsistent",
                 "validity_unattributed",
+                "validity_extended",
             }
         ),
     ),

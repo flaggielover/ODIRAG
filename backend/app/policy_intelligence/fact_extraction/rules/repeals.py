@@ -29,18 +29,30 @@ from app.policy_intelligence.fact_extraction.patterns import (
     _INTERPRETATION,
     _MOMENT_CLAUSE,
     _MOMENT_DATE,
+    _OTHER_DATED,
     _PROCEDURE_DONE,
     _PROPOSED_CUE,
     _REPEAL,
     _SELF_COMMENCES,
     _SELF_EVENT,
+    written_day,
 )
-from app.policy_intelligence.fact_extraction.repeal_words import DATE_AFTER, DATE_BEFORE, IF_CLAUSE
+from app.policy_intelligence.fact_extraction.repeal_words import (
+    DATE_AFTER,
+    DATE_BEFORE,
+    IF_CLAUSE,
+    SAME_DAY,
+    SHARED_MOMENT,
+)
 from app.policy_intelligence.fact_extraction.rules.repeal_statements import RepealStatement
 from app.policy_intelligence.fact_extraction.values import match_date, normalize_title
 from app.policy_intelligence.models import EffectModality, Evidence
 
 _NOTE = re.compile(r"[（(](?P<n>[^（）()]{1,80})[）)]")
+_DAY = re.compile(written_day("q"))
+_GOVERNING = re.compile(r"\s*(?:自|从|于)?\s*")  # what may open a clause before its date
+_TITLED = re.compile(r"《(?P<t>[^《》]+)》")
+_NEAR = 400  # how far back a repeal looks for the date it shares
 _MAX_WRAPPED_LINES = 4
 
 
@@ -81,7 +93,7 @@ def repeal_timing(
     if statement.event:
         event = statement.event.rstrip("，, \u3000")
         return _named_moment(ctx, facts, event) or RepealTiming()
-    return _moment_before(ctx, facts, statement)
+    return _shared_moment(ctx, facts, statement) or _moment_before(ctx, facts, statement)
 
 
 def _worded(
@@ -122,6 +134,109 @@ def _is_report(ctx: ExtractionContext) -> bool:
     return ctx.kind == "interpretation" or bool(
         _INTERPRETATION.search(f"{ctx.title}|{ctx.text[:60]}")
     )
+
+
+def _shared_moment(
+    ctx: ExtractionContext, facts: FactView, statement: RepealStatement
+) -> RepealTiming | None:
+    """WP-POL (E1, E6): the date of another document in the clause before this repeal.
+
+    "《B》自2026年1月1日起废止" and then "《A》同时废止": A ends on that day, and not when the
+    document that says so commences. Without "同时" the date may be meant for B alone.
+    """
+
+    text = statement.layout
+    anchor = text.at(statement.anchor)
+    said = text.written[anchor : text.at(statement.finish)]
+    clauses = _clauses_before(ctx, statement)
+    if clauses and (dated := _OTHER_DATED.fullmatch(clauses[-1][1])) is not None:
+        start, clause = clauses[-1]
+        if _is_subject(ctx, dated.group("title")):
+            return None
+        if (day := match_date(dated)) is not None and SHARED_MOMENT.search(said):
+            place = text.place(start, start + len(clause))
+            return RepealTiming(day=day, evidence=(ctx.span(*place),))
+        if dated.group("ends"):
+            return RepealTiming(EffectModality.UNCLEAR)
+    if SHARED_MOMENT.search(said):
+        return _other_day(ctx, facts, statement, clauses)
+    return None
+
+
+def _clauses_before(ctx: ExtractionContext, statement: RepealStatement) -> list[tuple[int, str]]:
+    """The clauses before a repeal, of its sentence and, when it opens one, of the last."""
+
+    text = statement.layout
+    begin, anchor = text.at(statement.opens), text.at(statement.anchor)
+    if _CLAUSE_LABEL.sub("", text.written[begin:anchor]).strip() == "":
+        opened = len(text.written[:begin].rstrip("。；;！!？? \u3000\n"))
+        begin = max(text.written.rfind(mark, 0, opened) for mark in "。；;！!？?\n") + 1
+    found = []
+    for match in _CLAUSE.finditer(text.written, max(begin, anchor - _NEAR), anchor):
+        label = _CLAUSE_LABEL.match(match.group(0))
+        start = match.start() + (label.end() if label else 0)
+        words = text.written[start : match.end()].rstrip("。；;！!？? \u3000\n")
+        blank = len(words) - len(words.lstrip())
+        if words.strip():
+            found.append((start + blank, words.strip()))
+    return found
+
+
+def _other_day(
+    ctx: ExtractionContext,
+    facts: FactView,
+    statement: RepealStatement,
+    clauses: list[tuple[int, str]],
+) -> RepealTiming | None:
+    """What "同时" means after a day other than the commencement of the document.
+
+    That is a later day said of another document, or for "同日" any other day. It is not
+    looked for behind a clause in which the subject itself commences. "自2026年1月1日起适用
+    《B》" gives the day; when its role is not plain, or there are several, none is chosen.
+    """
+
+    effective = facts.get("effective_on")
+    if effective is None:
+        return None
+    days, others = _days_before(ctx, clauses)
+    commenced = effective.value
+    if not (
+        (_same_day(statement) and any(day != commenced for day in days))
+        or (others and any(day > commenced for day in days))
+    ):
+        return None
+    ((day, (start, clause, governs)), *more) = days.items()
+    if more or not governs:
+        return RepealTiming(EffectModality.UNCLEAR)
+    place = statement.layout.place(start, start + len(clause))
+    return RepealTiming(day=day, evidence=(ctx.span(*place),))
+
+
+def _days_before(
+    ctx: ExtractionContext, clauses: list[tuple[int, str]]
+) -> tuple[dict[date, tuple[int, str, bool]], bool]:
+    """The days in the clauses since the subject commenced, each with its clause and whether
+    it opens that clause, and whether another document is named there."""
+
+    days: dict[date, tuple[int, str, bool]] = {}
+    others = False
+    for start, clause in reversed(clauses):
+        commences = _SELF_COMMENCES.fullmatch(clause)
+        if commences is not None and _is_subject(ctx, commences.group("title")):
+            break
+        titles = _TITLED.finditer(clause)
+        others = others or any(not _is_subject(ctx, title.group("t")) for title in titles)
+        for found in _DAY.finditer(clause):
+            if (day := match_date(found)) is not None:
+                governs = _GOVERNING.fullmatch(clause, 0, found.start()) is not None
+                days[day] = (start, clause, governs)
+    return days, others
+
+
+def _same_day(statement: RepealStatement) -> bool:
+    text = statement.layout
+    said = text.written[text.at(statement.anchor) : text.at(statement.finish)]
+    return SAME_DAY.search(said) is not None
 
 
 def _moment_before(
