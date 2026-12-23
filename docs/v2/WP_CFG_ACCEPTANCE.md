@@ -14,3 +14,5 @@
 环境变量前缀为 ODIRAG_。CLAIM_VERIFICATION、NLI、ADAPTIVE_RETRIEVAL、POLICY_ENRICHMENT 的 _MODE 接受 off、shadow、enforce。UNTRUSTED_CONTENT_MODE 保留 observe 拼法。字段和硬上限见 [CapabilitySettings](../../backend/app/capabilities.py)，NLI 非 off 时须指定模型。五项默认都关闭，既有词法门、证据门和限流不变。
 
 每个 enforce 仅可在 staging 配置，须有本项 _ACCEPTANCE_ID。首字符为 ASCII 字母或数字，总长最多 96，后续可用字母数字、点、下划线、冒号和短横线。这里只校验引用格式，签署和记录真实性仍需按实施计划核对。四项新能力尚未接线，运行时拒绝其 enforce，shadow 只记录请求档位，不执行推理或调用供应商。旧的不可信内容 enforce 增加环境和记录校验。上线前须检查原有环境变量，回滚时先降档再重启，启动日志 capability_configuration 只记录环境与请求档位。
+
+未配置的可选环境变量应删除整行。留空仍表示提供了值，`ODIRAG_*_ACCEPTANCE_ID`、`ODIRAG_NLI_MODEL` 和 `ODIRAG_POLICY_ENRICHMENT_AS_OF` 即使在 off 档也会校验格式。开发、测试和生产环境均不能配置 enforce。

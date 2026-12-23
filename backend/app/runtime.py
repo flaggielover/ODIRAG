@@ -69,9 +69,9 @@ class ApplicationRuntime:
     embedding_spec: EmbeddingSpec | None = None
     untrusted_content_policy: UntrustedContentPolicy | None = None
     chunking_signature: str | None = None
+    requested_capability_modes: dict[str, str] = field(default_factory=dict)
     # Serialises read-build-swap-save of the in-process BM25 index, so a
     # rebuild that read the database earlier cannot replace a newer index.
-    requested_capability_modes: dict[str, str] = field(default_factory=dict)
     bm25_rebuild_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     def retrieval_engine(self) -> RetrievalEngine:
