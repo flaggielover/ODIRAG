@@ -19,13 +19,15 @@ from .test_evaluation_reproducibility import _index_documents, _questions
 
 
 @asynccontextmanager
-async def broken_cache(mode, *, commands_ready=None):
+async def broken_cache(mode, *, commands_ready=None, peer_ready=None):
     commands = 0
     accepted = []
 
     async def peer(reader, writer):
         nonlocal commands
         accepted.append(writer)
+        if peer_ready is not None:
+            peer_ready.set()
         try:
             # redis-py serializes connection setup under the pool lock.
             # Acknowledge CLIENT SETINFO so *each* request reaches its
@@ -71,15 +73,23 @@ async def broken_cache(mode, *, commands_ready=None):
 
 @pytest.mark.parametrize("stage", ["handshake", "silent"])
 async def test_silent_cache_has_a_deadline(stage):
-    async with broken_cache(stage) as (cache, accepted):
-        for operation in (
+    peer_ready = asyncio.Event()
+    async with broken_cache(stage, peer_ready=peer_ready) as (cache, accepted):
+        operations = (
             lambda: cache.get("k"),
             lambda: cache.get_many(["k"]),
             lambda: cache.set("k", [1.0]),
             lambda: cache.set_many([("k", [1.0])]),
-        ):
-            with pytest.raises(ProviderUnavailableError):
-                await asyncio.wait_for(operation(), 1.5)
+        )
+        for expected, operation in enumerate(operations, 1):
+            peer_ready.clear()
+            # Client expiry can run before the peer callback for that socket.
+            # Require both observations within the original per-call limit.
+            async with asyncio.timeout(1.5):
+                with pytest.raises(ProviderUnavailableError):
+                    await operation()
+                await peer_ready.wait()
+            assert len(accepted) == expected
         assert len(accepted) == 4
 
 
