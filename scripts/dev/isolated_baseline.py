@@ -1,0 +1,225 @@
+"""Rebuild the frozen public baseline in two disposable, disconnected containers."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+REVISION = "fab6325940570ae47ec3043e5a374ef3f6147010"
+DEMO = "data/evaluation/demo_benchmark.yaml"
+CONFIG = "data/experiments/chunk_600_vs_800.yaml"
+SUITES = ("dev_v1", "codex_a", "dev_r2", "codex_b", "dev_r3", "dev_r4")
+LATENCY = ("p50_latency_ms", "p95_latency_ms")
+ROOT = Path(__file__).resolve().parents[2] if "__file__" in globals() else Path.cwd()
+
+
+def digest(value):
+    return hashlib.sha256(
+        json.dumps(value, sort_keys=True, allow_nan=False).encode()
+    ).hexdigest()
+
+
+def frozen(path):
+    return subprocess.check_output(
+        ["git", "show", f"{REVISION}:{path}"], cwd=ROOT
+    ).decode()
+
+
+def outcomes(report):
+    return {
+        key: {
+            "metrics": {
+                k: v for k, v in report[key]["metrics"].items() if k not in LATENCY
+            },
+            "cases": report[key]["cases"],
+        }
+        for key in ("baseline", "candidate")
+    }
+
+
+def inside():
+    data = json.load(sys.stdin)
+    os.chdir("/app")
+    for path, content in data["inputs"].items():
+        dest = Path(path)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(content, encoding="utf-8")
+    for path, expected in data["files"].items():
+        if hashlib.sha256(Path(path).read_bytes()).hexdigest() != expected:
+            raise ValueError(f"image mismatch: {path}")
+    from app.config import Settings
+
+    config = Settings(_env_file=None)
+    if config.untrusted_content_mode != "off" or config.answer_shadow_verifiers:
+        raise ValueError("baseline capability enabled")
+    scores = {}
+    for path in data["suites"]:
+        raw = subprocess.check_output(
+            [sys.executable, "scripts/eval/policy_semantics_score.py", path, "--json"]
+        )
+        scores[path] = json.loads(raw)["summary"]["total"]
+    if sum(s["passed"] for s in scores.values()) != 396:
+        raise ValueError("fixed regression changed")
+    subprocess.run(
+        [
+            sys.executable,
+            "scripts/run_experiment.py",
+            "--config",
+            CONFIG,
+            "--output-directory",
+            "/app/data/results",
+        ],
+        check=True,
+        stdout=sys.stderr,
+    )
+    report = json.loads(Path("data/results/experiment.json").read_text())
+    print(json.dumps({"fixed": scores, "experiment": report}, allow_nan=False))
+
+
+def compare(runs):
+    first, second = runs
+    if first["fixed"] != second["fixed"] or outcomes(first["experiment"]) != outcomes(
+        second["experiment"]
+    ):
+        raise ValueError("non-timing results differ")
+    return digest([first["fixed"], outcomes(first["experiment"])])
+
+
+def verify(manifest, reference):
+    for key in (
+        "revision",
+        "image",
+        "config_hash",
+        "source_hash",
+        "corpus_generation",
+        "result_hash",
+        "runner_sha256",
+    ):
+        if manifest[key] != reference[key]:
+            raise ValueError(f"baseline differs: {key}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--reference", type=Path, help="require exact identity with a prior run"
+    )
+    parser.add_argument("image")
+    parser.add_argument("output", type=Path)
+    args = parser.parse_args()
+    docker = os.getenv("BASELINE_DOCKER", "docker")
+    info = json.loads(
+        subprocess.check_output([docker, "image", "inspect", args.image])
+    )[0]
+    if info["Config"]["Labels"]["org.opencontainers.image.revision"] != REVISION:
+        raise ValueError("unexpected image revision")
+    suites = [
+        f"data/evaluation/v2/policy_intelligence/pi2_semantic_{k}.jsonl" for k in SUITES
+    ]
+    inputs = {p: frozen(p) for p in [DEMO, CONFIG, *suites]}
+    names = subprocess.check_output(
+        [
+            "git",
+            "ls-tree",
+            "-r",
+            "--name-only",
+            REVISION,
+            "--",
+            "backend/app",
+            "config",
+            "backend/requirements.lock",
+            "scripts/run_experiment.py",
+            "scripts/eval/policy_semantics_score.py",
+        ],
+        cwd=ROOT,
+        text=True,
+    ).splitlines()
+    files = {path: hashlib.sha256(frozen(path).encode()).hexdigest() for path in names}
+    payload = json.dumps(dict(inputs=inputs, suites=suites, files=files))
+    if any(
+        k.split("=")[0].startswith("ODIRAG_")
+        and not k.startswith("ODIRAG_SOURCE_REVISION=")
+        for k in info["Config"]["Env"]
+    ):
+        raise ValueError("unexpected baked-in ODIRAG configuration")
+    args.output.mkdir(parents=True, exist_ok=False)
+    script = Path(__file__).read_text()
+    settings = {
+        "environment": "test",
+        "embedding_provider": "deterministic",
+        "embedding_cache_provider": "memory",
+        "vector_store_provider": "memory",
+        "rerank_provider": "deterministic",
+        "answer_provider": "extractive",
+        "untrusted_content_mode": "off",
+        "answer_shadow_verifiers": "[]",
+    }
+    env = [
+        part
+        for key, value in settings.items()
+        for part in ("-e", f"ODIRAG_{key.upper()}={value}")
+    ]
+    runs = []
+    for i in (1, 2):
+        raw = subprocess.check_output(
+            [
+                docker,
+                "run",
+                "--rm",
+                "-i",
+                "--network=none",
+                "--tmpfs=/app/backend/.test-data:rw,nosuid,nodev,noexec,size=128m,uid=10001,gid=10001",
+                "--cap-drop=ALL",
+                "--no-healthcheck",
+                "--security-opt=no-new-privileges",
+                "--entrypoint=python",
+                *env,
+                info["Id"],
+                "-c",
+                script,
+                "inside",
+            ],
+            input=payload,
+            text=True,
+            timeout=240,
+        )
+        (args.output / f"run-{i}.json").write_text(raw)
+        runs.append(json.loads(raw))
+    snapshot = {
+        "settings": settings,
+        "experiment": inputs[CONFIG],
+        "config_files": {k: v for k, v in files.items() if k.startswith("config/")},
+    }
+    manifest = {
+        "revision": REVISION,
+        "image": info["Id"],
+        "configuration": snapshot,
+        "config_hash": digest(snapshot),
+        "corpus_generation": digest(inputs),
+        "source_hash": digest(files),
+        "result_hash": compare(runs),
+        "runner_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+        "latency_ms": [
+            {
+                k: [r["experiment"][k]["metrics"][m] for m in LATENCY]
+                for k in ("baseline", "candidate")
+            }
+            for r in runs
+        ],
+        "regression_flags": [r["experiment"]["has_regression"] for r in runs],
+    }
+    (args.output / "manifest.json").write_text(
+        json.dumps(manifest, indent=2, sort_keys=True) + "\n"
+    )
+
+    if args.reference:
+        verify(manifest, json.loads(args.reference.read_text()))
+
+
+if __name__ == "__main__":
+    inside() if "__file__" not in globals() else main()
