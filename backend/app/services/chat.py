@@ -10,6 +10,7 @@ from typing import Any
 
 import structlog
 
+from app.capability_trace import with_capabilities
 from app.llm import AnswerResult, LLMOrchestrator
 from app.metrics import MetricsRecorder, classify_error, provider_label
 from app.models import QueryTrace
@@ -131,6 +132,7 @@ class ChatService:
         shadow_verifiers: Sequence[AnswerVerifier] = (),
         shadow_timeout_seconds: float = 0.25,
         untrusted_content: UntrustedContentPolicy | None = None,
+        capability_modes: dict[str, str] | None = None,
     ) -> None:
         self.repository = repository
         self.router = router
@@ -150,6 +152,7 @@ class ChatService:
         self.shadow_timeout_seconds = shadow_timeout_seconds
         # Off unless configured: production prompts and answers are unchanged.
         self.untrusted_content = untrusted_content
+        self.capability_modes = capability_modes
 
     async def answer(
         self,
@@ -511,6 +514,34 @@ class ChatService:
             selected_context_chunk_ids=tuple(citation.chunk_id for citation in selected),
         )
 
+    def _screen_context(
+        self,
+        policy: UntrustedContentPolicy,
+        hits: list[RetrievalHit],
+        state: _RequestState,
+    ) -> ContextScreening:
+        items = [(hit.chunk_id, f"{hit.title}\n{hit.content}") for hit in hits]
+        modes = self.capability_modes
+        started = perf_counter() if modes is not None else None
+        try:
+            screening = policy.screen(items)
+        except Exception as exc:
+            if started is not None:
+                state.untrusted_content = {
+                    "mode": (modes or {}).get("untrusted_content", "off"),
+                    "error": "timeout" if isinstance(exc, TimeoutError) else "exception",
+                    "elapsed_ms": _elapsed_ms(started),
+                    "input_chars": sum(len(text) for _, text in items),
+                }
+            raise
+        state.untrusted_content = screening.as_dict()
+        if started is not None:
+            state.untrusted_content.update(
+                elapsed_ms=_elapsed_ms(started),
+                input_chars=sum(len(text) for _, text in items),
+            )
+        return screening
+
     async def _grounded_answer(
         self,
         query: str,
@@ -531,10 +562,7 @@ class ChatService:
         screening: ContextScreening | None = None
         generation_prompt = self.prompt
         if policy is not None and policy.active:
-            screening = policy.screen(
-                [(hit.chunk_id, f"{hit.title}\n{hit.content}") for hit in eligible_hits]
-            )
-            state.untrusted_content = screening.as_dict()
+            screening = self._screen_context(policy, eligible_hits, state)
             quarantined = set(screening.quarantined_chunk_ids)
             if quarantined:
                 eligible_hits = [hit for hit in eligible_hits if hit.chunk_id not in quarantined]
@@ -807,7 +835,13 @@ class ChatService:
                 failure_category=result.failure_category,
                 failure_reason=result.failure_reason,
                 request_id=result.request_id,
-                stage_status_json=result.stage_status,
+                stage_status_json=with_capabilities(
+                    result.stage_status,
+                    self.capability_modes,
+                    self.recorder,
+                    result.untrusted_content,
+                    result.shadow_verification,
+                ),
             )
         )
         await self.repository.commit()
@@ -891,7 +925,13 @@ class ChatService:
                     ),
                     failure_reason=stages.terminal_reason,
                     request_id=request_id,
-                    stage_status_json=stages.as_dict(),
+                    stage_status_json=with_capabilities(
+                        stages.as_dict(),
+                        self.capability_modes,
+                        self.recorder,
+                        state.untrusted_content,
+                        None,
+                    ),
                 )
             )
             await self.repository.commit()
@@ -958,7 +998,11 @@ class ChatService:
             }
         )
         if result.untrusted_content is not None:
-            payload["untrusted_content"] = result.untrusted_content
+            payload["untrusted_content"] = {
+                key: value
+                for key, value in result.untrusted_content.items()
+                if key not in ("elapsed_ms", "input_chars")
+            }
         return payload
 
 

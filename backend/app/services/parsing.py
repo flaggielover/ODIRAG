@@ -58,57 +58,12 @@ class ParsingService:
         filename = _filename(attachment)
         attachment.file_type = _file_type(filename, attachment.mime_type)
         if attachment.parsed_text and attachment.parsed_text.strip() and not attachment.local_path:
-            if (
-                not force
-                and attachment.parse_status == "parsed"
-                and attachment.parser == "upstream_extracted_text"
-                and attachment.parser_version == _UPSTREAM_PARSER_VERSION
-                and not attachment.requires_ocr
-            ):
-                return ParsedArtifact(
-                    text=attachment.parsed_text,
-                    metadata={
-                        "parser": attachment.parser,
-                        "parser_version": attachment.parser_version,
-                    },
-                )
-            attachment.parse_attempted_at = datetime.now(UTC)
-            attachment.parsed_text = clean_text(attachment.parsed_text)
-            attachment.extracted_text_length = len(attachment.parsed_text)
-            attachment.parser = "upstream_extracted_text"
-            attachment.parser_version = _UPSTREAM_PARSER_VERSION
-            attachment.extraction_method = attachment.extraction_method or "upstream_extracted_text"
-            if attachment.requires_ocr:
-                attachment.ocr_status = "failed"
-                attachment.ocr_provider = None
-                attachment.ocr_version = None
-                attachment.ocr_page_count = 0
-                attachment.ocr_text_length = 0
-                attachment.ocr_latency_ms = 0
-                self._mark_failure(
-                    attachment,
-                    status="failed",
-                    error_code="OCR_PROVIDER_UNAVAILABLE",
-                    retryable=False,
-                    message="attachment requires OCR but no OCR provider is configured",
-                )
-                await self.repository.commit()
-                raise ValueError("attachment requires OCR but no OCR provider is configured")
-            attachment.parse_status = "parsed"
-            _reset_ocr_audit(attachment)
-            attachment.error_code = None
-            attachment.retryable = False
-            attachment.error_message = None
-            attachment.processed_at = datetime.now(UTC)
-            await self.repository.commit()
-            return ParsedArtifact(
-                text=attachment.parsed_text,
-                requires_ocr=attachment.requires_ocr,
-                metadata={
-                    "parser": attachment.parser,
-                    "parser_version": attachment.parser_version,
-                },
-            )
+            return await self._parse_upstream(attachment, force)
+        parser = await self._select_parser(attachment, filename)
+        path = await self._local_path(attachment)
+        return await self._parse_local(attachment, filename, path, parser, force)
+
+    async def _select_parser(self, attachment: Attachment, filename: str) -> Parser | None:
         if not Path(filename).suffix:
             attachment.parse_attempted_at = datetime.now(UTC)
             self._mark_failure(
@@ -141,6 +96,9 @@ class ParsingService:
                 )
                 await self.repository.commit()
                 raise
+        return parser
+
+    async def _local_path(self, attachment: Attachment) -> Path:
         if not attachment.local_path:
             attachment.parse_attempted_at = datetime.now(UTC)
             self._mark_failure(
@@ -164,6 +122,89 @@ class ParsingService:
             )
             await self.repository.commit()
             raise FileNotFoundError(path)
+        return path
+
+    async def _parse_upstream(self, attachment: Attachment, force: bool) -> ParsedArtifact:
+        assert attachment.parsed_text is not None
+        if (
+            not force
+            and attachment.parse_status == "parsed"
+            and attachment.parser == "upstream_extracted_text"
+            and attachment.parser_version == _UPSTREAM_PARSER_VERSION
+            and not attachment.requires_ocr
+        ):
+            return ParsedArtifact(
+                text=attachment.parsed_text,
+                metadata={
+                    "parser": attachment.parser,
+                    "parser_version": attachment.parser_version,
+                },
+            )
+        attachment.parse_attempted_at = datetime.now(UTC)
+        attachment.parsed_text = clean_text(attachment.parsed_text)
+        attachment.extracted_text_length = len(attachment.parsed_text)
+        attachment.parser = "upstream_extracted_text"
+        attachment.parser_version = _UPSTREAM_PARSER_VERSION
+        attachment.extraction_method = attachment.extraction_method or "upstream_extracted_text"
+        if attachment.requires_ocr:
+            attachment.ocr_status = "failed"
+            attachment.ocr_provider = None
+            attachment.ocr_version = None
+            attachment.ocr_page_count = 0
+            attachment.ocr_text_length = 0
+            attachment.ocr_latency_ms = 0
+            self._mark_failure(
+                attachment,
+                status="failed",
+                error_code="OCR_PROVIDER_UNAVAILABLE",
+                retryable=False,
+                message="attachment requires OCR but no OCR provider is configured",
+            )
+            await self.repository.commit()
+            raise ValueError("attachment requires OCR but no OCR provider is configured")
+        attachment.parse_status = "parsed"
+        _reset_ocr_audit(attachment)
+        attachment.error_code = None
+        attachment.retryable = False
+        attachment.error_message = None
+        attachment.processed_at = datetime.now(UTC)
+        await self.repository.commit()
+        return ParsedArtifact(
+            text=attachment.parsed_text,
+            requires_ocr=attachment.requires_ocr,
+            metadata={
+                "parser": attachment.parser,
+                "parser_version": attachment.parser_version,
+            },
+        )
+
+    def _can_reuse(
+        self, attachment: Attachment, content_hash: str, parser: Parser | None, version: str
+    ) -> bool:
+        if (
+            parser is not None
+            and attachment.parser == "ocr"
+            and _parsed_cache_valid(
+                attachment,
+                content_hash=content_hash,
+                parser="ocr",
+                parser_version=_ocr_parser_version(parser),
+                ocr_provider=self.ocr_provider,
+            )
+        ):
+            return True
+        return _parsed_cache_valid(
+            attachment,
+            content_hash=content_hash,
+            parser="ocr" if parser is None else parser.__class__.__name__,
+            parser_version=version,
+            ocr_provider=self.ocr_provider,
+        )
+
+    async def _parse_local(
+        self, attachment: Attachment, filename: str, path: Path, parser: Parser | None, force: bool
+    ) -> ParsedArtifact:
+        requires_ocr_file = parser is None
         attempt_started = False
         try:
             file_size = (await anyio.to_thread.run_sync(path.stat)).st_size
@@ -221,29 +262,11 @@ class ParsingService:
                 )
                 await self.repository.commit()
                 raise ValueError("legacy Office format is unsupported")
-            expected_parser = "ocr" if requires_ocr_file else parser.__class__.__name__
             expected_parser_version = (
                 _ocr_parser_version(parser) if requires_ocr_file else _parser_version(parser)
             )
-            if (
-                not force
-                and not requires_ocr_file
-                and attachment.parser == "ocr"
-                and _parsed_cache_valid(
-                    attachment,
-                    content_hash=content_hash,
-                    parser="ocr",
-                    parser_version=_ocr_parser_version(parser),
-                    ocr_provider=self.ocr_provider,
-                )
-            ):
-                return _cached_artifact(attachment)
-            if not force and _parsed_cache_valid(
-                attachment,
-                content_hash=content_hash,
-                parser=expected_parser,
-                parser_version=expected_parser_version,
-                ocr_provider=self.ocr_provider,
+            if not force and self._can_reuse(
+                attachment, content_hash, parser, expected_parser_version
             ):
                 return _cached_artifact(attachment)
             attempt_started = True
@@ -262,43 +285,7 @@ class ParsingService:
                     parser_version=expected_parser_version,
                 )
             assert parser is not None
-            parsed = parser.parse(content, filename=filename)
-            attachment.parser = parser.__class__.__name__
-            attachment.parser_version = _parser_version(parser)
-            attachment.extraction_method = attachment.file_type or "parser"
-            attachment.parsed_text = (
-                "\f".join(clean_text(page) for page in parsed.pages)
-                if parsed.pages
-                else clean_text(parsed.text)
-            )
-            attachment.extracted_text_length = len(attachment.parsed_text or "")
-            attachment.page_count = len(parsed.pages) or parsed.metadata.get("page_count")
-            attachment.requires_ocr = parsed.requires_ocr
-            if parsed.requires_ocr:
-                return await self._ocr_attachment(
-                    attachment,
-                    content,
-                    filename,
-                    parser_version=_ocr_parser_version(parser),
-                )
-            if not attachment.parsed_text:
-                self._mark_failure(
-                    attachment,
-                    status="failed",
-                    error_code="NO_TEXT_EXTRACTED",
-                    retryable=False,
-                    message="attachment parser produced no text",
-                )
-                await self.repository.commit()
-                raise ValueError("attachment parser produced no text")
-            attachment.parse_status = "parsed"
-            _reset_ocr_audit(attachment)
-            attachment.error_code = None
-            attachment.retryable = False
-            attachment.error_message = None
-            attachment.processed_at = datetime.now(UTC)
-            await self.repository.commit()
-            return parsed
+            return await self._parse_native(attachment, content, filename, parser)
         except Exception:
             if not attempt_started:
                 attachment.parse_attempted_at = datetime.now(UTC)
@@ -313,6 +300,47 @@ class ParsingService:
                 )
             await self.repository.commit()
             raise
+
+    async def _parse_native(
+        self, attachment: Attachment, content: bytes, filename: str, parser: Parser
+    ) -> ParsedArtifact:
+        parsed = parser.parse(content, filename=filename)
+        attachment.parser = parser.__class__.__name__
+        attachment.parser_version = _parser_version(parser)
+        attachment.extraction_method = attachment.file_type or "parser"
+        attachment.parsed_text = (
+            "\f".join(clean_text(page) for page in parsed.pages)
+            if parsed.pages
+            else clean_text(parsed.text)
+        )
+        attachment.extracted_text_length = len(attachment.parsed_text or "")
+        attachment.page_count = len(parsed.pages) or parsed.metadata.get("page_count")
+        attachment.requires_ocr = parsed.requires_ocr
+        if parsed.requires_ocr:
+            return await self._ocr_attachment(
+                attachment,
+                content,
+                filename,
+                parser_version=_ocr_parser_version(parser),
+            )
+        if not attachment.parsed_text:
+            self._mark_failure(
+                attachment,
+                status="failed",
+                error_code="NO_TEXT_EXTRACTED",
+                retryable=False,
+                message="attachment parser produced no text",
+            )
+            await self.repository.commit()
+            raise ValueError("attachment parser produced no text")
+        attachment.parse_status = "parsed"
+        _reset_ocr_audit(attachment)
+        attachment.error_code = None
+        attachment.retryable = False
+        attachment.error_message = None
+        attachment.processed_at = datetime.now(UTC)
+        await self.repository.commit()
+        return parsed
 
     async def _ocr_attachment(
         self,

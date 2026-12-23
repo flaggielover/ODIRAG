@@ -26,7 +26,7 @@ from app.embedding import (
     RemoteEmbeddingProvider,
 )
 from app.llm import CozeAdapter, DirectLLMAdapter, LLMOrchestrator
-from app.metrics import MetricsRecorder
+from app.metrics import MetricsRecorder, MetricsRegistry
 from app.rag import EvidenceSufficiencyGate
 from app.rag.untrusted_content import UntrustedContentMode, UntrustedContentPolicy
 from app.rag.verification import AnswerVerifier, CompositeAnswerVerifier, LexicalAnswerVerifier
@@ -69,6 +69,7 @@ class ApplicationRuntime:
     embedding_spec: EmbeddingSpec | None = None
     untrusted_content_policy: UntrustedContentPolicy | None = None
     chunking_signature: str | None = None
+    requested_capability_modes: dict[str, str] = field(default_factory=dict)
     # Serialises read-build-swap-save of the in-process BM25 index, so a
     # rebuild that read the database earlier cannot replace a newer index.
     bm25_rebuild_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -116,6 +117,10 @@ def build_application_runtime(
     *,
     observability_recorder: MetricsRecorder | None = None,
 ) -> ApplicationRuntime:
+    modes = settings.runtime_modes()
+    if isinstance(observability_recorder, MetricsRegistry):
+        observability_recorder.capabilities.configure(modes)
+    logger.info("capability_configuration", environment=settings.environment, requested=modes)
     chunking_path = resolve_runtime_path(settings.chunking_config_path)
     snapshot_path = resolve_runtime_path(settings.bm25_snapshot_path)
     grounded_prompt_path = resolve_runtime_path(settings.grounded_answer_prompt_path)
@@ -150,6 +155,7 @@ def build_application_runtime(
     bm25_index = _load_bm25(snapshot_path)
     _warn_on_snapshot_drift(bm25_index, snapshot_path, embedding_spec, chunking_signature)
     return ApplicationRuntime(
+        requested_capability_modes=modes,
         embedding_spec=embedding_spec,
         chunking_signature=chunking_signature,
         untrusted_content_policy=_untrusted_content_policy(settings),
