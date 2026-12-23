@@ -44,6 +44,12 @@ _ISSUED = re.compile(
     r"\s*+\d*\s*+(?:了|如下)?\s*+$"
 )
 
+# "2." and "市水务局印发的" before the title of a line, and what closes the line after it
+_LINE_LEAD = re.compile(
+    rf"[\s、，,；;。]*+(?:{words.LABEL}\s*+)?(?:[^《》，,。；\n]{{1,40}}?的)?\s*+"
+)
+_LINE_REST = re.compile(rf"(?:{_AFTER}){_BLANK}(?:[；;。，,、]|\n|$|(?=(?:原|旧)?《))")
+
 
 class Item(Protocol):
     @property
@@ -111,6 +117,20 @@ def only_items(sentence: str) -> bool:
     return 0 < position == len(sentence)
 
 
+def bare_items(masked: str, position: int, items: Iterable[ItemT]) -> list[ItemT]:
+    """The first of ``items`` that stand each on a line without words of its own."""
+
+    found: list[ItemT] = []
+    for item in items:
+        if _LINE_LEAD.fullmatch(masked, position, item.start) is None:
+            break
+        if _LINE_REST.match(masked, item.end) is None:
+            break
+        found.append(item)
+        position = item.end
+    return found
+
+
 def opening(masked: str, first: int) -> Opening:
     """What the words before the first title of a list make of it."""
 
@@ -121,8 +141,15 @@ def opening(masked: str, first: int) -> Opening:
     if group and not lead[group.end() :].strip():
         lead = lead[: group.start()]
     lead = _LEAD_LABEL.sub("", lead).strip()
-    if words.ROLE.search(lead) or words.USED.search(lead) or _ISSUED.search(lead):
+    if (
+        words.ROLE.search(lead)
+        or words.USED.search(lead)
+        or words.GOVERNED.match(lead)
+        or _ISSUED.search(lead)
+    ):
         return Opening.OTHER
+    if lead.endswith("的") and words.APPLIED.search(lead):
+        return Opening.UNKNOWN  # "各单位应当执行省交通厅印发的《A》"
     if words.BARE.fullmatch(lead) or _NEUTRAL.search(lead):
         return Opening.LIST
     return Opening.UNKNOWN

@@ -82,13 +82,13 @@ _ISSUED = re.compile(
 )
 
 # "下列文件" with a title below it stands for the titles of its list
-_KINDS = r"(?:规范性|政策性?|行政)*(?:文件|政策|办法|规定|通知|制度)"
+_KINDS = words.DOCUMENTS
 _TO_ITEMS = rf"(?=[^《。；！？\n]{{0,60}}[：:\n]\n?(?:{words.LABEL})?[^《。；：:\n]{{0,40}}《|《)"
 _GROUP_HEAD = re.compile(
-    rf"(?:(?:下列|以下|如下|下述){words.COUNT}?{_KINDS}|(?:规范性|政策性?|行政)*文件(?=[：:])){_TO_ITEMS}"
+    rf"(?:{words.POINTER}{words.COUNT}?{_KINDS}|(?:规范性|政策性?|行政)*文件(?=[：:])){_TO_ITEMS}"
 )
 _GROUP_WORDS = re.compile(
-    rf"(?:下列|以下|如下|下述)(?P<words>{_NO_EVENT}{_INSIDE}{{1,40}}?的)(?={_KINDS}{_TO_ITEMS})"
+    rf"{words.POINTER}(?P<words>{_NO_EVENT}{_INSIDE}{{1,40}}?的)(?={_KINDS}{_TO_ITEMS})"
 )
 _GROUP_MARK = re.compile(rf"[：:]\n?(?:{words.LABEL})?")
 _AND = re.compile(rf"{_CLOSED}(?:以及|[及和与暨])")

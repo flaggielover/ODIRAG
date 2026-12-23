@@ -20,7 +20,7 @@ from app.policy_intelligence.fact_extraction.patterns import _CONNECTIVE, _MOMEN
 
 _REACH = 14  # as many characters on each side of a line break as the longest word has
 _WORD = re.compile(
-    rf"(?:下列|以下|如下|下述){words.COUNT}?(?:规范性|政策性?|行政)*(?:文件|政策|办法)"
+    rf"{words.POINTER}{words.COUNT}?{words.DOCUMENTS}"
     rf"|{words.PREDICATE.pattern}|{words.LONG_WORDS}|{words.LONG_INTENT}|\d{{4}}年\d{{1,2}}月\d{{1,2}}日(?:起(?!草))?|\d+年|\d+月|\d+日(?:起(?!草))?"
     r"|第[一二三四五六七八九十百零〇\d]+[条款项章节编]|附件|附表|所[列附载]|后附|列明|载明"
     r"|根据|依据|依照|按照|印发|发布|公布|颁布|制定|出台|批准|同意|施行|实施|执行|试行|生效|下列|以下|如下|文件|清单|目录|名单|除外|不在此限|不受此限"

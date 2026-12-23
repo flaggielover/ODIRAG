@@ -82,7 +82,14 @@ OWN_ASPECT = re.compile(
 FUTURE = re.compile(r"将")
 
 # --- arguments ---------------------------------------------------------------------------
-COUNT = r"(?:[\d一二两三四五六七八九十]+\s*+[件份项个部])"
+COUNT = r"(?:[\d一二两三四五六七八九十几数若干多余]+\s*+[件份项个部])"
+# "以下规章", "下列地方性法规": what a list of documents is called. A noun that is not here
+# leaves its list undecided (``_Reader._unread_list``); it is never passed over.
+POINTER = r"(?:下列|以下|如下|下述|下面|这些)"
+DOCUMENTS = (
+    r"(?:(?:现行|相关|有关|配套|内部|地方性?|政府|部门|行政|规范性|政策性?|红头|管理|技术|工作|各类|各项)\s*+)*+"
+    rf"(?:{KIND}|政策措施|制度性?文件|规章制度|规章|法规|文书|公文|章程|守则|纲要|通告|批复)"
+)
 _NOUN = r"(?:规范性|政策性?|行政)?(?:文件|政策|文)"
 GROUP = (
     r"(?:及其[^，,。；《》]{1,12}?(?:文件|细则|规定|办法|政策|附件|通知|公告|意见)|一文"
@@ -90,10 +97,7 @@ GROUP = (
     r"|(?:和|及|以及)其他[^，,。；《》]{1,25}?(?:文件|规定|政策|通知|办法)"
     rf"|等\s*+(?:有关|相关|配套|系列)?\s*+{COUNT}?\s*+{_NOUN}?|{COUNT}\s*+{_NOUN}|{_NOUN}(?![法字]))"
 )
-COLLECTIVE = re.compile(
-    r"(?:下列|以下|如下|下述|附件所列的?|附件中的?|附件)\s*+"
-    rf"{COUNT}?\s*+(?:规范性|政策性?|行政|政策)*(?:文件|政策|办法|规定|通知|制度)"
-)
+COLLECTIVE = re.compile(rf"(?:{POINTER}|附件所列的?|附件中的?|附件)\s*+{COUNT}?\s*+{DOCUMENTS}")
 ANAPHOR = re.compile(
     rf"(?P<all>上述|前述|以上|上列|前列)\s*+{COUNT}?\s*+(?:规范性|政策)*{KIND}"
     rf"|(?P<one>该|此)\s*+{COUNT}?\s*+{KIND}|(?P<old>原|旧)\s*+{KIND}"
@@ -147,9 +151,21 @@ QUESTION = re.compile(r"(?:关于|如何|是否|围绕|讨论|研究)\s*+(?:原)
 # --- what follows ------------------------------------------------------------------------
 ABOUT = re.compile(r"^\s*+(?:所称|所指|适用于|用于|针对|对于?|涉及|包括|规范|规定)")
 # a later clause that goes on speaking of the title ("运行多年" ... "不再沿用")
+_THEN = (
+    r"(?:(?:现已|已经?|也|均|都|现|故|因此|从此|因而|自行|自动|自然|随之|即|届时|同时|应当?|将|予以|宣布|决定"
+    r"|正式|一并|全部|统一|兹|特此)\s*+)*"
+)
+_FROM = (
+    r"(?:(?:自|从|于)\s*+[\d〇零一二三四五六七八九十]{2,4}\s*+年[\d〇零一二三四五六七八九十月日时\s]{0,16}+"
+    r"(?:起|以后|之后|后)?\s*+[，,]?\s*+)"
+)
+# whoever ends it, by whatever: the clause has no subject besides the title before it
+_BY_WHOM = (
+    r"(?:(?:被|由|经|因|依法|到期|期满|届满)[^，,。；《》的\n]{0,40}?"
+    r"|(?!本)[^《》，,。；自从于的\n]{1,20}?(?:政府|委员会|办公[厅室]|[局厅部委署院])(?=决定|宣布|予以|已|将|现|自))"
+)
 GOES_ON = re.compile(
-    r"[，,]\s*+(?:(?:现已|已经?|也|均|都|现|故|因此|从此|因而|自行|自动|自然|随之|即|届时|同时|应当?|将)\s*+)*"
-    rf"(?P<cue>{ENDING.pattern})(?:了)?"
+    rf"[，,]\s*+{_THEN}{_FROM}?{_THEN}{_BY_WHOM}?{_THEN}{_FROM}?{_THEN}(?P<cue>{ENDING.pattern})(?:了)?"
     r"(?:(?:继续)?(?:执行|沿用|施行|实施|使用|适用|采用)|作为[^，。；]{1,20})?(?=\s*+(?:$|[，,。；;]))"
 )
 # "《A》施行前": the title only names a moment
@@ -184,25 +200,39 @@ ACT_DONE = re.compile(r"\s*+(?:的\s*+)?(?:决定|处理|处置)")
 ACT_HANDLED = re.compile(r"(?<=予以)(?:废止|失效)(?:处理|处置)")
 PLAN_NOUN = re.compile(r"的\s*+(?:建议|请示|提案|议案|设想|动议|意见建议|草案)")
 RELATIVE = re.compile(r"\s*+的\s*+(?:原)?\s*+(?=《)")
+# "废止规章目录", "废止的规章": but "废止决定" alone is an act and not what it ends
+_ACT = r"(?:决定|通知|公告|通告|意见|计划|方案|批复)"
+_NAMED = (
+    rf"(?:(?:的)?\s*+{POINTER}\s*+{COUNT}?\s*+|的\s*+{COUNT}?(?!决定|意见|批复)"
+    rf"|{COUNT}?(?!{_ACT}(?!目录|清单|名单)))"
+)
+_LIST_WORD = r"(?:目录|清单|名单)"
 LISTED = re.compile(
-    rf"\s*+(?:的)?\s*+(?:下列|以下|如下|下述)?\s*+{COUNT}?(?:规范性|政策性?|行政)*(?:文件|政策|办法|规定)?\s*+"
-    r"(?:目录|清单|名单|如下|包括|有|为)*\s*+[：:]\s*+"
-    rf"|\s*+(?:的)?(?:下列|以下|如下|下述)?{COUNT}?(?:规范性|政策性?)*文件(?:目录|清单|名单)?[^\S\n]*+[。]?[^\S\n]*+\n\s*+"
+    rf"\s*+(?:{_NAMED}{DOCUMENTS}|(?:的)?\s*+{POINTER}?\s*+{COUNT}?)"
+    rf"\s*+(?:[，,]\s*+(?=具体|分别|包括|如下|{_LIST_WORD}))?(?:具体|分别|如下|包括|有|为|是|{_LIST_WORD})*\s*+[：:]\s*+"
+    rf"|\s*+{_NAMED}{DOCUMENTS}{_LIST_WORD}?[^\S\n]*+[。]?[^\S\n]*+\n\s*+"
 )
 LABEL = (
     r"(?:第[一二三四五六七八九十百零〇\d]+[条款项]|[（(]?[一二三四五六七八九十\d□]+[）)、.．]"
     r"|[①-⑳]|\d{1,3}(?:[^\S\n]+(?=《)|(?=《)|[^\S\n]*$))"
 )
-# what may stand right after a title: a bracket, or the number of the document
+# what may stand right after a title: a bracket, or the number of the document. A short
+# bracket at the head of the next line is the number of the next item
 NOTE = (
-    rf"\s*+[（(]{FILL}*[）)]|[^\S\n]*+[，,]?[^\S\n]*+(?![和及与暨])[一-龥]{{1,12}}\s*+"
+    rf"(?!\s*\n\s*[（(]{FILL}{{1,3}}[）)])\s*+[（(]{FILL}*[）)]|[^\S\n]*+[，,]?[^\S\n]*+(?![和及与暨])[一-龥]{{1,12}}\s*+"
     r"(?:[〔［\[]\s*+\d{4}\s*+[〕］\]]|[（(]□{4}[）)])\s*+(?:第\s*+)?\d{1,4}\s*+号"
 )
 # a title with the brackets and the number after it
 TITLE = re.compile(rf"(?:(?P<former>原(?:来的)?|旧)\s*+)?《(?P<t>{FILL}+)》(?:{NOTE})*")
 ITEM = re.compile(
-    rf"[\s、，,；;。和及与]*(?:{LABEL}\s*+(?!(?<=\n){LABEL})(?P<by>[^《》。；：:！？\n]{{0,40}}?))?(?:原(?:来的)?|旧)?\s*+(?=《)"
+    rf"[\s、，,；;。和及与]*(?:{LABEL}\s*+(?!(?<=\n){LABEL})(?P<by>[^《》。；：:！？\n]{{0,40}}?))?"
+    r"(?P<described>[^《》，,。；：:！？\n]{1,40}?的\s*+)?(?:原(?:来的)?|旧)?\s*+(?=《)"
 )
+POINTING = re.compile(
+    rf"{POINTER}|如下|附后|见附|{_LIST_WORD}$|(?:{PREDICATE.pattern})(?:的[^《》，,。；：:\n]{{2,10}}|{_ACT})$"
+)
+SEEN = re.compile(r"(?:见|参见|详见|引用|引述)$")
+KEPT = re.compile(r"现行|保留|有效|继续|执行|适用|按照|依照|参照|公布|印发|发布|转发|新")
 IN_FORCE = re.compile(
     r"(?:继续|仍然?|依然|长期|保持|现行)\s*+(?:有效|执行|适用|施行|实施)|不受影响|不变"
 )
@@ -242,6 +272,37 @@ BARE = re.compile(
     rf"\s*+(?:{LABEL}\s*+)?(?:经[^，,。；《》]{{1,20}}?(?:研究|批准|同意)\s*+)?(?P<first>{WORDS})"
     rf"(?:(?P<dated>(?:自|从|于)?\s*+{written_day('r')}\s*+起?)\s*+|(?P<event>{_REPEAL_EVENT})\s*+)?"
     rf"(?P<second>{WORDS})"
+)
+# "由省交通厅予以废止", "经清理评估废止": such a clause names nothing else that ends
+NO_SUBJECT = re.compile(
+    rf"\s*+(?:{LABEL}\s*+)?{WORDS}(?:由|被|经过?|因|鉴于|根据|依据|按照?|依照?|为|到期|期满|届满)[^，,。；《》的]{{1,40}}"
+    rf"|\s*+(?!本)[^《》，,。；自从于的\n]{{1,20}}?(?:政府|委员会|办公[厅室]|[局厅部委署院])\s*+{WORDS}{_FROM}?{WORDS}"
+)
+# "废止以下材料" with a colon and "《A》": the noun is not known, the title may still be what ends
+UNREAD_OBJECT = re.compile(
+    rf"\s*+了?[^《》，,。；;：:！？\n]{{0,20}}[：:]\s*+(?:{LABEL}\s*+)?(?:[^《》，,。；;：:！？\n]{{1,40}}?的\s*+)?(?=(?:原(?:来的)?|旧)?\s*+《)"
+)
+# "省交通厅印发的《A》", "我省现行的《A》": the words say which document it is
+DESCRIBED = re.compile(
+    rf"(?P<lead>^|{LABEL}\s*+|[^《》，,。；]*?(?:将|把|对于|对)\s*+)(?P<words>[^《》，,。；：:\n]{{1,40}}?的)\s*+(?:原)?\s*+$"
+)
+APPLIED = re.compile(
+    r"(?:执行|适用|实施|施行|沿用|采用|使用|启用|改用|按照?|依照?|参照|遵照|遵循|根据|依据|贯彻|落实|违反|符合)(?!的|多年|\d|已|以来)"
+)
+# "《A》, 由省交通厅制定的《B》同时废止": 《A》 is left without a word of its own
+LEFT_ALONE = re.compile(
+    r"\s*+(?:[，,、]|以及|[及和与暨])\s*+[^《》，,。；;：:！？\n]{1,40}?的\s*+(?:原)?\s*+"
+)
+# "根据省交通厅印发的《A》": the role of a title stands before the words that describe it
+_GOVERNING = (
+    rf"\s*+(?:{LABEL}\s*+)?{WORDS}(?:为了?|{AGENT})?\s*+(?:继续|严格|全面|认真|切实|仍)*+"
+    r"(?:执行|适用于?|实施|沿用|采用|使用|启用|改用|按照?|依照?|参照|遵照|遵循|根据|依据|贯彻|落实|违反|符合|结合|对照|援引|参考|基于|除了?)"
+)
+GOVERNED = re.compile(rf"{_GOVERNING}(?!的|[后前时])[^《》，,。；：:\n]{{1,40}}?的\s*+(?:原)?\s*+$")
+# "《A》核发的许可证": a noun, and no word that says what became of it
+GRANTED = re.compile(
+    r"\s*+[^，,。；：:《》\n的]{1,20}的\s*+(?![^，,]{0,20}?(?:已|完|了|不|被|经(?!营)|未|无|均|都|正|届|到期|过期|是|为|属|需|应|(?<!许)可|能"
+    rf"|{_ITS_WORDS}))[^，,。；：:《》\n的]{{2,14}}[，,]\s*+"
 )
 # the same before a predicate on one line, so that many lines of such words are read once
 LINE_BARE = BARE.pattern.replace(r"\s*+", r"[^\S\n]*+")

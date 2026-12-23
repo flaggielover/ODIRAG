@@ -1857,3 +1857,280 @@ def test_the_fifth_review_rules_take_no_quadratic_time(piece: str) -> None:
 def test_v3_a_long_text_without_marks_names_no_holder() -> None:
     result = own_status("\n" + "序号 名称 数量 " * 60 + "有效期八年")
     assert result.status is TemporalStatus.UNKNOWN
+
+
+DESCRIPTIONS = [
+    "市水务局印发的",
+    "2015年印发的",
+    "由市水务局牵头制定的",
+    "经市政府批准印发的",
+    "市水务局、市财政局联合印发的",
+    "我市现行的",
+    "此前施行的",
+]
+ENDINGS = [
+    "，自2022年10月1日起废止。",
+    "，于2022年10月1日停止执行。",
+    "，现予废止。",
+    "，同时废止。",
+    "，不再执行。",
+    "，经研究，予以废止。",
+    "\n自2022年10月1日起废止。",
+]
+
+
+@pytest.mark.parametrize("described", DESCRIPTIONS)
+@pytest.mark.parametrize("ending", ENDINGS)
+def test_e1_a_described_title_is_the_subject_after_a_comma(described: str, ending: str) -> None:
+    plain, result = (status(f"{lead}《丁办法》{ending}") for lead in ("", described))
+    assert plain.status is TemporalStatus.REPEALED_PER_STATEMENT
+    assert result.status is TemporalStatus.REPEALED_PER_STATEMENT
+    assert result.evidence
+
+
+@pytest.mark.parametrize("lead", ["根据", "依照", "继续执行", "为贯彻", "自即日起执行"])
+@pytest.mark.parametrize("described", DESCRIPTIONS)
+@pytest.mark.parametrize("then", ["，《戊细则》同时废止。", "，《戊细则》自2022年10月1日起废止。"])
+def test_e2_a_described_basis_is_not_repealed_with_the_next_title(
+    lead: str, described: str, then: str
+) -> None:
+    found = repeals(f"{lead}{described}《丁办法》{then}")
+    assert "戊细则" in found and "丁办法" not in found
+
+
+@pytest.mark.parametrize("described", DESCRIPTIONS)
+def test_e8_an_order_to_apply_in_other_words_is_never_a_plain_repeal(described: str) -> None:
+    result = status(f"各单位应当执行{described}《丁办法》，《戊细则》同时废止。")
+    assert result.status is not TemporalStatus.REPEALED_PER_STATEMENT
+
+
+KINDS_OF_DOCUMENTS = [
+    "规章",
+    "法规",
+    "地方性法规",
+    "政府规章",
+    "行政规范性文件",
+    "技术标准",
+    "规章制度",
+    "管理规程",
+    "红头文件",
+]
+LIST_HEADINGS = [
+    "现废止以下{}：",
+    "以下{}予以废止：",
+    "下列{}，自2022年10月1日起废止：",
+    "决定停止执行下列2件{}：",
+    "废止的{}有：",
+    "废止{}目录",
+    "一、废止的{}",
+    "以下{}现予废止，具体为：",
+]
+LISTS = [
+    "\n1.《丁办法》\n2.《戊细则》。",
+    "\n（一）《丁办法》；\n（二）《戊细则》",
+    "\n（一）市水务局印发的《丁办法》\n（二）《戊细则》",
+    "\n市水务局印发的《丁办法》\n《戊细则》",
+]
+
+
+@pytest.mark.parametrize("kind", ["文件", *KINDS_OF_DOCUMENTS])
+@pytest.mark.parametrize("heading", LIST_HEADINGS)
+@pytest.mark.parametrize("items", LISTS)
+def test_e1_a_list_is_read_whatever_its_documents_are_called(
+    kind: str, heading: str, items: str
+) -> None:
+    found = repeals(heading.format(kind) + items)
+    assert {"丁办法", "戊细则"} <= set(found)
+    result = status(heading.format(kind) + items)
+    assert result.status is TemporalStatus.REPEALED_PER_STATEMENT
+
+
+@pytest.mark.parametrize("kind", ["材料", "文档", "东西", "附件"])
+@pytest.mark.parametrize("heading", ["现废止以下{}：", "决定停止执行以下{}：", "以下{}予以废止："])
+@pytest.mark.parametrize(
+    "items", [*LISTS, "《丁办法》、《戊细则》。", "原《丁办法》、《戊细则》。"]
+)
+def test_e8_a_list_under_a_noun_that_is_not_known_is_not_passed_over(
+    kind: str, heading: str, items: str
+) -> None:
+    result = status(heading.format(kind) + items)
+    assert result.status is TemporalStatus.REPEAL_UNRESOLVED
+    assert any("《丁办法》" in item.quote for item in result.evidence)
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "《丁办法》试行多年，由市水务局予以废止。",
+        "《丁办法》，由市水务局牵头制定的《戊细则》同时废止。",
+        "《丁办法》，适用于城区的《戊细则》同时废止。",
+        "市水务局印发的《丁办法》已不适应需要，经清理评估予以废止。",
+    ],
+)
+def test_e8_a_title_left_without_words_of_its_own_is_said(statement: str) -> None:
+    result = status(statement)
+    assert result.status in {
+        TemporalStatus.REPEAL_UNRESOLVED,
+        TemporalStatus.REPEALED_PER_STATEMENT,
+    }
+
+
+@pytest.mark.parametrize("described", ["", *DESCRIPTIONS])
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "{}《丁办法》继续有效，《戊细则》同时废止。",
+        "{}《丁办法》核发的许可证，自2022年10月1日起废止。",
+        "{}《丁办法》设立的临时站点，同时废止。",
+        "{}《丁办法》不予废止。",
+        "{}《丁办法》，不得擅自废止。",
+        "违反{}《丁办法》的，许可证予以废止。",
+        "{}《丁办法》自2022年10月1日起施行，《戊细则》同时废止。",
+        "现将{}《丁办法》印发给你们。旧版许可证同时废止。",
+    ],
+)
+def test_e2_what_ends_is_something_else_than_the_described_title(
+    described: str, statement: str
+) -> None:
+    result = status(statement.format(described))
+    assert result.status is TemporalStatus.EFFECTIVE_NO_END_STATED
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "以下规章继续有效：\n1.《丁办法》\n2.《戊细则》",
+        "以下规章不予废止：\n1.《丁办法》\n2.《戊细则》",
+        "请按以下规章执行：\n1.《丁办法》\n现废止以下规章：\n1.《戊细则》",
+        "废止工作依据以下规章开展：\n1.《丁办法》\n2.《戊细则》",
+        "临时措施终止后，继续执行以下规章：\n1.《丁办法》\n2.《戊细则》",
+        "清理废止工作结束后，保留以下材料：\n1.《丁办法》\n2.《戊细则》",
+    ],
+)
+def test_e2_a_list_with_another_role_ends_nothing(statement: str) -> None:
+    assert status(statement).status is TemporalStatus.EFFECTIVE_NO_END_STATED
+
+
+@pytest.mark.parametrize(
+    "piece",
+    [
+        "《丁办法》，由市水务局予以废止，",
+        "《丁办法》试行多年，现予废止，",
+        "废止以下材料：《丁办法》，",
+        "《丁办法》，由市水务局制定的",
+        "废止规章目录\n",
+        "以下管理",
+        "《丁办法》核发的许可证，",
+        "，由市水务局",
+        "，市水务局自2022年10月1日起",
+        "《丁办法》（已废止）；",
+        "《丁办法》；予以废止。",
+    ],
+)
+def test_the_sixth_review_rules_take_no_quadratic_time(piece: str) -> None:
+    text = SOURCE + (piece * 12000)[:12000] + "同时废止。"
+    begin = time.perf_counter()
+    record(text, "丙办法", "c")
+    assert time.perf_counter() - begin < 5
+
+
+@pytest.mark.parametrize("kind", ["文件", "规章"])
+@pytest.mark.parametrize("above", ["请按以下{}执行：\n1.《丁办法》", "1.《丁办法》", "《丁办法》"])
+def test_e1_e2_a_list_with_its_own_heading_leaves_the_line_above_alone(
+    kind: str, above: str
+) -> None:
+    text = f"{above.format(kind)}\n现废止以下{kind}：\n1.《戊细则》"
+    assert status(text).status is TemporalStatus.EFFECTIVE_NO_END_STATED
+    found = repeals(text)
+    assert "丁办法" not in found
+    assert found["戊细则"].modality is EffectModality.DEFINITE
+
+
+def test_e8_an_unfinished_line_above_a_list_is_not_passed_over() -> None:
+    result = status("《丁办法》、\n以下文件同时废止：\n1.《戊细则》")
+    assert result.status is not TemporalStatus.EFFECTIVE_NO_END_STATED
+
+
+HANGING_ENDINGS = [
+    "，予以撤销。",
+    "，已被本办法取代。",
+    "，自2022年10月1日起不再作为依据。",
+    "，到期后废止。",
+    "，市水务局决定自2022年10月1日起废止。",
+    "；自2022年10月1日起废止。",
+    "（已废止）。",
+    "（自2022年10月1日起废止）。",
+    "试行多年，予以撤销。",
+]
+
+
+@pytest.mark.parametrize("lead", ["", "市水务局", "原", "现行", "市水务局印发的", "2.", "其中，"])
+@pytest.mark.parametrize("ending", HANGING_ENDINGS)
+def test_e8_an_ending_after_a_pause_is_never_passed_over(lead: str, ending: str) -> None:
+    result = status(f"{lead}《丁办法》{ending}")
+    assert result.status in {
+        TemporalStatus.REPEAL_UNRESOLVED,
+        TemporalStatus.REPEALED_PER_STATEMENT,
+    }
+    assert any("《丁办法》" in item.quote for item in result.evidence)
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "《丁办法》，原许可证予以撤销。",
+        "《丁办法》，由市水务局收回许可证。",
+        "《丁办法》，不予撤销。",
+        "《丁办法》，本办法同时废止。",
+        "《丁办法》的站点，由市水务局撤销。",
+        "《丁办法》规定的站点，已被撤销。",
+        "《丁办法》规定，许可证到期终止。",
+        "《丁办法》施行后，临时站点被撤销。",
+        "违反《丁办法》，由市水务局撤销。",
+        "按照《丁办法》，由市水务局撤销。",
+        "根据《丁办法》；现予废止。",
+        "《丁办法》（未废止）。",
+        "《丁办法》（继续有效，不废止）。",
+        "《丁办法》；同时废止《戊细则》。",
+    ],
+)
+def test_e2_an_ending_after_a_pause_that_is_of_something_else(statement: str) -> None:
+    assert status(statement).status is TemporalStatus.EFFECTIVE_NO_END_STATED
+
+
+@pytest.mark.parametrize(
+    "why", ["已不适应需要，", "运行多年，", "内容已被新规定涵盖，", "经评估，"]
+)
+@pytest.mark.parametrize("lead", ["按照统一部署，", "为优化营商环境，", "根据《己标准》，"])
+def test_e1_e8_a_reason_between_the_title_and_its_end(lead: str, why: str) -> None:
+    result = status(f"{lead}市水务局印发的《丁办法》，{why}现予废止。")
+    assert result.status is not TemporalStatus.EFFECTIVE_NO_END_STATED
+    assert result.evidence
+
+
+def test_e2_what_is_followed_in_order_to_end_something_is_not_the_thing_ended() -> None:
+    result = status("请按照市水务局印发的《丁办法》，予以废止。")
+    assert result.status is not TemporalStatus.REPEALED_PER_STATEMENT
+    result = status("市水务局印发《丁办法》；自2022年10月1日起废止。")
+    assert result.status is TemporalStatus.EFFECTIVE_NO_END_STATED
+
+
+@pytest.mark.parametrize("described", DESCRIPTIONS)
+def test_e6_the_day_a_described_document_commences_is_shared(described: str) -> None:
+    found = repeals(f"{described}《戊细则》自2022年10月1日起施行，《丁办法》同时废止。")["丁办法"]
+    assert found.modality is EffectModality.DEFINITE
+    assert found.effective_from == date(2022, 10, 1)
+
+
+@pytest.mark.parametrize(
+    ("heading", "expected"),
+    [
+        ("废止通告目录", TemporalStatus.REPEALED_PER_STATEMENT),
+        ("废止的通告", TemporalStatus.REPEALED_PER_STATEMENT),
+        ("废止以下通知：", TemporalStatus.REPEALED_PER_STATEMENT),
+        ("废止通知", TemporalStatus.REPEAL_UNRESOLVED),
+        ("废止的决定", TemporalStatus.REPEAL_UNRESOLVED),
+    ],
+)
+def test_e1_an_act_is_not_a_list_of_what_it_ends(heading: str, expected: TemporalStatus) -> None:
+    assert status(f"{heading}\n1.《丁办法》\n2.《戊细则》").status is expected
