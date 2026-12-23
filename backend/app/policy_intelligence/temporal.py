@@ -469,7 +469,7 @@ class PolicyKnowledgeBase:
         when, premises, basis = _repeal_date(relation, source_record)
         if when is None:
             notes.append(f"{name}{_unresolved_reason(relation)}")
-            unresolved.append(relation.evidence)
+            unresolved.extend((relation.evidence, *relation.effective_evidence))
             return None
         if as_of < when:
             notes.append(f"{name}声明废止本文件，自{when.isoformat()}起生效，晚于查询日期")
@@ -568,7 +568,7 @@ def _repeal_date(
     """The day a repeal takes effect, its premises and basis; None when it is not known."""
 
     undecided: tuple[None, tuple[Evidence, ...], FactStatus] = (None, (), FactStatus.UNKNOWN)
-    if relation.modality is EffectModality.REPORTED:
+    if relation.modality in {EffectModality.REPORTED, EffectModality.UNCLEAR}:
         return undecided
     # with the source's own 印发/发布/公布, possibly dated by another of its documents
     event = None if relation.effective_event is None else source.get(relation.effective_event)
@@ -587,6 +587,8 @@ def _repeal_date(
 def _unresolved_reason(relation: PolicyRelation) -> str:
     if relation.modality is EffectModality.REPORTED:
         return "转述本文件已被废止；转述不是废止文件本身，未据此认定"
+    if relation.modality is EffectModality.UNCLEAR:
+        return "有语句提到本文件不再有效，但对象、时间或语气无法确认，未据此认定"
     if relation.modality is EffectModality.CONDITIONAL:
         return f"声明在条件满足后废止本文件（{relation.condition}），条件是否满足未知"
     return "声明废止本文件，但未载明废止或施行日期，无法判断截至该日是否已废止"
@@ -661,8 +663,18 @@ def _own_status(
             effective.evidence + expires.evidence,
             tuple(notes) if expired else (*notes, caveat),
         )
+    return _without_stated_end(record, effective, as_of, notes, caveat)
+
+
+def _without_stated_end(
+    record: PolicyRecord, effective: PolicyFact, as_of: date, notes: list[str], caveat: str
+) -> StatusAssessment:
+    """In effect, and no date is written on which the policy ends."""
+
     if (window := record.get("validity_window")) is not None:
         return _within_nominal_window(record.subject, window, as_of, notes, caveat)
+    if (term := record.get("validity_unattributed")) is not None:
+        return _term_of_unknown_holder(record.subject, effective, term, as_of, notes)
     return StatusAssessment(
         record.subject,
         as_of,
@@ -670,6 +682,21 @@ def _own_status(
         effective.status,
         effective.evidence,
         (*notes, "原文未载明有效期", caveat),
+    )
+
+
+def _term_of_unknown_holder(
+    subject: str, effective: PolicyFact, term: PolicyFact, as_of: date, notes: list[str]
+) -> StatusAssessment:
+    """WP-POL (V3): a term is stated, but whose it is cannot be told."""
+
+    return StatusAssessment(
+        subject,
+        as_of,
+        TemporalStatus.UNKNOWN,
+        FactStatus.UNKNOWN,
+        effective.evidence + term.evidence,
+        (*notes, "文中载有一项期限，但无法确定属于本文件还是其他事物，未据此判断"),
     )
 
 

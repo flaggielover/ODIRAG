@@ -215,11 +215,20 @@ _VERSION = re.compile(
     r"[（(](?P<v>试行|暂行|征求意见稿|\d{4}年(?:修订)?版|修订版|\d{4}年本)[）)]|(?P<w>暂行)"
 )
 _NUM = r"\d{1,3}|[一二两三四五六七八九十]{1,3}"
+# WP-POL (V4): the names a policy gives to its own term; whose term it is: ``terms.py``
+_TERM = r"(?:有效(?:期限?|时间)|(?:试行|执行|施行|实施|适用)(?:期限?|时限))"
+_TERM_NAME = re.compile(_TERM)
 _VALIDITY = re.compile(
-    rf"有效期(?:为|是)?\s*(?:(?P<y>{_NUM})\s*年(?P<half>半)?)?\s*(?:零)?"
-    rf"(?:(?P<m>{_NUM})\s*个(?:月)?)?"
+    rf"(?:{_TERM}\s*(?:暂定|暂)?(?:为|是)?\s*[：:]?\s*(?:(?:自|从)[^，,。；;《》\n]{{1,20}}?起\s*(?:计算)?\s*)?"
+    rf"|(?:试行|有效)(?=\s*(?:{_NUM})\s*(?:年|个月)))"
+    rf"\s*(?:(?P<y>{_NUM})\s*年(?P<half>半)?)?\s*(?:零)?(?:(?P<m>{_NUM})\s*个(?:月)?)?"
 )
-_VALID_UNTIL = re.compile(rf"有效期(?:至|到)\s*{DATE}")
+_VALID_UNTIL = re.compile(
+    rf"(?:{_TERM}|(?:试行|执行|施行|实施|适用|有效))"
+    rf"\s*[，,]?\s*(?:至|到)\s*{DATE}"
+    rf"|(?:自|从)\s*[\d{_CN_DIGIT}十年月日\s]{{8,24}}起?\s*(?:至|到)\s*{date_pattern('u')}\s*止?\s*"
+    r"(?:期间|内)?\s*(?:施行|实施|执行|试行|有效)"
+)
 # PI-2 (S1, S2): the same two statements with a date in any notation, or an end given by an
 # event ("有效期至新规定出台之日止"). What follows shows that the statement ends there:
 # "自2020年起执行新标准" and "有效期至2022年底的证书" are about something else.
@@ -229,7 +238,7 @@ _WRITTEN_EFFECTIVE = re.compile(
     rf"|(?:施行|实施|生效)(?:日期|时间)\s*(?:为|是|：|:)\s*(?P<other>{_WRITTEN_DATE}))"
 )
 _WRITTEN_UNTIL = re.compile(
-    r"有效期限?\s*(?:为|是|：|:)?\s*"
+    rf"{_TERM}\s*(?:为|是|：|:)?\s*"
     rf"(?:{_NUMERAL}\s*年\s*[，,（(]?\s*|(?:自|从)[^，,。；;《》\n]{{1,30}}?(?=至|到|截)"
     rf"|{_WRITTEN_DATE}\s*起?\s*)?"
     r"(?:截至|截止(?:日期)?(?:为|是|到|至|：|:)?|至|到(?!期))\s*"
@@ -289,7 +298,6 @@ _REPEAL = re.compile(
     rf"(?:(?:已经?)?(?:自|从|于){written_day('r')}起?\s*|(?P<event>{_REPEAL_EVENT})\s*)?"
     r"(?:同时|即行|自行|一并|相应)?(?:予以)?(?P<verb>废止|失效|停止执行)"
 )
-_REPEAL_DATE_BEFORE = re.compile(rf"(?:自|从|于){written_day('p')}起?\s*[，,]?\s*(?:原)?$")
 # PI-2 (S3): a clause before the repeal that names a moment ("新系统上线后").
 _MOMENT_CLAUSE = re.compile(rf"^(?P<c>.{{2,}}?(?:{_MOMENT}|届满|期满))$", re.DOTALL)
 # connectives that end like a moment but name none

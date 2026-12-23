@@ -1,8 +1,7 @@
 """WP-POL, first package: the public set frozen with docs/v2/WP_POL_CONTRACT.md.
 
-Only the integrity of the set is checked here. The cases describe behaviour that is not
-implemented yet, so they are scored by ``scripts/eval/policy_semantics_score.py`` and
-become tests together with the implementation.
+Only the integrity of the set is checked here; the cases are scored in
+``test_policy_events.py``.
 """
 
 from __future__ import annotations

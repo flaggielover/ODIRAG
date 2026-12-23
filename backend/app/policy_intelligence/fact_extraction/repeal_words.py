@@ -1,0 +1,199 @@
+"""Word classes and small grammars of repeal statements (WP-POL, E1-E8).
+
+``rules/repeal_statements.py`` reads a sentence as a predicate with its arguments. The
+classes here say what a word contributes (negation, report, intention, timing), so a
+new wording is a new word in one class and not a new sentence pattern. All patterns
+run on text in which titles and brackets are masked, see ``mask``.
+"""
+
+from __future__ import annotations
+
+import re
+
+from app.policy_intelligence.fact_extraction.patterns import _PARTS, _REPEAL_EVENT, written_day
+
+FILL = "□"
+KIND = (
+    r"(?:办法|规定|细则|通知|方案|标准|意见|条例|决定|公告|指南|措施|规范|制度|计划|规划|准则"
+    r"|规则|文件|政策|规程|目录|清单)"
+)
+_APPLY = r"(?:执行|施行|实施|实行|使用|适用)"
+
+# --- predicates ------------------------------------------------------------------------
+# Saying that a whole document is no longer in force (E7).
+PREDICATE = re.compile(
+    rf"废止|废除|作废|失效|停用|(?:停止|终止|不再)(?:继续)?{_APPLY}|终止(?=\s*(?:$|[。；;，,]))"
+    r"|不再(?:有效|生效|具有(?:法律)?效力)|(?:失去|丧失)(?:法律)?效力"
+    r"|(?<=效力)(?:终止|终结|停止|消灭|丧失)"
+    r"|(?<=效力)(?:同时|即行|自行|随之)(?:终止|终结|停止|消灭|丧失)"
+)
+# Anything else that may say so. It never decides a status, it only prevents silence (E8).
+ENDING = re.compile(
+    r"取代|替代|代替|替换|更替|废止|废除|废|作罢|终止|终结|终了|中止|暂停|停止|停用|停办|叫停|退出|为止"
+    r"|撤销|撤消|撤回|取消|收回|吸收|并入|归并|合并|不单独|不复|不再(?=[具作沿保采续延执施适有生使单实继推])|暂缓|告终|告止|结束|届满|期满|到期|过期"
+    r"|失去|丧失|失效|消灭|解除|注销|下线|淘汰|清退|历史使命|寿终|使命(?:已经?)?完成|完成(?:了)?(?:历史)?使命|无效|(?:成为?|归于?|进入)历史|句号|落幕"
+    r"|封存|搁置|(?:不具|没有|无)有?(?:法律)?(?:效力|约束力)|终(?=\s*(?:$|[，,]))|止(?=\s*(?:$|[，,]))"
+)
+
+# --- words between the arguments and the predicate ---------------------------------------
+_PLAIN = (
+    r"同时|即行|自行|自动|一并|一同|相应地|相应|随之|随即|即时|立即|当即|即告|即予|予|即|均|都|全部|全文|整体"
+    r"|一律|也|亦|现|兹|特此|特|正式|予以|宣布|宣告|统一|分别|决定|据此|并|被|其|就此|从即日起|自即日起|即日起"
+)
+_NEGATION = (
+    r"不予|不得|不能|不可|不应|不会|不宜|不必|不是|不同意|不|尚未|并未|从未|未予|未被|未|没有|无需|无须"
+    r"|无权|并非|暂不|暂缓|禁止|严禁|反对|拒绝|避免|防止"
+)
+_REPORT = r"此前已经|此前已|早已|早就|业已|业经|已经|已于|已被|已|曾经|曾"
+_INTENT = (
+    r"拟|建议|(?<![该本此项年度作按照])计划于?|预计|暂定|提议|是否|能否|应否|可否|提请|提出|考虑|酝酿"
+    r"|研究(?=废|停|终|$)|正在研究"
+)
+_OPEN = r"将|应当|应予|应该|应|须|可以|可能|可|有望|届时|适时|逐步|暂时|原则上"
+_RASH = r"擅自|随意|任意|单方面|单方|违规|违法"
+# Longest first and possessive: a run of words is read in one way, in linear time.
+_FIXED = sorted("|".join((_PLAIN, _NEGATION, _REPORT, _OPEN, _RASH)).split("|"), key=len)[::-1]
+WORDS = rf"(?>(?:{_INTENT}|{'|'.join(_FIXED)})\s*)*+"
+NEGATED = re.compile(
+    rf"(?:(?:{_NEGATION})\s*(?:(?:{_PLAIN}|{_OPEN}|{_RASH}|再|得|经)\s*)*|(?:不得|不能|严禁|禁止)以[^，,。；的]{{1,12}})$"
+)
+REPORTED = re.compile(rf"(?:{_REPORT})")
+INTENDED = re.compile(rf"(?:{_INTENT})")
+OPEN = re.compile(rf"(?:{_OPEN}|{_RASH})")
+# "《A》的执行到此为止": what these belong to is the document itself
+OWN_ASPECT = re.compile(
+    r"^\s*的?(?:法律)?(?:效力|约束力|历史使命|使命|执行|施行|实施|适用|有效期限?)"
+)
+FUTURE = re.compile(r"将")
+
+# --- arguments ---------------------------------------------------------------------------
+_COUNT = r"(?:[\d一二两三四五六七八九十]+\s*[件份项个部])"
+_NOUN = r"(?:规范性|政策性?|行政)?(?:文件|政策|文)"
+GROUP = (
+    r"(?:及其[^，,。；《》]{1,12}?(?:文件|细则|规定|办法|政策|附件|通知|公告|意见)|一文"
+    r"|(?:和|及|以及)其他[^，,。；《》]{1,25}?(?:文件|规定|政策|通知|办法)"
+    rf"|等\s*(?:有关|相关|配套|系列)?\s*{_COUNT}?\s*{_NOUN}?|{_COUNT}\s*{_NOUN}|{_NOUN}(?![法字]))"
+)
+COLLECTIVE = re.compile(
+    r"(?:下列|以下|如下|下述|附件所列的?|附件中的?|附件)\s*"
+    rf"{_COUNT}?\s*(?:规范性|政策性?|行政|政策)*(?:文件|政策|办法|规定|通知|制度)"
+)
+ANAPHOR = re.compile(
+    rf"(?P<all>上述|前述|以上|上列|前列)\s*{_COUNT}?\s*(?:规范性|政策)*{KIND}"
+    rf"|(?P<one>该|此)\s*{_COUNT}?\s*{KIND}|(?P<old>原|旧)\s*{KIND}"
+)
+JOINER = re.compile(rf"\s*(?:{GROUP}\s*)?(?:(?:以及|及其|包括|[、，,和及与暨含])\s*)*")
+EXEMPT = re.compile(r"\s*(?:除外|不在此[列限]|继续有效|仍然?有效)")
+PARTIAL_START = re.compile(
+    r"\s*(?:的)?(?:除?第\s*[一二三四五六七八九十百零〇\d]|中|所附|附件|附表|部分|个别|有关|相关)"
+)
+PARTS = (
+    rf"(?:{_PARTS}|第[一二三四五六七八九十百零〇\d]+[章节编]|附[件表]\s*[\d一二三四五六七八九十]*"
+    r"|(?:的)?(?:部分|个别)[^，,。；《》]{0,20}?(?:规定|条款|内容|条文))"
+)
+
+# "《A》" ... predicate
+GAP = re.compile(
+    rf"\s*{GROUP}?\s*(?P<parts>{PARTS})?\s*(?P<carved>除[^《》。；！？，,\n]{{1,60}}?外\s*[，,]?\s*)?"
+    rf"(?:的?(?:法律)?效力\s*)?(?P<first>{WORDS})"
+    rf"(?:(?P<dated>(?:自|从|于)?\s*{written_day('r')}\s*起?)\s*[，,]?\s*|(?P<event>{_REPEAL_EVENT})\s*)?"
+    rf"(?P<second>{WORDS})(?:的?(?:法律)?效力\s*)?"
+)
+# predicate ... "《A》"; ``of`` ends a qualifier: "废止市财政局2015年印发的《A》"
+OBJECT = re.compile(
+    r"\s*(?P<done>了)?\s*(?:原(?:来的?)?\s*)?(?:(?P<of>[^《》，,。；：:！？\n]{1,40}的)\s*)?"
+    r"(?P<body>[^《》，,。；：:！？\n的]{0,24}(?:政府|委员会|办公[厅室]|[局厅部委署院]))?\s*(?:原)?\s*(?=《)"
+)
+# a preposition that gives what follows another role than the one being repealed (E2)
+ROLE = re.compile(
+    r"(?:根据|依据|依照|按照|参照|遵照|遵循|贯彻|落实|结合|对照|违反|符合|援引|参考|基于|以|依|据|按"
+    r"|执行|实施|通过|除|由)\s*(?:原)?$"
+)
+ROLE_INSIDE = re.compile(r"根据|依据|依照|按照|参照|依法")
+# "本细则与《A》同时废止": both end, but the other one is not named by a title
+WITH = re.compile(r"[^《》\s](?:与|同|随)\s*(?:原)?$")
+CAUSE = re.compile(r"(?:鉴于|由于|因为|因|随着)\s*(?:原)?$")
+QUESTION = re.compile(r"(?:关于|如何|是否|围绕|讨论|研究)\s*(?:原)?$")
+
+# --- what follows ------------------------------------------------------------------------
+ABOUT = re.compile(r"^\s*(?:所称|所指|适用于|用于|针对|对于?|涉及|包括|规范|规定)")
+# a later clause that goes on speaking of the title ("运行多年" ... "不再沿用")
+GOES_ON = re.compile(
+    r"[，,]\s*(?:(?:现已|已经?|也|均|都|现|故|因此|从此|因而|自行|自动|自然|随之|即|届时|同时|应当?|将)\s*)*"
+    rf"(?P<cue>{ENDING.pattern})(?:了)?"
+    r"(?:(?:继续)?(?:执行|沿用|施行|实施|使用|适用|采用)|作为[^，。；]{1,20})?(?=\s*(?:$|[，,。；;]))"
+)
+NOT_YET = re.compile(r"\s*(?:之前|以前|前)")
+STOP = re.compile(r"\s*(?:$|[，,。；;！!？?：:、）)\n（(]|并|但|而|且|仅|外)")
+RESTRICTED = re.compile(r"(?:于|对|到)[^，,。；]{1,40}")
+MODIFIER = re.compile(r"[^，,。；《》]{0,30}?的\s*(?!《)[^，,。；《》]")
+ACT_NOUN = re.compile(r"的\s*(?:决定|通知|公告|公示|批复|命令|令|通告)")
+PLAN_NOUN = re.compile(r"的\s*(?:建议|请示|提案|议案|设想|动议|意见建议|草案)")
+RELATIVE = re.compile(r"\s*的\s*(?:原)?\s*(?=《)")
+LISTED = re.compile(
+    r"\s*(?:的)?\s*(?:下列|以下|如下|下述)?\s*(?:规范性|政策性?|行政)*(?:文件|政策|办法|规定)?\s*"
+    r"(?:目录|清单|名单|如下|包括|有|为)*\s*[：:]\s*"
+    r"|\s*(?:的)?(?:下列|以下|如下|下述)?(?:规范性|政策性?)*文件(?:目录|清单|名单)?\s*[。]?\s*\n\s*"
+)
+LABEL = r"(?:第[一二三四五六七八九十百零〇\d]+[条款项]|[（(]?[一二三四五六七八九十\d□]+[）)、.．])"
+ITEM = re.compile(
+    rf"[\s、，,；;。和及与]*(?:{LABEL}\s*(?P<by>[^《》。；：:！？\n]{{0,40}}?))?(?:原(?:来的)?|旧)?\s*(?=《)"
+)
+IN_FORCE = re.compile(
+    r"(?:继续|仍然?|依然|长期|保持|现行)\s*(?:有效|执行|适用|施行|实施)|不受影响|不变"
+)
+
+# --- what stands before a predicate that has its object after it ----------------------------
+AGENT = (
+    rf"(?:本(?:实施)?{KIND}|我[省市县区州局厅委部]"
+    rf"|[^《》，,。；自从于]{{0,30}}?(?:政府|委员会|办公[厅室]|会议|[局厅部委署院会办]))"
+)
+_WHEN = r"(?:(?:自|从|于|在|待|俟)?[^，,。；《》]{1,40}?(?:起|以后|之后|后|时|之际))"
+_ON = r"(?:(?:自|从|于)[\d〇零一二三四五六七八九十年月日\s]{6,24})"
+_UNDER = r"(?:(?:根据|依据|依照|按照|参照|遵照|为落实|落实|贯彻)[^，,。；]{1,60})"
+DATE_BEFORE = re.compile(
+    rf"(?:自|从|于)\s*{written_day('p')}\s*起?\s*[，,]?\s*(?:{AGENT}\s*)?{WORDS}"
+    r"(?:对于|对|将|把)?\s*(?:原)?\s*$"
+)
+# "废止《A》" followed by "自2023年1月1日起生效"
+DATE_AFTER = re.compile(
+    rf"\s*[，,]\s*(?:自|从|于)\s*{written_day('q')}\s*起?\s*(?:正式)?(?:生效|执行|施行|实施)"
+    r"(?=\s*(?:$|[，,。；;\n]))"
+)
+LEAD = re.compile(
+    rf"\s*(?:{LABEL}\s*)?(?:经[^，,。；《》]{{1,30}}?(?:研究|批准|同意|审议|审定)(?:通过)?\s*)?"
+    rf"(?:{_UNDER}|{AGENT}?\s*(?:研究|审议|讨论)?\s*(?:{WORDS})\s*(?:{_WHEN}|{_ON})?|{_WHEN}?\s*{AGENT}?)\s*(?P<words>{WORDS})"
+)
+TAIL_WORDS = re.compile(rf"(?:{WORDS})$")
+BARE = re.compile(
+    rf"\s*(?:{LABEL}\s*)?(?:经[^，,。；《》]{{1,20}}?(?:研究|批准|同意)\s*)?(?P<first>{WORDS})"
+    rf"(?:(?P<dated>(?:自|从|于)?\s*{written_day('r')}\s*起?)\s*|(?P<event>{_REPEAL_EVENT})\s*)?"
+    rf"(?P<second>{WORDS})"
+)
+COMMENCES = re.compile(r"\s*(?:自|从|于)[^，,。；]{1,40}?(?:施行|实施|执行|试行|生效)")
+MOMENT_CLAUSE_END = re.compile(r"(?:后|时|日|起|届满|期满)\s*[，,]\s*$")
+FRAME = re.compile(r"据悉|日前|据了解|据报道|据介绍")
+IF_CLAUSE = re.compile(
+    r"(?P<c>(?:如果?|若(?!干)|一旦|倘若?|假如)[^。；，,《》]{1,40})(?=[，,])|(?P<d>[^。；，,《》]{2,40}的)(?=[，,]\s*$)"
+)
+
+
+def mask(text: str) -> str:
+    """The same length of text with the inside of titles and brackets blanked out."""
+
+    def blank(match: re.Match[str]) -> str:
+        whole = match.group(0)
+        return whole[0] + FILL * (len(whole) - 2) + whole[-1]
+
+    def aside(match: re.Match[str]) -> str:
+        whole = match.group(0)
+        if "《" not in whole or _NICKNAME.search(whole):
+            return blank(match)
+        return f"，{whole[1:-1]}，"  # an aside naming a document reads like any other clause
+
+    return _BRACKET.sub(aside, _TITLE.sub(blank, text))
+
+
+_TITLE = re.compile(r"《[^《》\n]{0,80}《[^《》]{1,80}》[^《》\n]{0,40}》|《[^《》]{1,80}》")
+_NICKNAME = re.compile(r"简称|统称")
+_BRACKET = re.compile(r"[（(][^（）()\n]{0,160}[）)]")

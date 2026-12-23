@@ -15,7 +15,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterator
 
-from app.policy_intelligence.fact_extraction.binding import SubjectBinder
+from app.policy_intelligence.fact_extraction.binding import SubjectBinder, SubjectBinding
 from app.policy_intelligence.fact_extraction.candidates import Candidate, FactView
 from app.policy_intelligence.fact_extraction.context import ExtractionContext
 from app.policy_intelligence.fact_extraction.patterns import (
@@ -24,6 +24,7 @@ from app.policy_intelligence.fact_extraction.patterns import (
     _WRITTEN_EFFECTIVE,
     _WRITTEN_UNTIL,
 )
+from app.policy_intelligence.fact_extraction.terms import owned_terms
 from app.policy_intelligence.fact_extraction.values import match_date, read_written_date
 from app.policy_intelligence.models import EffectModality
 
@@ -32,10 +33,16 @@ def written_dates(ctx: ExtractionContext, facts: FactView) -> list[Candidate]:
     binder = SubjectBinder.of(ctx, facts)
     effective = [
         match
-        for match in _unread(ctx, binder, _EFFECTIVE, _WRITTEN_EFFECTIVE)
-        if ctx.modality(match.end())[0] is EffectModality.DEFINITE
+        for match in _unread(ctx, _EFFECTIVE, _WRITTEN_EFFECTIVE)
+        if binder.is_plainly_subject(match.start())
+        and ctx.modality(match.end())[0] is EffectModality.DEFINITE
     ]
-    until = list(_unread(ctx, binder, _VALID_UNTIL, _WRITTEN_UNTIL))
+    own = {
+        match.start()
+        for match, holder in owned_terms(ctx, binder, _WRITTEN_UNTIL)
+        if holder is SubjectBinding.SELF
+    }
+    until = [match for match in _unread(ctx, _VALID_UNTIL, _WRITTEN_UNTIL) if match.start() in own]
     return [
         _candidate(ctx, name, found)
         for name, found in (
@@ -48,15 +55,14 @@ def written_dates(ctx: ExtractionContext, facts: FactView) -> list[Candidate]:
 
 def _unread(
     ctx: ExtractionContext,
-    binder: SubjectBinder,
     strict: re.Pattern[str],
     written: re.Pattern[str],
 ) -> Iterator[re.Match[str]]:
-    """The subject's statements that the strict pattern does not turn into a date."""
+    """The statements that the strict pattern does not turn into a date."""
 
     read = {match.end() for match in strict.finditer(ctx.text) if match_date(match) is not None}
     for match in written.finditer(ctx.text):
-        if match.end() not in read and binder.is_plainly_subject(match.start()):
+        if match.end() not in read:
             yield match
 
 

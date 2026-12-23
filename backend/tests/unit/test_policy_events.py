@@ -1,0 +1,706 @@
+"""WP-POL, first package (POL-1): repeal events and whose term a period is.
+
+The frozen public set is scored case by case. The lists below are the author's own checks:
+wordings that are not in that set, written while looking for ways to break the rules. They
+show no accuracy on real documents. The contract is docs/v2/WP_POL_CONTRACT.md; all texts
+are synthetic.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+from datetime import date
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+import pytest
+
+from app.policy_intelligence.extraction import PolicyFactExtractor
+from app.policy_intelligence.merge import merge_records
+from app.policy_intelligence.models import EffectModality, PolicyRecord, PolicyRelation, RepealScope
+from app.policy_intelligence.temporal import (
+    CORPUS_CAVEAT,
+    PolicyKnowledgeBase,
+    StatusAssessment,
+    TemporalStatus,
+)
+
+REPO = Path(__file__).resolve().parents[3]
+DEV_SET = REPO / "data/evaluation/v2/policy_intelligence/pol1_dev_v1.jsonl"
+SOURCE = "《丙办法》\n本办法自2021年1月1日起施行。"
+TARGET = "《丁办法》（甲发〔2015〕1号）\n本办法自2015年1月1日起施行。"
+AS_OF = date(2024, 6, 1)
+
+
+def _load_scorer() -> ModuleType:
+    path = REPO / "scripts/eval/policy_semantics_score.py"
+    spec = importlib.util.spec_from_file_location("policy_semantics_score", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+scorer = _load_scorer()
+CASES = [json.loads(line) for line in DEV_SET.read_text(encoding="utf-8").split("\n") if line]
+
+
+def record(text: str, title: str, document_id: str) -> PolicyRecord:
+    return PolicyFactExtractor().extract(document_id, text, title=title)
+
+
+def repeals(statement: str) -> dict[str, PolicyRelation]:
+    relations = record(SOURCE + statement, "丙办法", "c").relations
+    return {item.target_title: item for item in relations if item.kind.value == "repeals"}
+
+
+def status(statement: str, as_of: date = AS_OF) -> StatusAssessment:
+    """《丁办法》, after another document says ``statement``."""
+
+    documents = [record(SOURCE + statement, "丙办法", "c"), record(TARGET, "丁办法", "d")]
+    return PolicyKnowledgeBase(documents).status_as_of("丁办法", as_of)
+
+
+def own_status(statement: str) -> StatusAssessment:
+    """《丁办法》, when its own text goes on with ``statement``."""
+
+    return PolicyKnowledgeBase([record(TARGET + statement, "丁办法", "d")]).status_as_of(
+        "丁办法", AS_OF
+    )
+
+
+@pytest.mark.parametrize("case", CASES, ids=[case["case_id"] for case in CASES])
+def test_the_frozen_public_set(case: dict[str, Any]) -> None:
+    result = scorer.score_case(case)
+    assert result["pass"], result
+
+
+# E1, E2, E5-E7: 《丁办法》 is repealed as a whole
+REPEALED = (
+    "市政府2015年印发了《丁办法》。过渡期已结束。该办法同时废止。",
+    "废止根据省政府要求制定的《丁办法》。",
+    "市政府2015年印发了《丁办法》。该办法同时废止。",
+    "市政府2015年印发了《丁办法》。各单位应做好衔接。该办法同时废止。",
+    "自2022年1月1日起，届时《丁办法》废止。",
+    "下列文件予以废止：1.原来的《丁办法》；2.《戊办法》。",
+    "下列文件予以废止：1.市发展改革委，市财政局印发的《丁办法》；2.《戊办法》。",
+    "《丁办法》（以下简称《原办法》）同时废止。",
+    "《丁办法》及其补充通知同时废止。",
+    "《丁办法》等有关文件同时废止。",
+    "《丁办法》一文同时废止。",
+    "特此废止《丁办法》。",
+    "本办法施行后，《丁办法》即行废止。",
+    "《丁办法》自本办法施行之日起自行失效。",
+    "《丁办法》以及《戊办法》一并停止执行。",
+    "《丁办法》与本办法不一致的，以本办法为准。《丁办法》同时废止。",
+    "本办法自2021年1月1日起施行，《丁办法》同时废止。",
+    "本办法自印发之日起施行，原《丁办法》同时作废。",
+    "市政府决定，废止《丁办法》等3件规范性文件。",
+    "经市政府常务会议研究决定，对《丁办法》等文件予以废止。",
+    "一、废止《丁办法》（甲发〔2015〕1号）。",
+    "一、予以废止的文件\n1.《丁办法》\n2.《戊办法》",
+    "现将《丁办法》《戊办法》宣布废止。",
+    "《丁办法》（甲发〔2015〕1号）《戊办法》（甲发〔2016〕3号）、《己办法》（甲发〔2017〕3号）同时废止。",
+    "废止以下文件：《戊办法》、《丁办法》。",
+    "自本办法施行之日起，下列文件同时废止：（一）《戊办法》；（二）《丁办法》。",
+    "自2022年3月1日起停止执行《丁办法》。",
+    "《丁办法》自即日起不再执行。",
+    "《丁办法》不再有效。",
+    "《丁办法》的效力终止。",
+    "自本办法施行之日起，《丁办法》失去效力。",
+    "我局决定废止《丁办法》。",
+    "本办法施行之日起，《丁办法》即告废止。",
+    "本办法代替《丁办法》，《丁办法》同时废止。",
+    "《丁办法》已不适应工作需要，现予以废止。",
+    "鉴于上位法已修改，决定废止《丁办法》。",
+    "根据《己条例》，决定废止《丁办法》。",
+    "将《丁办法》和《戊办法》一并废止。",
+    "凡与本办法不一致的以本办法为准，《丁办法》停止使用。",
+    "《丁办法》全文废止。",
+    "以下文件自2022年1月1日起废止：\n（一）《戊办法》（甲发〔2016〕3号）\n（二）《丁办法》（甲发〔2015〕1号）",
+    "附件所列《丁办法》等文件同时废止。",
+    "此前印发的《丁办法》同时废止。",
+    "市财政局2015年印发的《丁办法》同时废止。",
+    "《丁办法》同时废止，已受理的申请按原规定办理。",
+    "本办法自2021年1月1日起施行，此前发布的《丁办法》、《戊办法》同时废止。",
+    "《丁办法》（甲发〔2015〕1号）自2022年1月1日起予以废止。",
+    "自2022年1月1日起，《丁办法》不再适用。",
+    "本办法自2021年1月1日起施行。原甲发〔2015〕1号《丁办法》同时废止。",
+    "本办法施行之日，《丁办法》同时废止。",
+    "与此同时，《丁办法》予以废止。",
+    "本办法自印发之日起施行，有效期五年，《丁办法》同时废止。",
+    "决定对下列文件予以废止：《戊办法》（甲发〔2016〕3号）、《丁办法》（甲发〔2015〕1号）。",
+    "市政府决定对以下规范性文件宣布失效：\n一、《戊办法》\n二、《丁办法》",
+    "以下3件文件停止执行：1.市财政局《关于印发〈戊办法〉的通知》；2.《丁办法》；3.《己办法》。",
+    "《戊办法》、《己办法》及《丁办法》均予废止。",
+    "《戊办法》第三条和《丁办法》同时废止。",
+    "特废止《丁办法》，望周知。",
+    "现决定：废止《丁办法》。",
+    "市局研究决定停止执行《丁办法》。",
+    "自2021年1月1日起，《丁办法》、《戊办法》不再执行，请遵照执行。",
+    "《丁办法》自2022年1月1日零时起废止。",
+    "本办法生效后，《丁办法》随即失效。",
+    "《丁办法》等5个文件同时废止。",
+    "本办法自2021年1月1日起施行，《戊办法》和《丁办法》同时废止，但已签订的合同除外。",
+    "废止《戊办法》等文件（含《丁办法》）。",
+    "从2022年1月1日起，《丁办法》作废。",
+    "即日起停止执行《丁办法》。",
+    "经研究，《丁办法》自2022年1月1日起终止执行。",
+    "《丁办法》现予废止。",
+    "《丁办法》现已不符合实际，予以废止。",
+    "决定自2023年1月1日起对《丁办法》予以废止。",
+    "市政府关于公布废止文件的决定：决定废止下列文件。\n1.《丁办法》\n2.《戊办法》",
+    "附件：废止文件目录\n1.《丁办法》\n2.《戊办法》",
+    "决定废止的规范性文件目录：《丁办法》《戊办法》",
+    "废止文件清单如下：\n1. 《戊办法》（甲发〔2016〕3号）\n2. 《丁办法》（甲发〔2015〕1号）",
+    "《戊办法》（甲发〔2016〕3号，2016年3月1日印发）、《丁办法》（甲发〔2015〕1号，2015年1月1日印发）同时废止。",
+    "本办法自2021年1月1日起施行。《丁办法》（甲发〔2015〕1号）\n同时废止。",
+    "原《丁办法》（甲发〔2015〕1号）即行废止。",
+    "《丁办法》、《戊办法》和其他与本办法不一致的规定同时废止。",
+    "《丁办法》及其配套文件同时废止。",
+    "废止《丁办法》及其实施细则。",
+    "《丁办法》等文件不再执行。",
+    "本办法自发布之日起施行，《丁办法》不再实行。",
+    "《丁办法》不再继续执行。",
+    "《丁办法》停止实施。",
+    "《丁办法》停止施行。",
+    "《丁办法》终止实施。",
+    "《丁办法》终止。",
+    "宣布废止《丁办法》。",
+    "特作出如下决定：废止《丁办法》。",
+    "2021年1月1日起，《丁办法》废止。",
+    "《丁办法》于2022年1月1日废止。",
+    "《丁办法》于2022年1月1日起废止。",
+    "《丁办法》将于2022年1月1日废止。",
+    "将于2022年1月1日废止《丁办法》。",
+    "《戊办法》停止执行；《丁办法》一并废止。",
+    "《丁办法》即行停止执行，《戊办法》继续有效。",
+    "自本办法施行之日起，废止《丁办法》，《戊办法》继续有效。",
+    "《戊办法》继续有效，《丁办法》废止。",
+    "《丁办法》自本办法施行之日起不再执行，过渡期内已受理的事项除外。",
+)
+# E4, E8: an ending is stated, but not one that decides the status
+UNRESOLVED = (
+    "据悉，市政府废止《丁办法》。",
+    "市政府已发布废止《丁办法》的决定。",
+    "届时《丁办法》废止。",
+    "已将《丁办法》废止。",
+    "市政府将《丁办法》废止了。",
+    "可以将《丁办法》废止。",
+    "废止《关于印发〈丁办法〉的通知》。",
+    "市政府印发了《丁办法》和《戊办法》。该办法同时废止。",
+    "市政府印发了《丁办法》。原办法同时废止。",
+    "《丁办法》规定的补贴已经发放完毕，现予废止。",
+    "本细则与《丁办法》同时废止。",
+    "本细则随《丁办法》同时废止。",
+    "《丁办法》已于2020年12月31日废止。",
+    "《丁办法》早已失效。",
+    "经批准后，《丁办法》废止。",
+    "新条例出台后，《丁办法》自行废止。",
+    "市政府已废止《丁办法》。",
+    "据报道，《丁办法》被废止。",
+    "《丁办法》退出历史舞台。",
+    "《丁办法》的历史使命已经完成，不再沿用。",
+    "本办法施行后不再沿用《丁办法》。",
+    "以本办法取代《丁办法》。",
+    "《丁办法》寿终正寝。",
+    "《丁办法》到此为止。",
+    "《丁办法》应当废止。",
+    "可以废止《丁办法》。",
+    "《丁办法》暂停执行。",
+    "《丁办法》停止执行三个月。",
+    "因《丁办法》已废止，制定本办法。",
+    "《丁办法》废止后，按本办法执行。",
+    "《丁办法》被本办法所取代。",
+    "《丁办法》自全省统一平台上线之日起废止。",
+    "如上级另有规定，《丁办法》同时废止。",
+    "待新办法印发后，废止《丁办法》。",
+    "《丁办法》已由市政府宣布废止。",
+    "市政府于2020年废止了《丁办法》。",
+    "《丁办法》曾于2018年被宣布失效。",
+    "已废止的《丁办法》不再作为依据。",
+    "目前《丁办法》已失效。",
+    "各部门不再执行《丁办法》的，应当报告。",
+    "《丁办法》同本办法合并实施，不再单独执行。",
+    "《丁办法》完成使命，自行终结。",
+    "《丁办法》并入本办法。",
+    "《丁办法》的效力自2022年起存疑，不再作为执法依据。",
+    "本办法是对《丁办法》的替换。",
+    "用本办法替换《丁办法》。",
+    "从此以后，《丁办法》画上句号。",
+    "《丁办法》无效。",
+    "《丁办法》撤销。",
+    "撤销《丁办法》。",
+    "《丁办法》不再具备约束力。",
+    "《丁办法》第三条废止。《丁办法》退出执行。",
+    "《戊办法》等文件（《丁办法》同时废止另行通知）。",
+    "《丁办法》运行多年，已不再沿用。",
+    "《丁办法》已经市政府批准废止。",
+    "《丁办法》业经废止。",
+    "在国家另有规定前，《丁办法》暂缓执行，届时废止。",
+    "如获批准，废止《丁办法》。",
+    "若新系统上线，《丁办法》同时废止。",
+    "根据市政府通报，《丁办法》已停止执行。",
+    "《丁办法》将被废止。",
+    "《丁办法》有望废止。",
+    "《丁办法》现处于废止状态。",
+    "《丁办法》自然失效。",
+    "《丁办法》过期作废。",
+    "《丁办法》今后不再使用。",
+    "《丁办法》业务由本办法承接，原办法同时废止。",
+)
+# either reading is right, being in force is not
+CAUTIOUS = (
+    "《关于废止〈丁办法〉的决定》自发布之日起施行。",
+    "对原有的《丁办法》作废止处理。",
+    "《丁办法》作废止处理。",
+    "清理结果：《丁办法》，废止；《戊办法》，保留。",
+    "清理结果：废止《丁办法》，保留《戊办法》。",
+)
+# E2-E5: nothing here ends 《丁办法》 as a whole
+IN_FORCE = (
+    "下列文件予以废止：1.《戊办法》；2.继续执行的《丁办法》。",
+    "下列文件予以废止：附件1所列文件。《丁办法》继续有效。",
+    "下列文件予以废止：1.《丁办法》第三条；2.《戊办法》。",
+    "下列文件予以废止：\n1.《戊办法》。\n《丁办法》继续有效。",
+    "下列文件予以废止：\n1.《戊办法》\n《丁办法》继续有效",
+    "废止《丁办法》核发的许可证。",
+    "停止执行《丁办法》规定的收费项目。",
+    "尚未将《丁办法》废止。",
+    "不将《丁办法》废止。",
+    "建议尽快废止《丁办法》。",
+    "拟于2022年1月1日废止《丁办法》。",
+    "计划废止《丁办法》。",
+    "关于废止《丁办法》的建议正在征求意见。",
+    "《丁办法》不废止。",
+    "《丁办法》并未废止。",
+    "不得以任何理由停止执行《丁办法》。",
+    "《丁办法》继续执行，《戊办法》同时废止。",
+    "《丁办法》继续有效，废止《戊办法》。",
+    "《丁办法》第五条同时废止。",
+    "《丁办法》附件2停止使用。",
+    "《丁办法》中关于补贴标准的规定不再执行。",
+    "废止《丁办法》第三条、第五条。",
+    "《戊办法》废止后，按照《丁办法》执行。",
+    "《戊办法》停止执行，改按《丁办法》执行。",
+    "废止《戊办法》，执行《丁办法》。",
+    "按照《丁办法》的规定，废止《戊办法》。",
+    "《丁办法》施行前印发的《戊办法》同时废止。",
+    "自《丁办法》施行之日起，《戊办法》同时废止。",
+    "废止依据《丁办法》制定的《戊办法》。",
+    "依据《丁办法》核发的许可证同时作废。",
+    "按照《丁办法》签订的合同终止。",
+    "《丁办法》规定的审批事项取消。",
+    "取消《丁办法》设定的审批事项。",
+    "违反《丁办法》的，撤销其资格。",
+    "《丁办法》规定的证书到期后应当换发。",
+    "根据《丁办法》，申请期满未提交材料的，终止审核。",
+    "有下列情形之一的，依照《丁办法》取消资格。",
+    "《丁办法》附件所列的《戊办法》同时废止。",
+    "任何部门不得废止《丁办法》。",
+    "《丁办法》仍然有效，不再另行制定办法。",
+    "企业注销的，按照《丁办法》办理。",
+    "《丁办法》适用于已停用的设备。",
+    "除《丁办法》外，其他文件一律废止。",
+    "本办法与《丁办法》同时执行。",
+    "本办法参照《丁办法》制定，《戊办法》同时废止。",
+    "《戊办法》由《丁办法》替代，同时废止《戊办法》。",
+    "下列文件继续有效：《丁办法》。下列文件废止：《戊办法》。",
+    "下列文件予以废止：\n1.《戊办法》\n2.《己办法》\n下列文件继续有效：\n1.《丁办法》",
+    "《丁办法》期满前应当开展评估。",
+    "《丁办法》未被废止，继续有效。",
+    "目前没有废止《丁办法》的计划。",
+    "《丁办法》不得废止。",
+    "暂不废止《丁办法》。",
+    "有意见提出废止《丁办法》，未予采纳。",
+    "市局拟废止《丁办法》。",
+    "市局建议停止执行《丁办法》。",
+    "《丁办法》拟于2023年1月1日废止。",
+    "《丁办法》计划废止。",
+    "《丁办法》部分条款同时废止。",
+    "《丁办法》第二章停止执行。",
+    "《丁办法》有关收费的条款停止执行。",
+    "废止《丁办法》附件1。",
+    "废止《丁办法》中有关收费的规定。",
+    "根据《丁办法》和《己条例》，《戊办法》同时废止。",
+    "为贯彻落实《丁办法》，废止《戊办法》。",
+    "与《丁办法》相抵触的文件一律废止。",
+    "与《丁办法》不一致的，停止执行。",
+    "《戊办法》同时废止，相关事项按《丁办法》办理。",
+    "《戊办法》自《丁办法》施行之日起废止。",
+    "《戊办法》废止，由《丁办法》替代。",
+    "用《丁办法》取代《戊办法》，《戊办法》废止。",
+    "《丁办法》规定的许可证作废。",
+    "按《丁办法》发放的旧证自2022年1月1日起停用。",
+    "企业不再符合《丁办法》规定条件的，取消资格。",
+    "不再符合《丁办法》条件的企业应当退出。",
+    "依照《丁办法》予以撤销、注销的，公告作废。",
+    "因违反《丁办法》被终止合同的，不得申报。",
+    "《丁办法》所附表格停止使用。",
+    "本办法未规定的事项，适用《丁办法》。合同到期后终止。",
+    "《丁办法》继续有效。《戊办法》停止执行。",
+    "列入《丁办法》目录的淘汰设备停止使用。",
+    "停止执行《戊办法》，恢复执行《丁办法》。",
+    "参照《丁办法》第十条终止合作协议。",
+    "申报材料按照《丁办法》提交，逾期作废。",
+    "《丁办法》有效期届满前，各单位应当评估。",
+    "《丁办法》不因《戊办法》废止而失效。",
+    "《丁办法》自2016年1月1日起施行，《戊办法》同时废止。",
+    "《丁办法》已于2015年1月1日起施行，《戊办法》同时废止。",
+    "废止《戊办法》等文件（《丁办法》除外）。",
+    "废止《戊办法》，《丁办法》除外。",
+    "《丁办法》印发后，《戊办法》停止执行。",
+    "清理结果：《戊办法》，废止；《丁办法》，保留。",
+    "不同意废止《丁办法》。",
+    "请各单位就是否废止《丁办法》提出意见。",
+    "目前不考虑废止《丁办法》。",
+    "《丁办法》尚未到期，继续执行。",
+    "防止擅自停止执行《丁办法》。",
+    "《丁办法》长期有效，不因机构改革而失效。",
+    "任何单位和个人不得擅自停止执行《丁办法》。",
+    "我局没有废止《丁办法》。",
+    "建议市政府废止《丁办法》。",
+    "提请市政府审议废止《丁办法》。",
+    "《丁办法》确定的收费项目停止执行。",
+    "《丁办法》确定的收费项目自2022年1月1日起取消。",
+    "《丁办法》附表一同时作废。",
+    "废止《丁办法》附表一。",
+    "《丁办法》除第三条废止外，其余条款继续有效。",
+    "除《丁办法》继续执行外，其余文件一律废止。",
+    "本办法与《丁办法》不一致的，《戊办法》同时废止。",
+    "以《丁办法》为依据制定的《戊办法》同时废止。",
+    "《戊办法》（依据《丁办法》制定）同时废止。",
+    "经《丁办法》批准的项目终止。",
+    "按照《丁办法》取得的资格，自本办法施行之日起失效。",
+    "《丁办法》施行后，《戊办法》自行失效。",
+    "《丁办法》第十条所称证书作废。",
+    "《丁办法》中“三年”修改为“五年”，《戊办法》废止。",
+    "将《丁办法》第三条废止。",
+    "对《丁办法》第三条予以废止。",
+    "《丁办法》规定的过渡期结束后，《戊办法》停止执行。",
+    "企业应当按《丁办法》申报，不再报送纸质材料。",
+    "《丁办法》所称停用，是指设备停止使用。",
+    "有关《丁办法》的执行情况报送完毕后，相关台账销毁，电子版作废。",
+    "已按《丁办法》享受补贴的企业，不再重复享受。",
+    "《丁办法》印发以来，取消审批事项三项。",
+    "《丁办法》明确，违规企业应当退出。",
+)
+# V2, V4: the term of the policy itself, over by 2024
+OWN_TERM = (
+    "许可证由市局核发\n自发布之日起施行，有效期三年。",
+    "市发展改革委\n遵照执行，有效期三年。",
+    "市发展改革委：\n有效期三年。",
+    "许可证由市局核发。各单位遵照执行，有效期三年。",
+    "许可证由市局核发。\n自发布之日起施行，有效期三年。",
+    "许可证由市局核发。请遵照执行。有效期五年。",
+    "各区县人民政府、市有关部门：\n现印发给你们，有效期三年。",
+    "第八章 附则\n第三十条 有效期三年。",
+    "三、实施时间\n有效期三年。",
+    "现下发给你们，有效期三年。",
+    "具体解释工作由市局承担，有效期三年。",
+    "此前规定与本办法不一致的，按本办法执行。有效期三年。",
+    "各县可制定实施细则。有效期三年。",
+    "本市行政区域内适用，有效期三年。",
+    "试点期间，有效期三年。",
+    "试行有效期两年。",
+    "关于印发《丁办法》的通知有效期三年。",
+    "该办法有效期三年。",
+    "本办法有效期限为三年。",
+    "有效期五年。",
+    "本办法由市财政局负责解释，有效期五年。",
+    "本办法有效期自发布之日起五年。",
+    "第三十条 本办法自2015年1月1日起施行，有效期5年。",
+    "本办法试行三年。",
+    "本办法试行期限为三年。",
+    "本办法执行至2019年12月31日。",
+    "本办法有效期截至2019年12月31日。",
+    "本办法施行期限至2019年12月31日。",
+    "自2015年1月1日至2019年12月31日执行。",
+    "本办法由市局负责解释。有效期五年。",
+    "本办法解释权归市局，有效期五年。",
+    "本办法原则上有效期五年。",
+    "本政策有效期五年。",
+    "本办法暂定有效期三年。",
+    "本办法自印发之日起有效期五年。",
+    "本办法（试行）有效期两年。",
+    "本办法实施期限三年。",
+    "本办法有效期5年，由市财政局负责解释。",
+    "证书有效期十年，本办法有效期三年。",
+    "本办法自2015年1月1日起施行，试行期两年。",
+    "本办法自2015年1月1日起试行，试行期限三年。",
+    "本办法自发布之日起施行，有效期至2019年12月31日。",
+    "本办法自2015年1月1日起施行，至2019年12月31日止，有效期五年。",
+    "《丁办法》试行期为一年。",
+    "第二十条 本办法由市财政局会同市科技局负责解释。\n"
+    "第二十一条 本办法自2015年1月1日起施行，有效期5年。",
+    "本办法由市财政局、市科技局按职责分工负责解释，有效期三年。",
+    "本办法适用于全市各类企业，有效期三年。",
+    "本办法共三十条，有效期三年。",
+    "本文有效期三年。",
+    "本文件执行期限为2015年1月1日至2019年12月31日。",
+    "本办法有效期为：三年。",
+    "执行期限三年。",
+    "本办法自2015年1月1日起执行，执行期三年。",
+    "本办法有效期三年，期满自动失效。",
+    "本办法自2015年1月1日起施行，至2019年12月31日止。",
+    "本办法有效期三年，其中第五条规定的补贴有效期一年。",
+    "文件有效期：5年",
+    "本办法的执行期限自2015年1月1日至2019年12月31日。",
+    "本办法自2015年1月1日起施行，《乙办法》同时废止，有效期五年。",
+    "本办法在全市范围内试行三年。",
+    "本办法自公布之日起30日后施行，有效期5年。",
+    "本办法有效期3年（自2015年1月1日至2017年12月31日）。",
+    "本办法试行期一年，试行期满后另行修订。",
+    "本办法有效期为5年。许可证有效期为2年。证书有效期至2030年12月31日。",
+    "《丁办法》自2015年1月1日起施行，有效期三年。",
+    "本规定有效期三年。",
+    "（三）本办法有效期三年。",
+)
+# V1: the term of something else
+OTHER_TERM = (
+    "《戊办法》\n自2015年1月1日起施行，有效期三年。",
+    "许可证有效期三年，期满前可申请延续。",
+    "备案凭证有效期限为二年。",
+    "专家库成员聘期三年。",
+    "第六条 认定证书有效期五年。",
+    "取得的资质，有效期三年。",
+    "企业凭证明申领补贴，证明有效期6个月。",
+    "本办法所指合格证有效期为2年。",
+    "本办法规定的优惠执行期限为三年。",
+    "营业执照有效期限届满的，应当换照。",
+    "通过认定的企业，其资格有效期为三年。",
+    "报名有效期至2016年3月1日。",
+    "项目实施期限为两年。",
+    "申报通知有效期一年。",
+    "认定有效期为三年。",
+    "标准有效期五年。",
+    "贷款期限三年。",
+    "有效期三年的许可证应当年检。",
+    "对有效期五年以上的合同，另行规定。",
+    "第八条 许可证的有效期限为三年，自发证之日起计算。",
+    "许可证有效期自发证之日起三年。",
+    "评审专家资格，有效期三年。",
+    "本办法所称备案证明，是指市局出具的文件，有效期三年。",
+    "市局核发许可证，有效期三年。",
+    "企业取得许可证后，有效期三年。",
+    "申请人应当自受理之日起提交材料，材料有效期三个月。",
+    "证书自颁发之日起生效，有效期三年。",
+    "许可证实行有效期管理，有效期为5年。",
+    "补贴标准试行两年。",
+    "该项目执行至2019年12月31日。",
+    "合同执行至2019年12月31日。",
+    "本办法规定的收费标准执行至2019年12月31日。",
+    "政府采购合同履行期限三年。",
+    "试用期三个月。",
+    "临时许可证有效期至2016年12月31日止。",
+    "检验报告在有效期内的，有效期不少于六个月。",
+    "资格证书有效期满三年的，应当重新申请。",
+    "本办法规定的资格认定有效期为三年。",
+    "依据本办法核发的证书有效期三年。",
+    "本办法附件中的证书有效期三年。",
+    "有效期为三年的证书，期满作废。",
+    "信用等级评价结果，有效期1年。",
+    "投标有效期90天，合同有效期一年。",
+    "入选企业名单有效期三年。",
+    "第十条 许可证的有效期为三年。有效期届满需要延续的，应当提前申请。",
+    "第八条 培训合格证书有效期三年；特种作业证有效期六年。",
+    "持证人应当在有效期三年届满前申请延续。",
+    "对取得许可证的企业，有效期三年内免于检查。",
+    "补助资金执行期限至2019年12月31日。",
+    "本办法规定的认定证书，由市局颁发，有效期三年。",
+    "本办法所称试点，是指在园区试行三年的改革。",
+    "聘任合同有效期限为三年。",
+    "列入名录的企业有效期三年。",
+    "备案有效期五年。",
+    "本办法所列优惠政策有效期三年。",
+    "优惠政策有效期三年。",
+    "优惠政策执行至2019年12月31日。",
+    "公示有效期七个月。",
+    "前款规定的证书有效期三年。",
+    "首次注册有效期三年，延续注册有效期五年。",
+)
+# V3: whose term it is cannot be told
+UNKNOWN_TERM = (
+    "该有效期为三年。",
+    "现将有关事项通知如下。该办法有效期三年。",
+    "补贴资金由市财政承担，有效期三年。",
+    "公示期为7天，有效期三年。",
+    "许可证由市局核发。有效期三年。",
+    "许可证由市局核发。有效期限三年。",
+)
+
+
+@pytest.mark.parametrize("statement", REPEALED)
+def test_e1_e7_a_repeal_is_read_in_any_word_order(statement: str) -> None:
+    result = status(statement)
+    assert result.status is TemporalStatus.REPEALED_PER_STATEMENT
+    assert any(item.document_id == "c" for item in result.evidence)
+
+
+@pytest.mark.parametrize("statement", UNRESOLVED)
+def test_e4_e8_an_ending_that_is_not_decided_is_said_and_quoted(statement: str) -> None:
+    result = status(statement)
+    assert result.status is TemporalStatus.REPEAL_UNRESOLVED
+    assert any(item.document_id == "c" for item in result.evidence)
+    assert not any(CORPUS_CAVEAT in note for note in result.notes)
+
+
+@pytest.mark.parametrize("statement", CAUTIOUS)
+def test_e8_a_doubtful_statement_never_leaves_the_policy_in_force(statement: str) -> None:
+    assert status(statement).status in {
+        TemporalStatus.REPEALED_PER_STATEMENT,
+        TemporalStatus.REPEAL_UNRESOLVED,
+    }
+
+
+@pytest.mark.parametrize("statement", IN_FORCE)
+def test_e2_e5_another_role_a_negation_or_a_part_is_no_repeal(statement: str) -> None:
+    assert status(statement).status is TemporalStatus.EFFECTIVE_NO_END_STATED
+
+
+@pytest.mark.parametrize("statement", OWN_TERM)
+def test_v2_v4_the_term_of_the_policy_itself(statement: str) -> None:
+    assert own_status(statement).status is TemporalStatus.EXPIRED_PER_VALIDITY
+
+
+@pytest.mark.parametrize("statement", OTHER_TERM)
+def test_v1_the_term_of_something_else_is_not_used(statement: str) -> None:
+    assert own_status(statement).status is TemporalStatus.EFFECTIVE_NO_END_STATED
+
+
+@pytest.mark.parametrize("statement", UNKNOWN_TERM)
+def test_v3_a_term_of_unknown_holder_is_quoted_and_not_used(statement: str) -> None:
+    result = own_status(statement)
+    assert result.status is TemporalStatus.UNKNOWN
+    assert any("有效期" in item.quote for item in result.evidence)
+    assert any("无法确定属于本文件还是其他事物" in note for note in result.notes)
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "自2023年1月1日起，废止《丁办法》、《戊办法》，但已批准的项目除外。",
+        "《丁办法》、《戊办法》自2023年1月1日起同时废止，但已批准的项目除外。",
+        "自2023年1月1日起，市政府决定废止《丁办法》和《戊办法》，但已批准的项目除外。",
+    ],
+)
+def test_e1_a_coordination_shares_date_and_exceptions(statement: str) -> None:
+    found = repeals(statement)
+    assert set(found) == {"丁办法", "戊办法"}
+    for item in found.values():
+        assert (item.modality, item.effective_from) == (EffectModality.DEFINITE, date(2023, 1, 1))
+        assert ["已批准的项目除外" in note.quote for note in item.exceptions] == [True]
+    before, on = date(2022, 12, 31), date(2023, 1, 1)
+    assert status(statement, before).status is TemporalStatus.EFFECTIVE_NO_END_STATED
+    assert status(statement, on).status is TemporalStatus.REPEALED_PER_STATEMENT
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "废止《丁办法》，自2023年1月1日起生效。",
+        "决定自2023年1月1日起对《丁办法》予以废止。",
+        "将于2023年1月1日废止《丁办法》。",
+        "下列文件自2023年1月1日起停止执行：\n1.《戊办法》\n2.《丁办法》",
+    ],
+)
+def test_e6_the_date_is_found_on_either_side_and_quoted(statement: str) -> None:
+    assert repeals(statement)["丁办法"].effective_from == date(2023, 1, 1)
+    result = status(statement)
+    assert "2023年1月1日" in " ".join(item.quote for item in result.evidence)
+
+
+def test_e5_a_part_belongs_to_the_title_it_follows() -> None:
+    found = repeals("废止《丁办法》第三条和《戊办法》。")
+    assert (found["丁办法"].scope, found["丁办法"].parts) == (RepealScope.PARTIAL, "第三条")
+    assert found["戊办法"].scope is RepealScope.WHOLE
+    found = repeals("《丁办法》和《戊办法》第三条同时废止。")
+    assert found["丁办法"].scope is RepealScope.WHOLE
+    assert found["戊办法"].scope is RepealScope.PARTIAL
+
+
+@pytest.mark.parametrize(
+    ("statement", "modality", "parts"),
+    [
+        ("关于废止《丁办法》的建议正在征求意见。", EffectModality.PROPOSED, None),
+        ("本办法施行时废止了《丁办法》。", EffectModality.REPORTED, None),
+        ("已废止的《丁办法》不再作为依据。", EffectModality.REPORTED, None),
+        ("废止《丁办法》中有关补贴的规定。", EffectModality.DEFINITE, "中有关补贴的规定"),
+        ("《丁办法》所附表格停止使用。", EffectModality.DEFINITE, "所附表格"),
+        ("《丁办法》中关于补贴的规定停止执行。", EffectModality.DEFINITE, "中关于补贴的规定"),
+    ],
+)
+def test_e4_e5_the_mood_and_the_part_are_kept(
+    statement: str, modality: EffectModality, parts: str | None
+) -> None:
+    found = repeals(statement)["丁办法"]
+    assert (found.modality, found.parts) == (modality, parts)
+
+
+@pytest.mark.parametrize("title", ["关于废止《丁办法》的决定", "关于废止〈丁办法〉的决定"])
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("现予废止，自2022年1月1日起执行。", TemporalStatus.REPEALED_PER_STATEMENT),
+        ("决定废止《丁办法》，自2022年1月1日起执行。", TemporalStatus.REPEALED_PER_STATEMENT),
+        ("决定废止《丁办法》。", TemporalStatus.REPEAL_UNRESOLVED),  # no date at all
+        ("许可证自行作废。", TemporalStatus.EFFECTIVE_NO_END_STATED),
+    ],
+)
+def test_e1_an_act_of_repeal_is_not_the_document_it_repeals(
+    title: str, body: str, expected: TemporalStatus
+) -> None:
+    documents = [record(body, title, "c"), record(TARGET, "丁办法", "d")]
+    result = PolicyKnowledgeBase(documents).status_as_of("丁办法", AS_OF)
+    assert result.status is expected
+
+
+@pytest.mark.parametrize(
+    ("title", "expected"),
+    [
+        ("关于废止〈丁办法〉部分条款的决定", TemporalStatus.EFFECTIVE_NO_END_STATED),
+        ("关于不予废止〈丁办法〉的决定", TemporalStatus.EFFECTIVE_NO_END_STATED),
+        ("关于废止〈丁办法〉的说明", TemporalStatus.EFFECTIVE_NO_END_STATED),
+        ("关于废止〈丁办法〉的决定", TemporalStatus.REPEAL_UNRESOLVED),
+    ],
+)
+def test_e8_the_title_of_an_act_is_not_passed_over(title: str, expected: TemporalStatus) -> None:
+    documents = [record(f"《{title}》\n特此通知。", title, "c"), record(TARGET, "丁办法", "d")]
+    assert PolicyKnowledgeBase(documents).status_as_of("丁办法", AS_OF).status is expected
+
+
+def test_e4_a_draft_proposes_even_what_is_not_understood() -> None:
+    text = "《丙办法（征求意见稿）》\n本办法自2021年1月1日起施行。《丁办法》退出执行。"
+    documents = [record(text, "丙办法（征求意见稿）", "c"), record(TARGET, "丁办法", "d")]
+    result = PolicyKnowledgeBase(documents).status_as_of("丁办法", AS_OF)
+    assert result.status is TemporalStatus.EFFECTIVE_NO_END_STATED
+
+
+def test_e8_a_statement_that_is_clear_elsewhere_decides() -> None:
+    statement = "《丁办法》已完成历史使命。自2023年1月1日起，废止《丁办法》。"
+    assert status(statement).status is TemporalStatus.REPEALED_PER_STATEMENT
+    partial = "《丁办法》第三条废止。《丁办法》退出执行。"
+    assert status(partial).status is TemporalStatus.REPEAL_UNRESOLVED
+
+
+def test_v3_a_term_with_a_clear_holder_in_another_document_is_used() -> None:
+    unclear = record("《丁办法》\n许可证由市局核发。有效期十年。", "丁办法", "a")
+    clear = record(TARGET + "本办法有效期三年。", "丁办法", "b")
+    for documents in ([unclear, clear], [clear, unclear]):
+        merged = merge_records(documents)
+        assert merged.facts["validity_period"].value == {"years": 3, "months": 0}
+
+
+def test_g6_fifty_coordinated_documents_and_a_long_sentence_are_read() -> None:
+    titles = "、".join(f"《第{number}号办法》（甲发〔2015〕{number}号）" for number in range(50))
+    assert len(repeals(f"{titles}同时废止。")) == 50
+    assert len(repeals(f"废止{titles}。")) == 50
+    listed = record(f"{SOURCE}下列文件予以废止：{titles}。", "丙办法", "c").relations
+    assert len(listed) == 50 and max(len(item.evidence.quote) for item in listed) <= 1000
+    filler = "各有关单位应当做好组织实施工作" * 140
+    assert len(filler) > 2000
+    assert list(repeals(f"{filler}，《丁办法》同时废止。")) == ["丁办法"]

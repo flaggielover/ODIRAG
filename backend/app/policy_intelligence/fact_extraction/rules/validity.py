@@ -10,11 +10,16 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 
-from app.policy_intelligence.fact_extraction.binding import SubjectBinder
+from app.policy_intelligence.fact_extraction.binding import SubjectBinder, SubjectBinding
 from app.policy_intelligence.fact_extraction.candidates import Candidate, DatedStatement, FactView
 from app.policy_intelligence.fact_extraction.context import ExtractionContext
-from app.policy_intelligence.fact_extraction.patterns import _VALID_UNTIL, _VALIDITY
+from app.policy_intelligence.fact_extraction.patterns import (
+    _VALID_UNTIL,
+    _VALIDITY,
+    _WRITTEN_UNTIL,
+)
 from app.policy_intelligence.fact_extraction.resolution import settle
+from app.policy_intelligence.fact_extraction.terms import owned_terms
 from app.policy_intelligence.fact_extraction.values import (
     VALIDITY_MARGIN_DAYS,
     add_period_minus_one_day,
@@ -26,13 +31,15 @@ from app.policy_intelligence.models import Evidence, FactStatus, PolicyFact
 
 def validity(ctx: ExtractionContext, facts: FactView) -> list[Candidate]:
     binder = SubjectBinder.of(ctx, facts)
-    candidates = _period(ctx, binder)
+    own, unattributed = _terms(ctx, binder)
+    candidates = _period(ctx, own[_VALIDITY])
+    candidates.extend(_unattributed(ctx, unattributed))
     expiry = settle(
         "expires_on",
         [
             DatedStatement(until, ctx.evidence(match), "valid_until")
-            for match in _VALID_UNTIL.finditer(ctx.text)
-            if binder.is_subject(match.start()) and (until := match_date(match))
+            for match in own[_VALID_UNTIL]
+            if (until := match_date(match))
         ],
     )
     if expiry is not None:
@@ -45,6 +52,23 @@ def validity(ctx: ExtractionContext, facts: FactView) -> list[Candidate]:
     if (derived := derived_validity(known)) is not None:
         candidates.append(derived)
     return candidates
+
+
+def _terms(
+    ctx: ExtractionContext, binder: SubjectBinder
+) -> tuple[dict[re.Pattern[str], list[re.Match[str]]], list[re.Match[str]]]:
+    """The policy's own terms by pattern, and those that may be of something else."""
+
+    own: dict[re.Pattern[str], list[re.Match[str]]] = {}
+    unattributed: list[re.Match[str]] = []
+    for pattern in (_VALIDITY, _VALID_UNTIL, _WRITTEN_UNTIL):
+        found = own.setdefault(pattern, [])
+        for match, holder in owned_terms(ctx, binder, pattern):
+            if holder is SubjectBinding.SELF:
+                found.append(match)
+            elif holder is SubjectBinding.UNKNOWN:
+                unattributed.append(match)
+    return own, unattributed
 
 
 def derived_validity(facts: Mapping[str, PolicyFact]) -> Candidate | None:
@@ -86,13 +110,31 @@ def _duration(match: re.Match[str]) -> tuple[int, int] | None:
     return years + months // 12, months % 12
 
 
-def _period(ctx: ExtractionContext, binder: SubjectBinder) -> list[Candidate]:
+def _unattributed(ctx: ExtractionContext, found: list[re.Match[str]]) -> list[Candidate]:
+    """WP-POL (V3): a term that may be the policy's or that of something else."""
+
+    stated = [match for match in found if match.re is not _VALIDITY or _duration(match)]
+    if not stated:
+        return []
+    return [
+        Candidate(
+            "validity_unattributed",
+            True,
+            tuple(dict.fromkeys(ctx.evidence(match) for match in stated)),
+            "term_without_clear_holder",
+            "a term is stated, but not clearly for this policy; it is not used",
+            status=FactStatus.UNKNOWN,
+        )
+    ]
+
+
+def _period(ctx: ExtractionContext, own: list[re.Match[str]]) -> list[Candidate]:
     """The validity period all of the subject's statements agree on, or a conflict."""
 
     found: list[tuple[tuple[int, int], Evidence]] = [
         (duration, ctx.evidence(match))
-        for match in _VALIDITY.finditer(ctx.text)
-        if (duration := _duration(match)) is not None and binder.is_subject(match.start())
+        for match in own
+        if (duration := _duration(match)) is not None
     ]
     if not found:
         return []

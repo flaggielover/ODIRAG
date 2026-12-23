@@ -12,6 +12,7 @@ PI-2 (S3-S5). A moment named before the repeal ("新系统上线后") or inside 
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import date
 
@@ -31,14 +32,15 @@ from app.policy_intelligence.fact_extraction.patterns import (
     _PROCEDURE_DONE,
     _PROPOSED_CUE,
     _REPEAL,
-    _REPEAL_DATE_BEFORE,
-    _REPORT_CUE,
     _SELF_COMMENCES,
     _SELF_EVENT,
 )
+from app.policy_intelligence.fact_extraction.repeal_words import DATE_AFTER, DATE_BEFORE, IF_CLAUSE
+from app.policy_intelligence.fact_extraction.rules.repeal_statements import RepealStatement
 from app.policy_intelligence.fact_extraction.values import match_date, normalize_title
 from app.policy_intelligence.models import EffectModality, Evidence
 
+_NOTE = re.compile(r"[（(](?P<n>[^（）()]{1,80})[）)]")
 _MAX_WRAPPED_LINES = 4
 # how far before a repeal, within its sentence, its moment or exception is looked for
 _LOOK_BACK = 400
@@ -53,28 +55,71 @@ class RepealTiming:
     evidence: tuple[Evidence, ...] = ()  # where ``day`` is written, outside the repeal
 
 
-def repeal_timing(ctx: ExtractionContext, facts: FactView, match: re.Match[str]) -> RepealTiming:
-    """Reported outranks proposed, which outranks conditional (and its condition)."""
+def repeal_timing(
+    ctx: ExtractionContext, facts: FactView, statement: RepealStatement
+) -> RepealTiming:
+    """Reported outranks unclear and proposed, which outrank conditional (and its condition)."""
 
-    begin = ctx.sentence_start(match.start())
-    before, clause = ctx.text[begin : match.start()], ctx.text[begin : match.end()]
-    dated = match if match.group("wr") else _REPEAL_DATE_BEFORE.search(before)
+    begin = ctx.sentence_start(statement.anchor)
+    before = ctx.text[begin : statement.anchor]
+    dated = _stated_date(ctx, statement, begin)
     day = None if dated is None else match_date(dated)
-    if _is_report(ctx) or _REPORT_CUE.search(clause):
-        return RepealTiming(EffectModality.REPORTED, day=day)
-    if ctx.draft or _PROPOSED_CUE.search(before):
-        return RepealTiming(EffectModality.PROPOSED, day=day)
-    for condition in _CONDITION_CUE.finditer(clause):
-        own = _named_moment(ctx, facts, condition.group("c"))
+    if (worded := _worded(ctx, statement, before)) is not None:
+        return RepealTiming(worded, day=day)
+    for condition in _conditions(ctx.text[begin : statement.finish], before):
+        own = _named_moment(ctx, facts, condition)
         if own is None or own.modality is EffectModality.CONDITIONAL:
-            return RepealTiming(EffectModality.CONDITIONAL, condition.group("c"), day)
+            return RepealTiming(EffectModality.CONDITIONAL, condition, day)
     if day is not None:
-        return RepealTiming(day=day)
+        return RepealTiming(day=day, evidence=_date_evidence(ctx, statement, dated))
     if dated is not None:  # an impossible date (2月30日) is not "no date"
-        return RepealTiming(EffectModality.CONDITIONAL, dated.group(0).rstrip("，, \u3000"))
-    if match.group("event"):
-        return _named_moment(ctx, facts, _event_text(match)) or RepealTiming()
-    return _moment_before(ctx, facts, match.start())
+        return RepealTiming(EffectModality.CONDITIONAL, dated.group(0).strip("，, \u3000"))
+    if statement.event:
+        event = statement.event.rstrip("，, \u3000")
+        return _named_moment(ctx, facts, event) or RepealTiming()
+    return _moment_before(ctx, facts, statement.anchor)
+
+
+def _stated_date(
+    ctx: ExtractionContext, statement: RepealStatement, begin: int
+) -> re.Match[str] | None:
+    window = max(begin, statement.anchor - _LOOK_BACK)
+    return (
+        statement.dated
+        or DATE_BEFORE.search(ctx.text, window, statement.anchor)
+        or DATE_AFTER.match(ctx.text, statement.finish)
+    )
+
+
+def _worded(
+    ctx: ExtractionContext, statement: RepealStatement, before: str
+) -> EffectModality | None:
+    """The modality decided by the words alone; None: the moment decides."""
+
+    if _is_report(ctx) or statement.wording is EffectModality.REPORTED:
+        return EffectModality.REPORTED
+    if ctx.draft:
+        return EffectModality.PROPOSED
+    if statement.wording is not None:
+        return statement.wording
+    return EffectModality.PROPOSED if _PROPOSED_CUE.search(before) else None
+
+
+def _conditions(clause: str, before: str) -> Iterator[str]:
+    for match in _CONDITION_CUE.finditer(clause):
+        yield match.group("c")
+    for match in IF_CLAUSE.finditer(before):
+        yield match.group("c") or match.group("d")
+
+
+def _date_evidence(
+    ctx: ExtractionContext, statement: RepealStatement, dated: re.Match[str] | None
+) -> tuple[Evidence, ...]:
+    """Where the date is written, when the quotation of the statement does not show it."""
+
+    if dated is None or statement.dated is not None:
+        return ()
+    return (ctx.span(*dated.span("wq" if dated.re is DATE_AFTER else "wp")),)
 
 
 def _is_report(ctx: ExtractionContext) -> bool:
@@ -83,10 +128,6 @@ def _is_report(ctx: ExtractionContext) -> bool:
     return ctx.kind == "interpretation" or bool(
         _INTERPRETATION.search(f"{ctx.title}|{ctx.text[:60]}")
     )
-
-
-def _event_text(match: re.Match[str]) -> str:
-    return str(match.group("event")).rstrip("，, \u3000")
 
 
 def _moment_before(ctx: ExtractionContext, facts: FactView, position: int) -> RepealTiming:
@@ -111,7 +152,7 @@ def _moment_before(ctx: ExtractionContext, facts: FactView, position: int) -> Re
         neighbour = _REPEAL.search(text)
         if neighbour is not None and neighbour.group("event"):
             # "《B》自平台建成之日起废止" followed by "《A》同时废止": the same moment
-            text = _event_text(neighbour)
+            text = neighbour.group("event").rstrip("，, \u3000")
         elif _MOMENT_CLAUSE.match(text) is None:
             continue
         timing = _named_moment(ctx, facts, text)
@@ -162,18 +203,19 @@ def _named_moment(ctx: ExtractionContext, facts: FactView, text: str) -> RepealT
     return RepealTiming(EffectModality.CONDITIONAL, text)
 
 
-def exceptions(ctx: ExtractionContext, match: re.Match[str]) -> tuple[Evidence, ...]:
+def exceptions(ctx: ExtractionContext, statement: RepealStatement) -> tuple[Evidence, ...]:
     """The clauses next to the repeal that exempt something from it."""
 
     found: list[Evidence] = []
-    begin = max(ctx.sentence_start(match.start()), match.start() - _LOOK_BACK)
-    if before := _EXCEPTION_BEFORE.search(ctx.text, begin, match.start()):
+    begin = max(ctx.sentence_start(statement.anchor), statement.anchor - _LOOK_BACK)
+    if before := _EXCEPTION_BEFORE.search(ctx.text, begin, statement.target.start):
         found.append(ctx.span(*before.span("x")))
-    if (match.group("paren") or "").endswith(("除外", "不在此限", "不受此限")):
-        found.append(ctx.span(*match.span("paren")))
-    if match.group("carved"):
-        found.append(ctx.span(*match.span("carved")))
-    if after := _EXCEPTION_AFTER.match(ctx.text, match.end()):
+    for note in _NOTE.finditer(ctx.text, statement.target.start, statement.target.end):
+        if note.group("n").endswith(("除外", "不在此限", "不受此限")):
+            found.append(ctx.span(*note.span("n")))
+    if statement.carved is not None:
+        found.append(ctx.span(*statement.carved))
+    if after := _EXCEPTION_AFTER.match(ctx.text, statement.finish):
         group = next(name for name in ("same", "next", "paren") if after.group(name))
         found.append(ctx.span(*after.span(group)))
-    return tuple(found)
+    return tuple(dict.fromkeys(found))
