@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import os
+import time
 import uuid
 from contextlib import asynccontextmanager
 
 import pytest
 from redis.asyncio import Redis
+from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from app.cache import RedisEmbeddingCache
 from app.providers import ProviderUnavailableError
@@ -271,3 +273,70 @@ def test_queued_cache_hits_survive_unrelated_request_failure(failure):
         check=True,
         timeout=10,
     )
+
+
+@pytest.mark.parametrize("pause_before", [6, 11, 17, 31])
+async def test_stalled_burst_does_not_reconnect_after_deadline(pause_before):
+    async with broken_cache("silent") as (cache, accepted):
+        pool = cache._client().connection_pool
+        warm = [await pool.get_connection() for _ in range(16)]
+        for connection in warm:
+            await pool.release(connection)
+
+        async def read(number):
+            with pytest.raises(ProviderUnavailableError):
+                await cache.get(str(number))
+
+        async with asyncio.timeout(2):
+            loop = asyncio.get_running_loop()
+            reads = []
+            for number in range(1, 49):
+                if number == pause_before:
+                    # Inject a blocked loop between starts. Late waiters still have
+                    # checkout time when the earlier calls hit their I/O deadline.
+                    loop.call_soon(time.sleep, 0.2)
+                reads.append(asyncio.create_task(read(number)))
+            await asyncio.gather(*reads)
+        assert len(accepted) == 16
+        assert not pool._in_use_connections
+
+
+@pytest.mark.parametrize("error", [OSError, RedisTimeoutError])
+async def test_io_fault_invalidates_waiter_but_not_next_probe(monkeypatch, error):
+    cache = RedisEmbeddingCache("redis://127.0.0.1:1")
+    entered, fail, finish = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def get(key):
+        calls.append(key)
+        if len(calls) == 16:
+            entered.set()
+        if key == "0":
+            await fail.wait()
+            raise error("injected I/O fault")
+        if key != "queued":
+            await finish.wait()
+        return "[1.0]"
+
+    monkeypatch.setattr(cache._client(), "get", get)
+    try:
+        async with asyncio.timeout(2):
+            active = [asyncio.create_task(cache.get(str(n))) for n in range(16)]
+            await entered.wait()
+            queued = asyncio.create_task(cache.get("queued"))
+            await asyncio.sleep(0)
+            fail.set()
+            with pytest.raises(ProviderUnavailableError) as cause:
+                await active[0]
+            assert isinstance(cause.value.__cause__, error)
+            with pytest.raises(ProviderUnavailableError) as blocked:
+                await queued
+            assert isinstance(blocked.value.__cause__, ConnectionError)
+            assert "queued" not in calls
+            finish.set()
+            assert await asyncio.gather(*active[1:]) == [[1.0]] * 15
+            assert await cache.get("probe") == [1.0]
+    finally:
+        finish.set()
+        await asyncio.gather(*active, return_exceptions=True)
+        await cache.close()
