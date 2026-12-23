@@ -30,7 +30,7 @@ class OcrSettings(BaseSettings):
 
 
 def _identity(executable: Path, options: OcrSettings) -> str:
-    digest = hashlib.sha256(b"odirag-tesseract-tsv-v6")
+    digest = hashlib.sha256(b"odirag-tesseract-tsv-v7")
     digest.update(options.model_dump_json(exclude={"tessdata"}).encode())
     for path in [
         executable,
@@ -45,6 +45,7 @@ class _WorkerPages(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
     pages: list[str] = Field(min_length=1, max_length=50)
     ambiguous: bool = False
+    ambiguous_reference: bool = False
     empty_pages: int = Field(0, ge=0, le=50)
     confidence: list[float] = Field(min_length=1, max_length=50)
 
@@ -155,6 +156,8 @@ class LocalOcrProvider:
             )
             if data.ambiguous:
                 code = "OCR_AMBIGUOUS_AMOUNT"
+            elif data.ambiguous_reference:
+                code = "OCR_AMBIGUOUS_REFERENCE"
         return OcrResult(
             "\f".join(pages) if good else "",
             pages,
