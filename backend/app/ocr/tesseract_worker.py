@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import json
 import math
+import signal
 import subprocess
 import sys
 from collections.abc import Iterator
@@ -121,9 +122,15 @@ def read_document(
     return {"pages": pages, "confidence": scores}
 
 
+def _terminate(signum: int, frame: object) -> None:
+    # Unwind subprocess.run so Popen waits for its child before we exit.
+    raise SystemExit(128 + signum)
+
+
 def main() -> None:
     import resource
 
+    signal.signal(signal.SIGTERM, _terminate)
     cap = 1024 * 1024 * 1024
     resource.setrlimit(resource.RLIMIT_AS, (cap, cap))
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))

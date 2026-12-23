@@ -47,6 +47,23 @@ class _WorkerPages(BaseModel):
     confidence: list[float] = Field(min_length=1, max_length=50)
 
 
+async def _reap(process: asyncio.subprocess.Process) -> None:
+    # Stop work immediately, but leave the worker alive to reap Tesseract.
+    # Only a wedged process group needs an unconditional kill.
+    with suppress(ProcessLookupError):
+        os.killpg(process.pid, signal.SIGTERM)
+    try:
+        async with asyncio.timeout(0.5):
+            await process.communicate()
+    except TimeoutError:
+        pass
+    finally:
+        if process.returncode is None:
+            with suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
+            await process.communicate()
+
+
 class LocalOcrProvider:
     name = "tesseract-local"
 
@@ -89,9 +106,7 @@ class LocalOcrProvider:
             output, _ = await process.communicate(content)
         finally:
             if process.returncode is None:
-                with suppress(ProcessLookupError):
-                    os.killpg(process.pid, signal.SIGKILL)
-                await process.wait()
+                await _reap(process)
         if process.returncode:
             raise RuntimeError("isolated OCR worker failed")
         return output

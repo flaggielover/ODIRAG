@@ -182,3 +182,44 @@ def test_static_webp_uses_bounded_native_decoder(monkeypatch):
     with pytest.raises(ValueError):
         read(raw)
     assert calls == [raw]
+
+
+async def test_cancel_reaps_native_child_before_returning(monkeypatch, tmp_path):
+    import os
+    import sys
+    from pathlib import Path
+
+    import pymupdf
+
+    if sys.platform != "linux":
+        pytest.skip("Linux process groups")
+    local(monkeypatch, tmp_path)
+    pidfile = tmp_path / "pid"
+    fake = tmp_path / "fake"
+    fake.write_text(f'#!/bin/sh\necho $$ > "{pidfile}"\nexec /bin/sleep 60\n')
+    fake.chmod(0o700)
+    provider = LocalOcrProvider(OcrSettings(provider="local", tessdata=tmp_path))
+    with pymupdf.open() as document:
+        document.new_page(width=100, height=100)
+        pdf = document.tobytes()
+    task = asyncio.create_task(provider.recognize(pdf, file_type="pdf", filename=""))
+
+    def wait_for_pid():
+        import time
+
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if pidfile.exists() and pidfile.read_text().strip():
+                return int(pidfile.read_text())
+            time.sleep(0.01)
+        raise TimeoutError("fake engine did not start")
+
+    try:
+        pid = await asyncio.to_thread(wait_for_pid)
+        assert os.getpgid(pid) != os.getpgrp()
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert not await asyncio.to_thread(Path(f"/proc/{pid}").exists)
+    assert not provider._slot.locked()
