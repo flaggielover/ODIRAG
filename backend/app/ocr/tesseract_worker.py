@@ -5,13 +5,14 @@ from __future__ import annotations
 import ctypes
 import json
 import math
+import os
 import re
 import signal
 import subprocess
 import sys
 import zlib
 from collections.abc import Iterator
-from contextlib import redirect_stdout
+from contextlib import redirect_stdout, suppress
 from importlib import import_module
 from itertools import pairwise
 from typing import Any
@@ -340,7 +341,11 @@ def read_document(
 
 
 def _terminate(signum: int, frame: object) -> None:
-    # Unwind subprocess.run so Popen waits for its child before we exit.
+    # The group received TERM together. The engine may already be running
+    # before Popen.__enter__ installs its cleanup. This dedicated worker has
+    # at most one child. The provider still bounds group cleanup at 0.5 s.
+    with suppress(ChildProcessError):
+        os.waitpid(-1, 0)
     raise SystemExit(128 + signum)
 
 

@@ -662,3 +662,53 @@ def test_empty_image_stream_and_decoder_warning_isolation(monkeypatch):
             next(worker._images("pdf", sample, 1))
     pymupdf.mupdf.fz_warn("previous document")
     assert next(worker._images("pdf", sample, 1)).startswith(b"\x89PNG")
+
+
+@pytest.mark.parametrize("phase", ["__enter__", "communicate"])
+def test_group_termination_reaps_engine_even_during_startup(phase):
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    from app.ocr import tesseract_worker as worker
+
+    if sys.platform != "linux":
+        pytest.skip("Linux process groups")
+    # Deliver a real group signal at the launch boundary, even when the
+    # engine becomes runnable before Popen's context manager is active.
+    probe = """
+import os, runpy, signal, subprocess, sys
+
+terminate = runpy.run_path(sys.argv[1])["_terminate"]
+signal.signal(signal.SIGTERM, terminate)
+assert os.getpgrp() == os.getpid()
+children = []
+
+def interrupt(child, *args, **kwargs):
+    children.append(child)
+    os.killpg(os.getpgrp(), signal.SIGTERM)
+    raise AssertionError("expected SIGTERM")
+
+setattr(subprocess.Popen, sys.argv[2], interrupt)
+try:
+    subprocess.run(["/bin/sleep", "60"], check=True, input=b"image")
+except SystemExit as exc:
+    assert exc.code == 128 + signal.SIGTERM
+else:
+    raise AssertionError("worker did not stop")
+
+child, = children
+try:
+    os.waitpid(child.pid, os.WNOHANG)
+except ChildProcessError:
+    pass
+else:
+    child.wait()
+    raise AssertionError("worker left its child for PID 1")
+"""
+    subprocess.run(
+        [sys.executable, "-I", "-c", probe, str(Path(worker.__file__)), phase],
+        start_new_session=True,
+        check=True,
+        timeout=5,
+    )
