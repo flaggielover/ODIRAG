@@ -297,7 +297,22 @@
 - 新登记 PI-S20（P1，基线已有，在 #31 一并修复，待验收）：标题为“关于废止《甲》的决定”，或正文写“原《甲》（以下简称原办法）”时，声明文件的主题被认成《甲》，废止声明因此丢失。《甲》在决定没有日期时仍判为在效，其余情况为 `unknown`。
 - Codex 复审 `5a93336` 暂不通过（分行名单漏判、时间标志误拒答）。已修正，见报告 §9。
 - Codex 复审 `a8802d6` 暂不通过（“《甲》附件所列的《乙》”角色颠倒、标题后连续空格二次增长）。已修正，见报告 §10。
-- Codex 复审 `ce880ed` 暂不通过（说明语内部换行或长空白改变对象、说明语修饰清单时漏掉全部对象，均为 P1）。已修正并待复审，见报告 §11。
+- Codex 复审 `ce880ed` 暂不通过（说明语内部换行或长空白改变对象、说明语修饰清单时漏掉全部对象，均为 P1）。已修正，见报告 §11。
+- Codex 复审 `b22d798` 暂不通过，封存 A 卷 124/133（“不再发生效力”判为在效、时间标志和所涉事项误拒答、引文缺失、名单中单独成行的“附件”被略过）。已修正并待复审，见报告 §12。A 卷公开转为回归，B 卷已封存。自查另发现并修复一处 P1：应当适用的文件被判为已废止。
 - 新登记 PI-S21（P1，基线已有，**未修复**）：发文机关规则 `_ISSUER_VERB` 指数级回溯。离线抽取“20 个部门逐行落款”约需 10 秒，22 个约 27 秒。线上 `rag/timing.py` 逐句调用且先去掉空白，已测的部门名单不触发。抽取器直接用于整篇文档之前必须修复，应单独提交。
 - 测试进程的完整 GC 停顿已从 #31 撤出，另行处理。两次 CI 超时与停顿相符，没有证明都由它引起。
 - **NEW-16 仍为 P1，未修复**，归 POL-2。
+
+## 15. 四个工程 PR 合并（第八版，2026-12-23，基线 `e23cfd7`）
+
+| PR | 合入 HEAD | 独立验收 | merge commit | 合并后 master CI |
+|---|---|---|---|---|
+| #32（WP-CFG） | `aa4f6c6` | [Claude PASS](https://github.com/flaggielover/ODIRAG/pull/32#pullrequestreview-6475338790) | `125a473` | [CI](https://github.com/flaggielover/ODIRAG/actions/runs/51335743645) · [卫生](https://github.com/flaggielover/ODIRAG/actions/runs/51335743594)，4/4 通过 |
+| #33（WP-0） | `7a78fe0` | [Claude PASS](https://github.com/flaggielover/ODIRAG/pull/33#pullrequestreview-6475339039) | `f65360a` | [CI](https://github.com/flaggielover/ODIRAG/actions/runs/51337856655) · [卫生](https://github.com/flaggielover/ODIRAG/actions/runs/51337856586)，4/4 通过 |
+| #34（CX-3） | `24e7a7f` | [Claude PASS](https://github.com/flaggielover/ODIRAG/pull/34#pullrequestreview-6474120921) | `bdc1b96` | [CI](https://github.com/flaggielover/ODIRAG/actions/runs/51339916995) · [卫生](https://github.com/flaggielover/ODIRAG/actions/runs/51339916891)，4/4 通过 |
+| #35（WP-TR） | `38dd9ee` | [Claude PASS](https://github.com/flaggielover/ODIRAG/pull/35#pullrequestreview-6475339269) | `e23cfd7` | [CI](https://github.com/flaggielover/ODIRAG/actions/runs/51342905463) · [卫生](https://github.com/flaggielover/ODIRAG/actions/runs/51342905562)，4/4 通过 |
+
+- 由项目所有者指示合并，按上表顺序逐个合并，前一个的 master CI 全部通过后才合并下一个。#35 原以 #32 的分支为目标，合并前改为 master，内容不变。最终树 `8490018362771ce24cdf2243c9fe03fe04a61b51` 与合并前本地预演一致。
+- 预演树的本地全量首次有 1 项失败：`test_heartbeat_database_fault_is_bounded_by_lease[once]`，心跳续约超过测试设定的 1 秒租约。在预演树和 `fab6325` 上各单独重跑 8 次均通过，整套重跑 6,637 项通过。该测试来自已合并的 WP-ENG，四个 PR 没有修改它。判断为对机器负载敏感，没有证明。
+- 高级功能默认仍为关闭。#36、#37 未通过审查，未合并。
+- 未部署、未发布、未修改仓库权限或保护设置、未改写历史。
