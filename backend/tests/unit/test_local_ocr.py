@@ -363,3 +363,44 @@ def test_ambiguous_amount_is_never_repaired(monkeypatch, line, allowed):
     monkeypatch.setattr(worker.subprocess, "run", lambda *a, **kw: SimpleNamespace(stdout=sample))
     payload = worker.read_document("fake", "png", OcrSettings().model_dump(), b"img")
     assert payload["pages"] == ([line] if allowed else [""])
+
+
+async def test_native_pdf_ocr_cache_reuse_and_invalidation(monkeypatch, tmp_path):
+    import pymupdf
+
+    from app.models import Attachment
+    from app.services.parsing import ParsingService
+
+    path = tmp_path / "scan.pdf"
+
+    def scan(width):
+        with pymupdf.open() as doc:
+            doc.new_page(width=width, height=200)
+            path.write_bytes(doc.tobytes())
+
+    scan(200)
+    engine = local(monkeypatch, tmp_path)
+    payload = {"pages": ["approved"], "confidence": [0.95]}
+    recognize = AsyncMock(return_value=json.dumps(payload).encode())
+    monkeypatch.setattr(engine, "_run", recognize)
+    item = Attachment(
+        id=1,
+        attachment_name=path.name,
+        source_url="https://example.org/scan.pdf",
+        local_path=str(path),
+    )
+    repo = AsyncMock()
+    repo.get_attachment.return_value = item
+    parser = ParsingService(repo, ocr_provider=engine)
+    first = await parser.parse_attachment(1)
+    assert item.extraction_method == "pdf_ocr" and item.parser == "ocr"
+    assert (await parser.parse_attachment(1)).text == first.text == "approved"
+    assert recognize.await_count == 1
+    monkeypatch.setattr(engine, "version", "other-revision")
+    await parser.parse_attachment(1)
+    assert recognize.await_count == 2 and item.ocr_version == "other-revision"
+    scan(204)
+    await parser.parse_attachment(1)
+    assert recognize.await_count == 3
+    await parser.parse_attachment(1, force=True)
+    assert recognize.await_count == 4
