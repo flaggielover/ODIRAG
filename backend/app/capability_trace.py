@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from prometheus_client import CollectorRegistry, Counter, Histogram
+from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.capabilities import CAPABILITIES
@@ -36,6 +36,12 @@ class Observation(BaseModel):
 
 class CapabilityMetrics:
     def __init__(self, registry: CollectorRegistry):
+        self.state = Gauge(
+            "odirag_capability_state",
+            "Effective runtime mode",
+            ["capability", "mode"],
+            registry=registry,
+        )
         self.requests = Counter(
             "odirag_capability_requests_total",
             "Capability observations",
@@ -61,6 +67,12 @@ class CapabilityMetrics:
             ["capability"],
             registry=registry,
         )
+
+    def configure(self, requested: dict[str, str]) -> None:
+        for name in CAPABILITIES:
+            effective = requested[name] if name == "untrusted_content" else "off"
+            for mode in ("off", "observe", "shadow", "enforce"):
+                self.state.labels(name, mode).set(int(mode == effective))
 
     def record(self, item: Observation) -> None:
         name = item.capability
@@ -156,3 +168,46 @@ def annotate(
         # Telemetry must never change a decision or displace the original error.
         payload.setdefault("capabilities", [])
     return payload
+
+
+def with_capabilities(
+    stages: dict[str, Any],
+    modes: dict[str, str] | None,
+    recorder: object,
+    screen: dict[str, Any] | None,
+    shadow: dict[str, Any] | None,
+) -> dict[str, Any]:
+    if modes is None:
+        return stages
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for row in annotate({}, modes, recorder, screen, shadow)["capabilities"]:
+        grouped.setdefault(row["capability"], []).append(row)
+    return {
+        **stages,
+        "capabilities": {
+            "version": 1,
+            "status": "ok" if grouped else "error",
+            "by_name": grouped,
+        },
+    }
+
+
+def read_stage(stage: object) -> list[Observation]:
+    if not isinstance(stage, dict) or stage.get("version") != 1:
+        return []
+    groups = stage.get("by_name")
+    if not isinstance(groups, dict):
+        return []
+    rows = []
+    for name, entries in groups.items():
+        if not isinstance(entries, list):
+            return []
+        for entry in entries:
+            try:
+                row = Observation.model_validate(entry)
+            except ValueError:
+                return []
+            if row.capability != name:
+                return []
+            rows.append(row)
+    return rows

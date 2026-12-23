@@ -10,7 +10,7 @@ from typing import Any
 
 import structlog
 
-from app.capability_trace import annotate
+from app.capability_trace import with_capabilities
 from app.llm import AnswerResult, LLMOrchestrator
 from app.metrics import MetricsRecorder, classify_error, provider_label
 from app.models import QueryTrace
@@ -798,13 +798,7 @@ class ChatService:
                     "content": self.prompt,
                     "mode": "llm" if self.orchestrator is not None else "extractive",
                 },
-                evidence_decision_json=annotate(
-                    self._evidence_payload(result),
-                    self.capability_modes,
-                    self.recorder,
-                    result.untrusted_content,
-                    result.shadow_verification,
-                ),
+                evidence_decision_json=self._evidence_payload(result),
                 model_name=(
                     self.orchestrator.model_name
                     if self.orchestrator is not None
@@ -821,7 +815,13 @@ class ChatService:
                 failure_category=result.failure_category,
                 failure_reason=result.failure_reason,
                 request_id=result.request_id,
-                stage_status_json=result.stage_status,
+                stage_status_json=with_capabilities(
+                    result.stage_status,
+                    self.capability_modes,
+                    self.recorder,
+                    result.untrusted_content,
+                    result.shadow_verification,
+                ),
             )
         )
         await self.repository.commit()
@@ -881,13 +881,7 @@ class ChatService:
                         "version": self.prompt_version,
                         "mode": "llm" if self.orchestrator is not None else "extractive",
                     },
-                    evidence_decision_json=annotate(
-                        evidence_payload,
-                        self.capability_modes,
-                        self.recorder,
-                        state.untrusted_content,
-                        None,
-                    ),
+                    evidence_decision_json=evidence_payload,
                     model_name=(
                         self.orchestrator.model_name
                         if self.orchestrator is not None
@@ -911,7 +905,13 @@ class ChatService:
                     ),
                     failure_reason=stages.terminal_reason,
                     request_id=request_id,
-                    stage_status_json=stages.as_dict(),
+                    stage_status_json=with_capabilities(
+                        stages.as_dict(),
+                        self.capability_modes,
+                        self.recorder,
+                        state.untrusted_content,
+                        None,
+                    ),
                 )
             )
             await self.repository.commit()
@@ -978,7 +978,11 @@ class ChatService:
             }
         )
         if result.untrusted_content is not None:
-            payload["untrusted_content"] = result.untrusted_content
+            payload["untrusted_content"] = {
+                key: value
+                for key, value in result.untrusted_content.items()
+                if key not in ("elapsed_ms", "input_chars")
+            }
         return payload
 
 

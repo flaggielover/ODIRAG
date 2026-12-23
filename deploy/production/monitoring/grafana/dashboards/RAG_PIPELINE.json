@@ -15,6 +15,7 @@
     {"type":"timeseries","title":"能力 p95 秒","gridPos":{"h":8,"w":12,"x":12,"y":17},"targets":[{"expr":"histogram_quantile(0.95, sum by(le,capability,mode) (rate(odirag_capability_latency_seconds_bucket[5m])))","refId":"A"}]},
     {"type":"timeseries","title":"降级与错误","gridPos":{"h":8,"w":12,"x":0,"y":25},"targets":[{"expr":"sum by(capability,error) (rate(odirag_capability_errors_total[5m]))","refId":"A"}]},
     {"type":"timeseries","title":"影子分歧","gridPos":{"h":8,"w":12,"x":12,"y":25},"targets":[{"expr":"sum by(capability) (increase(odirag_shadow_disagreement_total[1h]))","refId":"A"}]},
-    {"type":"timeseries","title":"Judge 调用","gridPos":{"h":8,"w":12,"x":0,"y":33},"targets":[{"expr":"increase(odirag_judge_calls_total[1h])","refId":"A"}]}
+    {"type":"timeseries","title":"Judge 调用","gridPos":{"h":8,"w":12,"x":0,"y":33},"targets":[{"expr":"increase(odirag_judge_calls_total[1h])","refId":"A"}]},
+    {"type":"timeseries","title":"实际生效档位","gridPos":{"h":8,"w":12,"x":12,"y":33},"targets":[{"expr":"max by(capability,mode) (odirag_capability_state) == 1","refId":"A"}]}
   ]
 }

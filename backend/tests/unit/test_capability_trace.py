@@ -106,7 +106,9 @@ async def test_failure_trace_includes_skipped_modes():
     service.answer_verifier = _Raising()
     with pytest.raises(RuntimeError):
         await service.answer(QUERY)
-    assert len(service.repository.trace.evidence_decision_json["capabilities"]) == 5
+    stage = service.repository.trace.stage_status_json["capabilities"]
+    assert len(stage["by_name"]) == 5
+    assert all(rows[0]["outcome"] == "off" for rows in stage["by_name"].values())
 
 
 def test_broken_collector_does_not_drop_rows():
@@ -116,3 +118,38 @@ def test_broken_collector_does_not_drop_rows():
             raise RuntimeError
 
     assert len(annotate({}, {}, Broken(), None, None)["capabilities"]) == 5
+
+
+async def test_stage_schema_restricts_visibility_and_unknown_versions():
+    service = await _service(
+        AnswerResult(answer=BENIGN, cited_chunk_ids=["chunk-1"]), documents=_documents(BENIGN)
+    )
+    service.capability_modes = Settings().runtime_modes()
+    await service.answer(QUERY)
+    trace = service.repository.trace
+    trace.created_at = datetime.now(UTC)
+    assert "capabilities" not in trace.evidence_decision_json
+    stage = trace.stage_status_json["capabilities"]
+    assert stage["version"] == 1 and stage["status"] == "ok"
+    assert set(stage["by_name"]) == set(service.capability_modes)
+    for role in (False, True):
+        projected = QueryTraceResponse.for_viewer(trace, admin=role)
+        assert "capabilities" not in projected.stage_status_json
+        assert len(projected.capabilities) == (5 if role else 0)
+    stage["version"] = 2
+    assert not QueryTraceResponse.for_viewer(trace, admin=True).capabilities
+    stage.update(version=1, by_name={"untrusted_content": ["not a row"]})
+    assert not QueryTraceResponse.for_viewer(trace, admin=True).capabilities
+
+
+def test_effective_modes_do_not_claim_execution_of_requested_shadow():
+    from app.runtime import build_application_runtime
+
+    registry = MetricsRegistry()
+    build_application_runtime(
+        Settings(adaptive_retrieval_mode="shadow", untrusted_content_mode="observe"),
+        observability_recorder=registry,
+    )
+    text = registry.prometheus_payload().decode()
+    assert 'odirag_capability_state{capability="adaptive_retrieval",mode="off"} 1.0' in text
+    assert 'odirag_capability_state{capability="untrusted_content",mode="observe"} 1.0' in text
