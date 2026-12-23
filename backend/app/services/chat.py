@@ -521,20 +521,21 @@ class ChatService:
         state: _RequestState,
     ) -> ContextScreening:
         items = [(hit.chunk_id, f"{hit.title}\n{hit.content}") for hit in hits]
-        started = perf_counter()
+        modes = self.capability_modes
+        started = perf_counter() if modes is not None else None
         try:
             screening = policy.screen(items)
         except Exception as exc:
-            if self.capability_modes is not None:
+            if started is not None:
                 state.untrusted_content = {
-                    "mode": self.capability_modes.get("untrusted_content", "off"),
+                    "mode": (modes or {}).get("untrusted_content", "off"),
                     "error": "timeout" if isinstance(exc, TimeoutError) else "exception",
                     "elapsed_ms": _elapsed_ms(started),
                     "input_chars": sum(len(text) for _, text in items),
                 }
             raise
         state.untrusted_content = screening.as_dict()
-        if self.capability_modes is not None:
+        if started is not None:
             state.untrusted_content.update(
                 elapsed_ms=_elapsed_ms(started),
                 input_chars=sum(len(text) for _, text in items),
