@@ -42,8 +42,6 @@ from app.policy_intelligence.models import EffectModality, Evidence
 
 _NOTE = re.compile(r"[（(](?P<n>[^（）()]{1,80})[）)]")
 _MAX_WRAPPED_LINES = 4
-# how far before a repeal, within its sentence, its moment or exception is looked for
-_LOOK_BACK = 400
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,13 +58,19 @@ def repeal_timing(
 ) -> RepealTiming:
     """Reported outranks unclear and proposed, which outrank conditional (and its condition)."""
 
-    begin = ctx.sentence_start(statement.anchor)
-    before = ctx.text[begin : statement.anchor]
-    dated = _stated_date(ctx, statement, begin)
+    text = statement.layout  # all is read without the layout, and quoted as it is written
+    begin, anchor, finish = map(text.at, (statement.opens, statement.anchor, statement.finish))
+    before = text.written[begin:anchor]
+    near = max(begin, text.at(statement.near))
+    dated = (
+        statement.dated
+        or DATE_BEFORE.search(text.written, near, anchor)
+        or DATE_AFTER.match(text.written, finish)
+    )
     day = None if dated is None else match_date(dated)
     if (worded := _worded(ctx, statement, before)) is not None:
         return RepealTiming(worded, day=day)
-    for condition in _conditions(ctx.text[begin : statement.finish], before):
+    for condition in _conditions(text.written[begin:finish], before):
         own = _named_moment(ctx, facts, condition)
         if own is None or own.modality is EffectModality.CONDITIONAL:
             return RepealTiming(EffectModality.CONDITIONAL, condition, day)
@@ -77,18 +81,7 @@ def repeal_timing(
     if statement.event:
         event = statement.event.rstrip("，, \u3000")
         return _named_moment(ctx, facts, event) or RepealTiming()
-    return _moment_before(ctx, facts, statement.anchor)
-
-
-def _stated_date(
-    ctx: ExtractionContext, statement: RepealStatement, begin: int
-) -> re.Match[str] | None:
-    window = max(begin, statement.anchor - _LOOK_BACK)
-    return (
-        statement.dated
-        or DATE_BEFORE.search(ctx.text, window, statement.anchor)
-        or DATE_AFTER.match(ctx.text, statement.finish)
-    )
+    return _moment_before(ctx, facts, statement)
 
 
 def _worded(
@@ -119,7 +112,8 @@ def _date_evidence(
 
     if dated is None or statement.dated is not None:
         return ()
-    return (ctx.span(*dated.span("wq" if dated.re is DATE_AFTER else "wp")),)
+    written = dated.span("wq" if dated.re is DATE_AFTER else "wp")
+    return (ctx.span(*statement.layout.place(*written)),)
 
 
 def _is_report(ctx: ExtractionContext) -> bool:
@@ -130,32 +124,35 @@ def _is_report(ctx: ExtractionContext) -> bool:
     )
 
 
-def _moment_before(ctx: ExtractionContext, facts: FactView, position: int) -> RepealTiming:
+def _moment_before(
+    ctx: ExtractionContext, facts: FactView, statement: RepealStatement
+) -> RepealTiming:
     """The moment named by the nearest clause of the sentence that names one.
 
     A clause in which the subject commences ("本办法自X起施行") ends the
     search: the repeal goes with it, not with what the sentence said earlier.
     """
 
-    begin = _wrapped_sentence_start(ctx, position)
-    window = max(begin, position - _LOOK_BACK)
-    clauses = list(_CLAUSE.finditer(ctx.text, window, position))
+    text = statement.layout
+    begin = text.at(_wrapped_sentence_start(ctx, statement.opens))
+    window = max(begin, text.at(statement.near))
+    clauses = list(_CLAUSE.finditer(text.written, window, text.at(statement.anchor)))
     if window > begin and len(clauses) > 1:
         del clauses[0]  # cut in the middle
     for index, found in enumerate(reversed(clauses)):
         label = _CLAUSE_LABEL.match(found.group(0))
         start = found.start() + (label.end() if label else 0)
-        text = ctx.text[start : found.end()].strip()
-        commences = _SELF_COMMENCES.fullmatch(text)
+        clause = text.written[start : found.end()].strip()
+        commences = _SELF_COMMENCES.fullmatch(clause)
         if commences is not None and _is_subject(ctx, commences.group("title")):
             return RepealTiming()
-        neighbour = _REPEAL.search(text)
+        neighbour = _REPEAL.search(clause)
         if neighbour is not None and neighbour.group("event"):
             # "《B》自平台建成之日起废止" followed by "《A》同时废止": the same moment
-            text = neighbour.group("event").rstrip("，, \u3000")
-        elif _MOMENT_CLAUSE.match(text) is None:
+            clause = neighbour.group("event").rstrip("，, \u3000")
+        elif _MOMENT_CLAUSE.match(clause) is None:
             continue
-        timing = _named_moment(ctx, facts, text)
+        timing = _named_moment(ctx, facts, clause)
         if timing is None:
             continue
         if timing.day is None:
@@ -163,14 +160,13 @@ def _moment_before(ctx: ExtractionContext, facts: FactView, position: int) -> Re
         # a date further away dates what stands next to it, not the repeal
         if index > 0:
             return RepealTiming()
-        return RepealTiming(day=timing.day, evidence=(ctx.span(start, found.end()),))
+        return RepealTiming(day=timing.day, evidence=(ctx.span(*text.place(start, found.end())),))
     return RepealTiming()
 
 
-def _wrapped_sentence_start(ctx: ExtractionContext, position: int) -> int:
+def _wrapped_sentence_start(ctx: ExtractionContext, begin: int) -> int:
     """The start of the sentence; a line broken after a comma does not begin one."""
 
-    begin = ctx.sentence_start(position)
     for _ in range(_MAX_WRAPPED_LINES):
         last = begin - 1
         while last >= 0 and ctx.text[last].isspace():
@@ -207,15 +203,16 @@ def exceptions(ctx: ExtractionContext, statement: RepealStatement) -> tuple[Evid
     """The clauses next to the repeal that exempt something from it."""
 
     found: list[Evidence] = []
-    begin = max(ctx.sentence_start(statement.anchor), statement.anchor - _LOOK_BACK)
-    if before := _EXCEPTION_BEFORE.search(ctx.text, begin, statement.target.start):
-        found.append(ctx.span(*before.span("x")))
+    text = statement.layout
+    begin = text.at(max(statement.opens, statement.near))
+    if before := _EXCEPTION_BEFORE.search(text.written, begin, text.at(statement.target.start)):
+        found.append(ctx.span(*text.place(*before.span("x"))))
     for note in _NOTE.finditer(ctx.text, statement.target.start, statement.target.end):
         if note.group("n").endswith(("除外", "不在此限", "不受此限")):
             found.append(ctx.span(*note.span("n")))
     if statement.carved is not None:
         found.append(ctx.span(*statement.carved))
-    if after := _EXCEPTION_AFTER.match(ctx.text, statement.finish):
+    if after := _EXCEPTION_AFTER.match(text.written, text.at(statement.finish)):
         group = next(name for name in ("same", "next", "paren") if after.group(name))
-        found.append(ctx.span(*after.span(group)))
+        found.append(ctx.span(*text.place(*after.span(group))))
     return tuple(dict.fromkeys(found))

@@ -53,7 +53,12 @@ _OPEN = r"将|应当|应予|应该|应|须|可以|可能|可|有望|届时|适�
 _RASH = r"擅自|随意|任意|单方面|单方|违规|违法"
 # Longest first and possessive: a run of words is read in one way, in linear time.
 _FIXED = sorted("|".join((_PLAIN, _NEGATION, _REPORT, _OPEN, _RASH)).split("|"), key=len)[::-1]
+LONG_WORDS = "|".join(word for word in _FIXED if len(word) > 1)
+LONG_INTENT = r"建议|计划|预计|暂定|提议|是否|能否|应否|可否|提请|提出|考虑|酝酿|正在研究"
+# a line may end with one of these, but not the statement that it changes
+SWAYING = rf"(?:{_INTENT}|{_NEGATION}|{_REPORT}|{_OPEN})"
 WORDS = rf"(?>(?:{_INTENT}|{'|'.join(_FIXED)})\s*+)*+"
+LINE_WORDS = WORDS.replace(r"\s*+", "")  # the same within one line of a text without spaces
 NEGATED = re.compile(
     rf"(?:(?:{_NEGATION})\s*+(?:(?:{_PLAIN}|{_OPEN}|{_RASH}|再|得|经)\s*+)*|(?:不得|不能|严禁|禁止)以[^，,。；的]{{1,12}})$"
 )
@@ -67,21 +72,21 @@ OWN_ASPECT = re.compile(
 FUTURE = re.compile(r"将")
 
 # --- arguments ---------------------------------------------------------------------------
-_COUNT = r"(?:[\d一二两三四五六七八九十]+\s*+[件份项个部])"
+COUNT = r"(?:[\d一二两三四五六七八九十]+\s*+[件份项个部])"
 _NOUN = r"(?:规范性|政策性?|行政)?(?:文件|政策|文)"
 GROUP = (
     r"(?:及其[^，,。；《》]{1,12}?(?:文件|细则|规定|办法|政策|附件|通知|公告|意见)|一文"
     r"|(?:以及|[及和与])其?(?:全部|所有|相关|有关)?附[件表](?![^\S\n]*[\d一二三四五六七八九十所中列]|[^，,。；《》]{0,20}的\s*《)"
     r"|(?:和|及|以及)其他[^，,。；《》]{1,25}?(?:文件|规定|政策|通知|办法)"
-    rf"|等\s*+(?:有关|相关|配套|系列)?\s*+{_COUNT}?\s*+{_NOUN}?|{_COUNT}\s*+{_NOUN}|{_NOUN}(?![法字]))"
+    rf"|等\s*+(?:有关|相关|配套|系列)?\s*+{COUNT}?\s*+{_NOUN}?|{COUNT}\s*+{_NOUN}|{_NOUN}(?![法字]))"
 )
 COLLECTIVE = re.compile(
     r"(?:下列|以下|如下|下述|附件所列的?|附件中的?|附件)\s*+"
-    rf"{_COUNT}?\s*+(?:规范性|政策性?|行政|政策)*(?:文件|政策|办法|规定|通知|制度)"
+    rf"{COUNT}?\s*+(?:规范性|政策性?|行政|政策)*(?:文件|政策|办法|规定|通知|制度)"
 )
 ANAPHOR = re.compile(
-    rf"(?P<all>上述|前述|以上|上列|前列)\s*+{_COUNT}?\s*+(?:规范性|政策)*{KIND}"
-    rf"|(?P<one>该|此)\s*+{_COUNT}?\s*+{KIND}|(?P<old>原|旧)\s*+{KIND}"
+    rf"(?P<all>上述|前述|以上|上列|前列)\s*+{COUNT}?\s*+(?:规范性|政策)*{KIND}"
+    rf"|(?P<one>该|此)\s*+{COUNT}?\s*+{KIND}|(?P<old>原|旧)\s*+{KIND}"
 )
 JOINER = re.compile(rf"\s*+(?:{GROUP}\s*+)?(?:(?:以及|及其|包括|[、，,和及与暨含])\s*+)*")
 ANNEX = re.compile(r"\s*+(?:的\s*+)?附[件表]\s*+[\d一二三四五六七八九十]*\s*+")
@@ -98,7 +103,8 @@ LISTED_THERE = re.compile(
 )
 EXEMPT = re.compile(r"\s*+(?:除外|不在此[列限]|继续有效|仍然?有效)")
 PARTIAL_START = re.compile(
-    r"\s*+(?:的)?(?:除?第\s*+[一二三四五六七八九十百零〇\d]|中|所附|附件|附表|部分|个别|有关|相关)"
+    r"[^\S\n]*+(?:的)?(?:除?第\s*+[一二三四五六七八九十百零〇\d]|中|所附|附件|附表|部分|个别|有关|相关"
+    r"|(?:下列|以下)(?:规定|条款|内容|条文))"
 )
 PARTS = (
     rf"(?:{_PARTS}|第[一二三四五六七八九十百零〇\d]+[章节编]|附[件表](?:[^\S\n]*+[\d一二三四五六七八九十]+)?"
@@ -152,9 +158,9 @@ ACT_NOUN = re.compile(r"的\s*+(?:决定|通知|公告|公示|批复|命令|令|
 PLAN_NOUN = re.compile(r"的\s*+(?:建议|请示|提案|议案|设想|动议|意见建议|草案)")
 RELATIVE = re.compile(r"\s*+的\s*+(?:原)?\s*+(?=《)")
 LISTED = re.compile(
-    r"\s*+(?:的)?\s*+(?:下列|以下|如下|下述)?\s*+(?:规范性|政策性?|行政)*(?:文件|政策|办法|规定)?\s*+"
+    rf"\s*+(?:的)?\s*+(?:下列|以下|如下|下述)?\s*+{COUNT}?(?:规范性|政策性?|行政)*(?:文件|政策|办法|规定)?\s*+"
     r"(?:目录|清单|名单|如下|包括|有|为)*\s*+[：:]\s*+"
-    r"|\s*+(?:的)?(?:下列|以下|如下|下述)?(?:规范性|政策性?)*文件(?:目录|清单|名单)?[^\S\n]*+[。]?[^\S\n]*+\n\s*+"
+    rf"|\s*+(?:的)?(?:下列|以下|如下|下述)?{COUNT}?(?:规范性|政策性?)*文件(?:目录|清单|名单)?[^\S\n]*+[。]?[^\S\n]*+\n\s*+"
 )
 LABEL = (
     r"(?:第[一二三四五六七八九十百零〇\d]+[条款项]|[（(]?[一二三四五六七八九十\d□]+[）)、.．]"
@@ -165,6 +171,8 @@ NOTE = (
     rf"\s*+[（(]{FILL}*[）)]|[^\S\n]*+[，,]?[^\S\n]*+(?![和及与暨])[一-龥]{{1,12}}\s*+"
     r"(?:[〔［\[]\s*+\d{4}\s*+[〕］\]]|[（(]□{4}[）)])\s*+(?:第\s*+)?\d{1,4}\s*+号"
 )
+# a title with the brackets and the number after it
+TITLE = re.compile(rf"(?:(?P<former>原(?:来的)?|旧)\s*+)?《(?P<t>{FILL}+)》(?:{NOTE})*")
 ITEM = re.compile(
     rf"[\s、，,；;。和及与]*(?:{LABEL}\s*+(?P<by>[^《》。；：:！？\n]{{0,40}}?))?(?:原(?:来的)?|旧)?\s*+(?=《)"
 )
@@ -199,6 +207,8 @@ BARE = re.compile(
     rf"(?:(?P<dated>(?:自|从|于)?\s*+{written_day('r')}\s*+起?)\s*+|(?P<event>{_REPEAL_EVENT})\s*+)?"
     rf"(?P<second>{WORDS})"
 )
+# the same before a predicate on one line, so that many lines of such words are read once
+LINE_BARE = BARE.pattern.replace(r"\s*+", r"[^\S\n]*+")
 COMMENCES = re.compile(r"\s*+(?:自|从|于)[^，,。；]{1,40}?(?:施行|实施|执行|试行|生效)")
 MOMENT_CLAUSE_END = re.compile(r"(?:后|时|日|起|届满|期满)\s*+[，,]\s*+$")
 FRAME = re.compile(r"据悉|日前|据了解|据报道|据介绍")

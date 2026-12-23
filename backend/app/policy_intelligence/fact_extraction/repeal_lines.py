@@ -25,6 +25,7 @@ _BREAK = re.compile(rf"》{_CLOSED}{_BLANK}(?P<mark>[；;\n]){_NEXT}(?=《)")
 # "废止" at the end of a line, with the titles below it
 _OPENED = re.compile(
     rf"(?:{words.PREDICATE.pattern}){_BLANK}(?P<mark>\n){_NEXT}《{words.FILL}+》{_CLOSED}{_BLANK}"
+    rf"(?:(?:以及|[和及与暨、]){_OLD}《{words.FILL}+》{_CLOSED}{_BLANK}){{0,100}}+"
     r"(?:$|[；;。\n，,、])"
 )
 _BETWEEN = re.compile(rf"(?:{_BLANK}{words.GROUP})?{_BLANK}[；;\n]{_NEXT}")
@@ -70,6 +71,10 @@ def breaks(masked: str) -> set[int]:
         before = masked[max(0, match.start() - 60) : match.start()]
         lead = _LINE.split(before)[-1]
         above = before[: len(before) - len(lead)].rstrip()
+        # "本办法施行后" and a comma before "废止"
+        said, comma, own = lead.rpartition("，")
+        if comma and "》" not in said and words.PREDICATE.search(said) is None:
+            lead = own
         if words.BARE.fullmatch(lead) and not above.endswith(("》", "）", ")", "号", "文件")):
             found.add(match.start("mark"))
     return found

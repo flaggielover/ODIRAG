@@ -1,19 +1,20 @@
 """Noun phrases that end with a title, read before the sentence is (WP-POL, E1, E2).
 
 In "《A》附件所列的《B》", "根据《A》制定的《B》" and "市财政局印发的《B》" the words before 《B》
-only say which document it is, and 《A》 is not what the sentence is about. They are blanked
-out, so that every order of the sentence and every kind of list meets the bare 《B》 and
+only say which document it is, and 《A》 is not what the sentence is about. The same words
+may describe a whole list: "市水务局印发的下列文件". They are taken out of the text, so that
+every order of the sentence and every kind of list meets the bare 《B》 or "下列文件" and
 needs no rule of its own for them.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from app.policy_intelligence.fact_extraction import repeal_lines as lines
 from app.policy_intelligence.fact_extraction import repeal_words as words
+from app.policy_intelligence.fact_extraction.repeal_layout import Layout
 
 _INSIDE = r"[^，,。；;：:！!？?、《》\n]"
 _END = r"的\s*+"
@@ -59,6 +60,10 @@ _ANOTHER = re.compile(
 _BODY = re.compile(
     rf"》{_CLOSED}\s*+(?:以及|[及和与暨、，,；;]|(?<=\n))\s*+(?:{words.LABEL}\s*+)?(?P<by>{words.AGENT})\s*+$"
 )
+# "废止市教育局根据《A》制定的《B》"
+_BODY_AFTER = re.compile(
+    rf"(?:{words.PREDICATE.pattern})了?(?P<by>(?!的){_INSIDE}{{0,30}}?(?:政府|委员会|办公[厅室]|[局厅部委署院]))\n?$"
+)
 # after a comma or on a new line only the words of an issue do: "执行市财政局印发的《B》" does not
 _ISSUED = re.compile(
     rf"{_CLOSED}[^\S\n]*+(?:[，,；;]\s*+|\n\s*+)(?:{words.LABEL}\s*+)?(?:(?:以及|[及和与暨])\s*+)?"
@@ -66,85 +71,207 @@ _ISSUED = re.compile(
     rf"(?P<words>{_NO_EVENT}{_ISSUE})"
 )
 
+# "下列文件" with a title below it stands for the titles of its list
+_KINDS = r"(?:规范性|政策性?|行政)*(?:文件|政策|办法|规定|通知|制度)"
+_TO_ITEMS = rf"(?=[^《。；！？\n]{{0,60}}[：:\n]\n?(?:{words.LABEL})?[^《。；：:\n]{{0,40}}《|《)"
+_GROUP_HEAD = re.compile(
+    rf"(?:(?:下列|以下|如下|下述){words.COUNT}?{_KINDS}|(?:规范性|政策性?|行政)*文件(?=[：:])){_TO_ITEMS}"
+)
+_GROUP_WORDS = re.compile(
+    rf"(?:下列|以下|如下|下述)(?P<words>{_NO_EVENT}{_INSIDE}{{1,40}}?的)(?={_KINDS}{_TO_ITEMS})"
+)
+_GROUP_MARK = re.compile(rf"[：:]\n?(?:{words.LABEL})?")
+_AND = re.compile(rf"{_CLOSED}(?:以及|[及和与暨])")
+# "废止市财政局" / "印发的《B》": the words that lead from the predicate to its object
+_LEADS = re.compile(
+    rf"(?:{words.PREDICATE.pattern})了?"
+    rf"(?P<words>(?![时前的之并但且]|.*[：:。；;]){_NO_EVENT}(?:{_INSIDE}{{1,40}}?的|{_ISSUE}))$"
+)
+_BARE_END = re.compile(rf"(?:{words.BARE.pattern})(?:{words.PREDICATE.pattern})了?")
+_ISSUE_ONLY = re.compile(_ISSUE)
+_LINE_CLOSED = re.compile(rf"{_CLOSED}[；;，,、]?\n")
+_GOES_ON = re.compile(rf"{_CLOSED}\n(?:以及|[和及与暨])")  # a line that begins with "和"
+_LABELLED = re.compile(rf"\n(?:{words.LABEL})(?![规所中的列载])")
+_CLAUSE_END = re.compile(r"[。；;！？\n，,：:]")
+
 _MOST_BASES = 6
+_LONGEST = 200
 
 
 @dataclass(slots=True)
 class Phrases:
-    masked: str
-    begins: dict[int, int] = field(default_factory=dict)  # where the phrase of a title begins
-    holders: set[int] = field(default_factory=set)  # titles that only qualify another one
+    """What was found, by the position in the document of the title that ends a phrase."""
+
+    begins: dict[int, int] = field(default_factory=dict)  # where its phrase begins
     # "《C》和《A》附件所列的《B》" may speak of the annexes of both: 《C》 is not certain
     shared: set[int] = field(default_factory=set)
 
 
-def reduced(masked: str, spans: Sequence[tuple[int, int]]) -> Phrases:
-    """The text with the words blanked out that only describe a title; ``spans``: the titles."""
-
-    found = Phrases(masked)
-    pieces: list[str] = []
-    done = 0
-    for index in range(1, len(spans)):
-        (begin, end), (start, _) = spans[index - 1], spans[index]
-        if start - end > 200:
-            continue
-        if role := _founds(masked, spans, index):
-            opens, first = role
-            found.holders.update(item[0] for item in spans[first:index])
-        elif match := _described(masked, end, start):
-            opens = match.start("words")
-        elif _HOLDS.fullmatch(masked, end, start):
-            opens = found.begins.get(begin, begin)
-            found.holders.add(begin)
-            _share(found, spans, index - 1)
-        elif match := _COORDINATE.fullmatch(masked, end, start):
-            opens = match.start("words")
-        else:
-            continue
-        found.begins[start] = opens
-        pieces += [masked[done : max(done, opens)], " " * (start - max(done, opens))]
-        done = start
-    found.masked = "".join((*pieces, masked[done:]))
-    return found
+@dataclass(frozen=True, slots=True)
+class _Head:
+    start: int
+    end: int
+    title: bool
 
 
-def _founds(masked: str, spans: Sequence[tuple[int, int]], index: int) -> tuple[int, int] | None:
-    """Where "根据《A》和《C》制定的" begins, and which title is the first in it."""
+def reduce(text: Layout) -> Phrases:
+    """Take the words out of ``text`` that only describe a title or a list."""
 
-    end, start = spans[index - 1][1], spans[index][0]
-    ties = ((_FOUNDS, words.ROLE), (_COMPARED, _WITH))
-    leads = [lead for tie, lead in ties if tie.fullmatch(masked, end, start)]
-    if not leads:
+    text.without([match.span("words") for match in _GROUP_WORDS.finditer(text.masked)])
+    found = _Reduction(text.masked)
+    dropped = found.run()
+    phrases = Phrases(
+        {text.origin[start]: text.origin[opens] for start, opens in found.begins.items()},
+        {text.origin[start] for start in found.shared},
+    )
+    text.without(dropped)
+    return phrases
+
+
+class _Reduction:
+    def __init__(self, masked: str) -> None:
+        self._masked = masked
+        self._heads = sorted(
+            (
+                _Head(match.start(), match.end(), pattern is words.TITLE)
+                for pattern in (words.TITLE, _GROUP_HEAD)
+                for match in pattern.finditer(masked)
+            ),
+            key=lambda head: head.start,
+        )
+        self.begins: dict[int, int] = {}
+        self.shared: set[int] = set()
+
+    def run(self) -> list[tuple[int, int]]:
+        dropped: list[tuple[int, int]] = []
+        for index, head in enumerate(self._heads):
+            opens = self._opens(index)
+            if opens is not None:
+                self.begins[head.start] = opens
+                while dropped and dropped[-1][0] >= opens:
+                    dropped.pop()
+                dropped.append((opens, head.start))
+            if not head.title and (span := self._appended(index)) is not None:
+                dropped.append(span)
+        return dropped
+
+    def _opens(self, index: int) -> int | None:
+        """Where the words begin that describe a head."""
+
+        start = self._heads[index].start
+        if index and self._heads[index - 1].title:
+            end = self._heads[index - 1].end
+            if start - end <= _LONGEST and (opens := self._tied(index, end, start)) is not None:
+                return opens
+        return self._led(index)
+
+    def _tied(self, index: int, end: int, start: int) -> int | None:
+        gap = _Gap(self._masked, end, start)
+        if (opens := self._founds(index, gap)) is not None:
+            return opens
+        for match in (gap.match(_COORDINATE), gap.match(_ISSUED, lined=True)):
+            # "《A》附件1和附件2所列的《B》" is not a pair
+            if match is not None and _ANOTHER.match(match.group("words")):
+                return gap.position(match)
+        if gap.labelled:
+            return None
+        if gap.match(_HOLDS):
+            holder = self._heads[index - 1].start
+            self._share(index - 1)
+            return self.begins.get(holder, holder)
+        match = gap.match(_COORDINATE)
+        return gap.position(match) if match else None
+
+    def _founds(self, index: int, gap: _Gap) -> int | None:
+        """Where "根据《A》和《C》制定的" begins."""
+
+        ties = ((_FOUNDS, words.ROLE), (_COMPARED, _WITH))
+        leads = [lead for tie, lead in ties if not gap.labelled and gap.match(tie)]
+        for first in range(index - 1, max(-1, index - 1 - _MOST_BASES), -1) if leads else ():
+            begin = self._heads[first].start
+            before = self._masked[max(0, begin - 12) : begin]
+            role = next((found for lead in leads if (found := lead.search(before))), None)
+            if role is not None and _ENDS.search(before) is None:
+                opens = max(0, begin - 12) + role.start()
+                window = max(0, opens - 60)
+                text = self._masked[window:opens]
+                body = _BODY.search(text) or _BODY_AFTER.search(text)
+                return window + body.start("by") if body else opens
+            previous = self._heads[first - 1] if first else None
+            if previous is None or not words.JOINER.fullmatch(self._masked, previous.end, begin):
+                break
         return None
-    for first in range(index - 1, max(-1, index - 1 - _MOST_BASES), -1):
-        begin = spans[first][0]
-        before = masked[max(0, begin - 12) : begin]
-        role = next((found for lead in leads if (found := lead.search(before))), None)
-        if role is not None and _ENDS.search(before) is None:
-            opens = max(0, begin - 12) + role.start()
-            window = max(0, opens - 60)
-            body = _BODY.search(masked[window:opens])
-            return (window + body.start("by") if body else opens), first
-        if first == 0 or not words.JOINER.fullmatch(masked, spans[first - 1][1], begin):
-            break
-    return None
+
+    def _led(self, index: int) -> int | None:
+        """The words between "废止" and its object. Without a line break in them the sentence
+        can be read as it is, unless they describe a list."""
+
+        head = self._heads[index]
+        gap = _Gap(self._masked, max(0, head.start - _LONGEST // 2), head.start)
+        match = _LEADS.search(gap.flat)
+        if match is None:
+            return None
+        opens = gap.position(match)
+        between = self._masked[opens : head.start]
+        if between[0] == "\n":
+            # "《A》同时废止" may end a line, and "市财政局印发的《B》" begin the next
+            lead = _CLAUSE_END.split(self._masked[max(0, opens - _LONGEST) : opens])[-1]
+            if not (_ISSUE_ONLY.fullmatch(match.group("words")) and _BARE_END.fullmatch(lead)):
+                return None
+            return opens + 1
+        return opens if "\n" in between or not head.title else None
+
+    def _appended(self, index: int) -> tuple[int, int] | None:
+        """ "《A》和下列文件", then "1.《B》": the list goes on from 《A》."""
+
+        head = self._heads[index]
+        mark = _GROUP_MARK.match(self._masked, head.end)
+        if mark is None or index == 0 or not self._heads[index - 1].title:
+            return None
+        opens = self.begins.get(head.start, head.start)
+        if _AND.fullmatch(self._masked, self._heads[index - 1].end, opens) is None:
+            return None
+        return head.start, mark.end()
+
+    def _share(self, holder: int) -> None:
+        for index in range(holder, 0, -1):
+            previous, item = self._heads[index - 1], self._heads[index]
+            between = self._masked[previous.end : self.begins.get(item.start, item.start)]
+            if (
+                previous.start in self.shared
+                or (lines.apart(between) and not _GOES_ON.match(between))
+                or not words.JOINER.fullmatch(between)
+            ):
+                break
+            self.shared.add(previous.start)
 
 
-def _described(masked: str, end: int, start: int) -> re.Match[str] | None:
-    """ "和市财政局印发的": what describes the second of two titles, and names no place."""
+class _Gap:
+    """The text between two heads, read without its line breaks."""
 
-    match = _COORDINATE.fullmatch(masked, end, start) or _ISSUED.fullmatch(masked, end, start)
-    return match if match and _ANOTHER.match(masked, match.start("words"), start) else None
+    def __init__(self, masked: str, begin: int, end: int) -> None:
+        text = masked[begin:end]
+        self._begin = begin
+        self._kept = [index for index, mark in enumerate(text) if mark != "\n"]
+        self.flat = text.replace("\n", "")
+        self.labelled = _LABELLED.search(text) is not None
+        closed = _LINE_CLOSED.match(text)
+        # the line break after a complete item is the one that separates two items
+        self._break = closed.end() - 1 if closed else None
 
+    def match(self, pattern: re.Pattern[str], *, lined: bool = False) -> re.Match[str] | None:
+        if not lined or self._break is None:
+            return pattern.fullmatch(self.flat)
+        return pattern.fullmatch(f"{self.flat[: self._break]}\n{self.flat[self._break :]}")
 
-def _share(found: Phrases, spans: Sequence[tuple[int, int]], holder: int) -> None:
-    for index in range(holder, 0, -1):
-        previous, item = spans[index - 1], spans[index]
-        between = found.masked[previous[1] : item[0]]
-        if (
-            previous[0] in found.shared
-            or lines.apart(between)
-            or not words.JOINER.fullmatch(between)
-        ):
-            break
-        found.shared.add(previous[0])
+    def position(self, match: re.Match[str]) -> int:
+        """Where the words of a match begin, with a line break in front of them."""
+
+        start = match.start("words")
+        if len(match.string) > len(self.flat):
+            assert self._break is not None
+            if start > self._break:
+                start -= 1
+            if start == self._break:
+                return self._begin + self._break + 1
+        return self._begin + (self._kept[start - 1] + 1 if start else 0)

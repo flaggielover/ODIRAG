@@ -983,6 +983,237 @@ def test_e1_e2_every_description_in_every_order(
     assert three(order.format(objects)) == ("URE" if shared else "RRE")
 
 
+BLANKS = [
+    "\n",
+    "\r\n",
+    "\n\u3000\u3000",
+    " \n\n",
+    " ",
+    "\u3000",
+    " " * 28,
+    " " * 29,
+    " " * 400,
+    " " * 1600,
+]
+WRAPPED = {  # "|" marks where a line may end inside a phrase
+    "废|止甲附|件|所|列|的|乙。": "ERE",
+    "废止|甲|附件所列的乙|和|丙。": "ERR",
+    "甲附件|所列的|乙同|时|废|止。": "ERE",
+    "现将甲附件|所列的乙|予以|废止。": "ERE",
+    "废止根|据甲|制|定|的|乙。": "ERE",
+    "根据甲|制定的|乙同时|废止。": "ERE",
+    "废止|市财政局|印|发|的甲|及|其附|件。": "REE",
+    "废止甲|、|市财政局印发|的乙。": "RRE",
+    "废止甲中|关于|补贴的|规定。": "EEE",
+    "不|得|废止甲。": "EEE",
+    "建|议|废止甲、|乙。": "EEE",
+    "废止市水务局|印发的|下|列|文|件|：\n1.甲\n2.乙。": "RRE",
+    "废止丙附件|所列的下列|文件：甲、|乙。": "RRE",
+    "现将根据丙|制定的|下列|文件|予以|废止：\n（一）甲\n（二）乙。": "RRE",
+}
+
+
+@pytest.mark.parametrize(
+    "blank", BLANKS, ids=[ascii(blank[:4]) + str(len(blank)) for blank in BLANKS]
+)
+@pytest.mark.parametrize("statement", WRAPPED)
+def test_e2_g6_the_layout_inside_a_phrase_changes_nothing(statement: str, blank: str) -> None:
+    pieces, expected = statement.split("|"), WRAPPED[statement]
+    assert three("".join(pieces)) == expected
+    for cut in range(1, len(pieces)):
+        wrapped = "".join(pieces[:cut]) + blank + "".join(pieces[cut:])
+        assert three(wrapped) == expected, repr(wrapped)
+    assert three(blank.join(pieces)) == expected
+
+
+@pytest.mark.parametrize(
+    "blank", BLANKS, ids=[ascii(blank[:4]) + str(len(blank)) for blank in BLANKS]
+)
+@pytest.mark.parametrize(
+    "template",
+    [
+        "废止《雁山水域保护办法》附件{}所列的《澄江渡运管理规定》。",
+        "《雁山水域保护办法》附件{}所列的《澄江渡运管理规定》同时废止。",
+        "废止根据《雁山水域保护办法》{}制定的《澄江渡运管理规定》。",
+        "废止市水务局{}印发的《澄江渡运管理规定》。",
+    ],
+)
+def test_g6_the_object_the_scope_and_the_quotation_survive_the_layout(
+    template: str, blank: str
+) -> None:
+    text = SOURCE + template.format(blank)
+    source = record(text, "丙办法", "c")
+    (relation,) = [item for item in source.relations if item.kind.value == "repeals"]
+    assert relation.target_title == "澄江渡运管理规定"
+    assert relation.scope is RepealScope.WHOLE and relation.modality is EffectModality.DEFINITE
+    evidence = relation.evidence
+    assert text[evidence.start : evidence.end] == evidence.quote
+    assert "废止" in evidence.quote and "《澄江渡运管理规定》" in evidence.quote
+    holder = record("《雁山水域保护办法》\n本办法自2019年1月1日起施行。", "雁山水域保护办法", "t")
+    result = PolicyKnowledgeBase([source, holder]).status_as_of("雁山水域保护办法", AS_OF)
+    assert result.status is TemporalStatus.EFFECTIVE_NO_END_STATED
+    assert not any("部分内容" in note for note in result.notes)
+
+
+@pytest.mark.parametrize(
+    ("statement", "expected"),
+    [  # a line break that does end something
+        ("甲同时废止\n市财政局印发的乙自2022年1月1日起施行。", "REE"),
+        ("甲同时废止\n市财政局印发的乙继续有效。", "REE"),
+        ("废止甲。\n附件所列的乙继续有效。", "REE"),
+        ("废止甲\n第三条 本方案由市局负责解释。", "REE"),
+        ("废止甲\n附件：废止文件目录", "REE"),
+        ("废止甲\n根据乙制定的标准另行公布。", "REE"),
+        ("废止甲\n由市财政局根据乙办理。", "REE"),
+        ("废止甲附件\n乙。", "ERE"),
+        ("废止甲附件\n2015年印发的乙。", "ERE"),
+        ("执行甲\n停止执行乙。", "ERE"),
+        ("一、废止甲\n二、执行乙", "REE"),
+        ("甲自印发之日起施行\n乙同时废止。", "ERE"),
+        ("1.甲\n2.乙\n停止收取相关费用。", "EEE"),
+        ("关于有关事项的建议\n一、废止甲。", "REE"),
+        ("废止市水务局印发的下列文件：\n1.甲\n2.乙\n丙继续有效。", "RRE"),
+        ("根据丙制定的下列文件继续有效：\n1.甲\n2.乙", "EEE"),
+        ("废止丙的下列规定：\n1.第三条\n2.第五条", "EEE"),
+        ("废止丙和市水务局印发的下列文件：\n1.甲\n2.乙", "RRR"),
+        ("废止丙以及下列文件：甲、乙。", "RRR"),
+        ("废止附件所列的\n下列文件：\n乙", "ERE"),
+        ("经市政府同意，废止\n甲第三条。", "EEE"),
+        ("经市政府同意，废止\n甲第三条中列明的乙。", "ERE"),
+    ],
+)
+def test_e1_e2_a_line_break_that_ends_something_is_kept(statement: str, expected: str) -> None:
+    assert three(statement) == expected
+
+
+@pytest.mark.parametrize(
+    "statement", ["废止《丁办法》附件。", "废止《丁办法》\n附件。", "废止《丁办法》附\n件。"]
+)
+def test_e5_the_annex_alone_is_still_a_part(statement: str) -> None:
+    result = status(statement)
+    assert result.status is TemporalStatus.EFFECTIVE_NO_END_STATED
+    assert any("部分内容" in note for note in result.notes)
+
+
+@pytest.mark.parametrize("blank", ["\n", "\r\n", "\n\u3000\u3000", " \n\n", " ", " " * 60])
+def test_e6_g6_the_date_and_the_moment_survive_the_layout(blank: str) -> None:
+    pieces = ["自2", "02", "2年", "1月", "1日", "起", "废止《丁办法》。"]
+    for cut in range(1, len(pieces)):
+        wrapped = "".join(pieces[:cut]) + blank + "".join(pieces[cut:])
+        (relation,) = repeals(wrapped).values()
+        assert relation.modality is EffectModality.DEFINITE, repr(wrapped)
+        assert relation.effective_from == date(2022, 1, 1), repr(wrapped)
+    pieces = ["本", "办", "法", "施", "行", "后", "，", "《丁办法》同时废止。"]
+    for cut in range(1, len(pieces)):
+        wrapped = "".join(pieces[:cut]) + blank + "".join(pieces[cut:])
+        assert status(wrapped).status is TemporalStatus.REPEALED_PER_STATEMENT, repr(wrapped)
+
+
+@pytest.mark.parametrize("blank", ["\n", "\r\n", "\n\u3000\u3000", " ", " " * 60, " " * 400])
+@pytest.mark.parametrize(
+    "statement",
+    [  # "|" marks where a line may end
+        "待|新|系|统|上|线|后，废止《丁办法》。",
+        "新平台建|成|后，《丁办法》同时废止。",
+        "如|国|家|出台|新规|定，《丁办法》同时废止。",
+        "《丁办法》自|平台|建|成|之日|起废止。",
+        "经市政|府|批|准|后，《丁办法》废止。",
+        "除|第|三|条|外，《丁办法》同时废止。",
+        "废止《丁办法》，第三|条除|外。",
+        "《丁办法》废止，自20|23年1月|1日起|生|效。",
+        "《丁办法》已|于|2020|年废止。",
+    ],
+)
+def test_e6_g6_the_condition_and_the_exception_survive_the_layout(
+    statement: str, blank: str
+) -> None:
+    """A condition that is lost makes a definite repeal out of a conditional one."""
+
+    def read(text: str) -> tuple[object, ...]:
+        (relation,) = repeals(text).values()
+        exceptions = ["".join(item.quote.split()) for item in relation.exceptions]
+        return relation.modality, relation.condition, relation.effective_from, exceptions
+
+    pieces = statement.split("|")
+    expected = read("".join(pieces))
+    for cut in range(1, len(pieces)):
+        wrapped = "".join(pieces[:cut]) + blank + "".join(pieces[cut:])
+        assert read(wrapped) == expected, repr(wrapped)
+
+
+@pytest.mark.parametrize(
+    "heading",
+    [
+        "办理流程如下\n经研究，",
+        "工作要求\n今后，",
+        "若干规定\n经研究决定，",
+        "自来水公司\n本办法施行后，",
+        "如皋市人民政府\n经研究，",
+        "经济发展局\n经研究，",
+        "各单位做好衔接\n此时，",
+        "除夕值班安排\n经研究，",
+        "各项工作完成\n一、",
+    ],
+)
+def test_e4_e6_a_heading_above_makes_no_condition(heading: str) -> None:
+    (relation,) = repeals(f"\n{heading}废止《丁办法》。").values()
+    assert relation.modality is EffectModality.DEFINITE and relation.condition is None
+
+
+LIST_HEADS = {
+    "bare": "下列文件",
+    "counted": "以下2件文件",
+    "issued": "市水务局印发的下列文件",
+    "held": "丙附件所列的下列文件",
+    "founded": "根据丙制定的下列规范性文件",
+    "both": "市水务局根据丙制定的下列文件",
+    "compared": "与丙不一致的下列文件",
+}
+LIST_LAYOUTS = [
+    "甲、乙。",
+    "\n1.甲\n2.乙。",
+    "\n（一）甲；\n（二）乙。",
+    "\n甲\n乙。\n四、本方案由市局负责解释。",
+    "\n1.市财政局印发的甲\n2.市财政局印发的乙。",
+]
+
+
+@pytest.mark.parametrize("layout", LIST_LAYOUTS)
+@pytest.mark.parametrize("head", LIST_HEADS)
+@pytest.mark.parametrize(
+    ("order", "expected"),
+    [
+        ("废止{}：", "RRE"),
+        ("经市政府同意，现决定废止{}：", "RRE"),
+        ("自2022年1月1日起停止执行{}：", "RRE"),
+        ("{}同时废止：", "RRE"),
+        ("现将{}予以废止：", "RRE"),
+        ("不得废止{}：", "EEE"),
+        ("建议废止{}：", "EEE"),
+    ],
+)
+def test_e1_e2_words_that_describe_a_whole_list(
+    order: str, expected: str, head: str, layout: str
+) -> None:
+    assert three(order.format(LIST_HEADS[head]) + layout) == expected
+
+
+@pytest.mark.parametrize(
+    "unit", ["不得\n", "《丁办法》\n附件", "印发的\n", "下列\n文件", "原\n", "《丁办法》及其\n"]
+)
+def test_g6_the_time_grows_with_the_number_of_lines(unit: str) -> None:
+    def fastest(count: int) -> float:
+        text, taken = f"{SOURCE}废止{unit * count}。", []
+        for _ in range(3):
+            started = time.process_time()
+            record(text, "丙办法", "c")
+            taken.append(time.process_time() - started)
+        return min(taken)
+
+    fastest(100)
+    assert fastest(400) < 9 * max(fastest(100), 0.0005)
+
+
 def test_g6_fifty_coordinated_documents_and_a_long_sentence_are_read() -> None:
     titles = "、".join(f"《第{number}号办法》（甲发〔2015〕{number}号）" for number in range(50))
     assert len(repeals(f"{titles}同时废止。")) == 50

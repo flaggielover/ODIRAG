@@ -21,7 +21,8 @@ from dataclasses import dataclass, replace
 from app.policy_intelligence.fact_extraction import repeal_lines as lines
 from app.policy_intelligence.fact_extraction import repeal_words as words
 from app.policy_intelligence.fact_extraction.context import ExtractionContext
-from app.policy_intelligence.fact_extraction.repeal_phrases import reduced
+from app.policy_intelligence.fact_extraction.repeal_layout import Layout, layout
+from app.policy_intelligence.fact_extraction.repeal_phrases import reduce
 from app.policy_intelligence.fact_extraction.values import normalize_title
 from app.policy_intelligence.models import EffectModality
 
@@ -29,11 +30,8 @@ from app.policy_intelligence.models import EffectModality
 # Blank lines are read once (possessive): they are common, and trying every way to divide
 # them takes time that grows with a power of their number.
 _SENTENCE = re.compile(
-    rf"(?:(?<=[，,、])\s*\n|[^。；;！!？?\n]|\n\s*+(?=(?:{words.BARE.pattern})[，,]?\s*+{words.WORDS}"
+    rf"(?:(?<=[，,、])\s*\n|[^。；;！!？?\n]|\n(?=(?:{words.LINE_BARE})[，,]?{words.LINE_WORDS}"
     rf"(?:{words.PREDICATE.pattern})(?![^。；，,\n]{{0,40}}《)))+"
-)
-_TARGET = re.compile(
-    rf"(?:(?P<former>原(?:来的)?|旧)\s*+)?《(?P<t>{words.FILL}+)》(?:{words.NOTE})*"
 )
 _CLAUSE_EDGE = re.compile(r"[，,：:]")
 _ISSUING_NOTICE = re.compile(
@@ -74,6 +72,7 @@ class RepealStatement:
     target: Target
     start: int  # of the quotation
     end: int
+    layout: Layout
     anchor: int  # what the sentence says before this position gives the moment
     finish: int  # the exceptions follow this position
     wording: EffectModality | None = None  # decided by the words; None: by the moment
@@ -81,6 +80,8 @@ class RepealStatement:
     event: str | None = None
     carved: tuple[int, int] | None = None
     heading: tuple[int, int] | None = None  # quoted as well when it is far from the target
+    opens: int = 0  # where the sentence of the anchor begins
+    near: int = 0  # how far back in it the moment and the exceptions are looked for
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,7 +111,8 @@ def repeal_statements(ctx: ExtractionContext) -> list[RepealStatement]:
     the same document."""
 
     reader = _Reader(ctx)
-    found = [item for sentence in reader.sentences() for item in reader.read(*sentence)]
+    read = (item for sentence in reader.sentences() for item in reader.read(*sentence))
+    found = [reader.placed(item) for item in read]
     found.extend(reader.titled())
     clear = {
         normalize_title(item.target.title)
@@ -129,19 +131,17 @@ def repeal_statements(ctx: ExtractionContext) -> list[RepealStatement]:
 class _Reader:
     def __init__(self, ctx: ExtractionContext) -> None:
         self._ctx = ctx
-        self._text = ctx.text
-        masked = words.mask(ctx.text)
-        self._phrases = reduced(masked, [match.span() for match in _TARGET.finditer(masked)])
-        self._masked = self._phrases.masked
+        text = layout(words.mask(ctx.text))
+        self._phrases = reduce(text)
+        text.written = "".join(ctx.text[index] for index in text.origin[:-1])
+        self._layout = text
+        self._joined_marks = sorted(text.joined)
+        self._masked = text.masked  # all positions are in this text, until ``placed``
         self._breaks = lines.breaks(self._masked)
         edges = {edge.end() for edge in _CLAUSE_EDGE.finditer(self._masked)}
         self._edges = sorted(edges | {position + 1 for position in self._breaks})
         self._names = _short_names(ctx.text)
-        self._targets = [
-            self._target(match)
-            for match in _TARGET.finditer(masked)
-            if match.start() not in self._phrases.holders
-        ]
+        self._targets = [self._target(match) for match in words.TITLE.finditer(self._masked)]
         self._starts = [item.start for item in self._targets]
         self._by_mark = {self._masked.index("《", item.start): item for item in self._targets}
         self._commas = [edge.start() for edge in _CLAUSE_EDGE.finditer(self._masked)]
@@ -190,6 +190,45 @@ class _Reader:
         else:
             self._earlier, self._recent = self._recent, named
         self._listing = listing
+
+    def placed(self, found: RepealStatement) -> RepealStatement:
+        """The statement with the positions of the document."""
+
+        origin, (begin, end) = self._layout.origin, self._layout.place(
+            found.target.start, found.target.end
+        )
+        anchor = self._phrases.begins.get(origin[found.anchor], origin[found.anchor])
+        opens = self._ctx.sentence_start(anchor)
+        while (last := self._joined_before(opens)) is not None:
+            opens = self._ctx.sentence_start(last)
+        start, stop = self._layout.place(found.start, found.end)
+        return replace(
+            found,
+            target=replace(found.target, start=begin, end=end),
+            start=start,
+            end=stop,
+            anchor=anchor,
+            finish=origin[found.finish - 1] + 1,
+            carved=found.carved and self._layout.place(*found.carved),
+            heading=found.heading and self._layout.place(*found.heading),
+            opens=opens,
+            near=origin[max(0, found.anchor - _NEAR)],
+        )
+
+    def _joined_before(self, opens: int) -> int | None:
+        """The line break that made ``opens`` the start of a line, if it ends nothing."""
+
+        index = bisect_left(self._joined_marks, opens)
+        if index == 0:
+            return None
+        mark = self._joined_marks[index - 1]
+        kept = bisect_left(self._layout.origin, opens)
+        return None if kept and self._layout.origin[kept - 1] > mark else mark
+
+    def _raw(self, start: int, end: int) -> str:
+        """The words of the document between two positions of the text that is read."""
+
+        return self._ctx.text[slice(*self._layout.place(start, end))] if start < end else ""
 
     # --- the predicate and its arguments ------------------------------------------------ #
     def _predicates(self, start: int, end: int) -> Iterator[_Predicate]:
@@ -256,11 +295,11 @@ class _Reader:
         position = last.end
         if part := re.compile(words.PARTS).match(self._masked, position, end):
             position = part.end()
-            chain = [*chain[:-1], replace(last, parts=self._text[part.start() : position].strip())]
+            chain = [*chain[:-1], replace(last, parts=self._raw(part.start(), position).strip())]
         elif words.PARTIAL_START.match(self._masked, position, end):
             stop = re.compile(r"[^，,。；]*").match(self._masked, position, end)
             assert stop is not None
-            parts = self._text[position : stop.end()].strip()
+            parts = self._raw(position, stop.end()).strip()
             if words.LISTED_THERE.fullmatch(parts):
                 return chain, None
             return [*chain[:-1], replace(last, parts=parts)], EffectModality.DEFINITE
@@ -326,7 +365,7 @@ class _Reader:
                 break
             position = item.end
             if part := re.compile(words.PARTS).match(self._masked, position):
-                item = replace(item, parts=part.group(0).strip())
+                item = replace(item, parts=self._raw(*part.span()).strip())
                 position = part.end()
             rest = re.compile(r"[^\n，,；;。、《]*").match(self._masked, position)
             assert rest is not None
@@ -395,7 +434,7 @@ class _Reader:
 
         if not words.PARTIAL_START.match(between) or words.LISTED_THERE.match(between):
             return [], {item.start}
-        parts = self._text[item.end : predicate.start].strip()
+        parts = self._raw(item.end, predicate.start).strip()
         reading = _worded(_said(between), understood=True)
         return [self._quoted(replace(item, parts=parts), predicate, reading)], {item.start}
 
@@ -464,7 +503,7 @@ class _Reader:
         ):
             return reading
         if limited := words.RESTRICTED.match(self._masked, position):
-            text = self._text[predicate.start : limited.end()]
+            text = self._raw(predicate.start, limited.end())
             return replace(reading, parts=reading.parts or text)
         return _UNCLEAR
 
@@ -540,7 +579,7 @@ class _Reader:
     def titled(self) -> Iterator[RepealStatement]:
         """ "《关于废止〈A〉的决定》": the title of an act says so, its text may not."""
 
-        for match in _ACT_OF_REPEAL.finditer(self._text):
+        for match in _ACT_OF_REPEAL.finditer(self._ctx.text):
             if words.NEGATED.search(match.group("lead")) or _NOT_AN_ACT.search(match.group("rest")):
                 continue
             partial = _PART_OF.search(match.group("rest"))
@@ -548,7 +587,11 @@ class _Reader:
                 match.group("t"), *match.span(), parts=partial.group(0) if partial else None
             )
             span = match.span()
-            yield self._statement(target, span, span[0], span[1], _UNCLEAR)
+            opens = self._ctx.sentence_start(span[0])
+            unclear = EffectModality.UNCLEAR
+            yield RepealStatement(
+                target, *span, self._layout, *span, unclear, opens=opens, near=opens
+            )
 
     # --- E8 ---------------------------------------------------------------------------- #
     def _may_end(self, item: Target, start: int, end: int) -> bool:
@@ -602,13 +645,13 @@ class _Reader:
     # --- helpers ------------------------------------------------------------------------ #
     def _target(self, match: re.Match[str]) -> Target:
         begin, finish = match.span("t")
-        title = self._text[begin:finish]
+        title = self._raw(begin, finish)
         return Target(
             self._names.get(normalize_title(title), title),
             match.start(),
             match.end(),
             match.group("former") is not None,
-            self._text[finish + 1 : match.end()].strip(),
+            self._raw(finish + 1, match.end()).strip(),
         )
 
     def _is_subject(self, item: Target) -> bool:
@@ -617,7 +660,7 @@ class _Reader:
     def _has_role(self, item: Target) -> bool:
         """Whether a preposition before the title, or before its description, governs it."""
 
-        begin = self._phrases.begins.get(item.start, item.start)
+        begin = item.start
         return words.ROLE.search(self._masked[max(0, begin - 12) : begin]) is not None
 
     def _clause_start(self, position: int, start: int) -> int:
@@ -653,7 +696,7 @@ class _Reader:
 
         if words.ANNEX.fullmatch(self._masked, item.end, annex.start) is None:
             return None
-        return replace(item, parts=self._text[item.end : annex.start].strip())
+        return replace(item, parts=self._raw(item.end, annex.start).strip())
 
     def _objects(self, first: Target, inside: list[Target]) -> list[Target]:
         """The coordination after "废止", without a line that has words of its own."""
@@ -701,7 +744,7 @@ class _Reader:
         joined = words.JOINER.fullmatch(rest) or lines.apart(rest)
         if not joined or (part and not rest.strip() and "\n" not in rest):
             return None
-        parts = self._text[item.end : item.end + part.end()].strip() if part else item.parts
+        parts = self._raw(item.end, item.end + part.end()).strip() if part else item.parts
         return replace(item, parts=parts)
 
     def _gap(self, begin: int, end: int) -> _Reading | None:
@@ -716,7 +759,7 @@ class _Reader:
         event = None
         if match.group("event"):
             begin, end = match.span("event")
-            event = self._text[offset + begin : offset + end]
+            event = self._layout.written[offset + begin : offset + end]
         parts = groups.get("parts")
         return replace(
             reading,
@@ -744,7 +787,8 @@ class _Reader:
         if notice is not None:  # the notice that issued a document, not the document itself
             item = replace(item, title=notice.group("t"))
             wording = EffectModality.UNCLEAR
-        if item.start in self._phrases.shared and wording in {None, EffectModality.DEFINITE}:
+        shared = self._layout.origin[item.start] in self._phrases.shared
+        if shared and wording in {None, EffectModality.DEFINITE}:
             wording = EffectModality.UNCLEAR
         if span[1] - span[0] > _LONGEST_QUOTE and heading is not None:
             span = (item.start, item.end)
@@ -753,6 +797,7 @@ class _Reader:
         return RepealStatement(
             item,
             *span,
+            self._layout,
             anchor,
             finish,
             wording,
