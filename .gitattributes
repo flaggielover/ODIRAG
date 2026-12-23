@@ -12,3 +12,4 @@ Dockerfile* text eol=lf
 .github/actionlint.yaml text eol=lf
 backend/pyproject.toml text eol=lf
 backend/requirements*.lock text eol=lf
+scripts/dev/isolated_baseline.py text eol=lf
