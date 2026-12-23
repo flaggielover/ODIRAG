@@ -58,7 +58,7 @@
 
 | ID | 问题 | 证据 | 确认状态 | 优先级 | 依赖 | 修改范围 | 验收标准 | 当前状态 | PR | 未解决风险 |
 |---|---|---|---|---|---|---|---|---|---|---|
-| A01 | `PolicyFactExtractor` 高复杂度 | radon 6.0.1：`extract` CC 123、认知 210、543 行；10 个闭包共享状态；"先写者胜出"隐式优先级 | 已复现 | P1 | PI-0 差分快照 | `policy_intelligence/` | 快照逐字节一致；最大 CC ≤ 25；423 个政策测试通过 | 设计完成；PI-0 保护基线已合并（#18 `64c0ea2`，Codex 最终组合 PASS：312 输入、410 条快照逐字段一致、5/5 变异检出）；PI-1 未启动 | P6、PI0 | 重构期间若混入语义修复将无法证明等价 |
+| A01 | `PolicyFactExtractor` 高复杂度 | radon 6.0.1：`extract` CC 123、认知 210、543 行；10 个闭包共享状态；"先写者胜出"隐式优先级 | 已复现 | P1 | PI-0 差分快照 | `policy_intelligence/` | 快照逐字节一致；最大 CC ≤ 25；423 个政策测试通过 | 设计完成；PI-0 保护基线已合并（#18 `64c0ea2`，Codex 最终组合 PASS：312 输入、410 条快照逐字段一致、5/5 变异检出）；PI-1 纯重构已合并（#24 `866e9f5`，见 §12） | P6、PI0 | 重构期间若混入语义修复将无法证明等价 |
 | A02 | 其他高复杂度核心函数 | CC > 40 共 8 个（去重后）；CC > 20 共 40 个；参数 > 6 共 30 个 | 已复现 | P2 | 各函数所有权确认 | 见 `CODE_COMPLEXITY_AUDIT.md` §4 | 每个任务包的行为快照一致；复杂度不劣化门禁 | 设计完成；CX-0 复杂度棘轮已合并（#19 `d88b888`，Codex 代码 PASS）；**仓库级强制执行未生效**（NEW-13） | P6、CX0 | 5 个函数位于 Codex 所有的问答/评测链路，需协调 |
 | A03 | 硬编码规则与规则冲突 | 政策智能 48 条模块级正则；条件性废止漏判（PI-S3/S4）已复现；中文日期/数字解析三处各自实现 | 已复现（政策规则部分）；证据门与校验器规则冲突待核实 | P2 | A01 | `policy_intelligence/`、共享文本工具（CX-2） | 规则表化；三处日期/数字解析差分测试；差异作为语义变更单独验收 | 设计完成（部分） | P6 | 证据门规则属 Codex 范围，本轮未审查其冲突 |
 | A04 | 统一生产集成架构 | 高级能力全部离线或关闭（`PHASE_6_PRODUCTION_ARCHITECTURE.md` §3）（整改前口径）。第三版：`rag/timing.py` 已局部调用 `PolicyFactExtractor`，`services/starters.py` 复用日期工具；完整生产集成未实现、未验证 | 已复现 | P1 | Codex 本轮问答修复 | `config.py`、`runtime.py`、trace、`chat.py`（经 Codex） | off/shadow/enforce 三档；enforce 需验收 ID；影子不改变回答的不变式测试 | 设计完成 | P6 | 共享文件冲突 |
@@ -73,7 +73,7 @@
 | I02 | 真实 NLI 与 LLM Judge 验证 | NLI 从未运行（模型主机不可达）；Judge 只用桩客户端测试 | 已复现 | P1 | 模型访问、费用批准 | 离线脚本与结果 | AC-I02；无真实结果时标"未验证" | 外部条件阻塞 | — | 费用与模型可用性 |
 | I03 | 自适应检索真实环境集成 | 研究结论 §10.6：不启用；固定检索加大 final k 同样或更完整（仅词法模拟） | 已复现 | P2 | WP-TR；Codex 检索改动 | `retrieval/adaptive/*` | AC-I03（同 final k、同候选预算对照） | 设计完成 | P6 | 结论可能是"只调 k"，不启用自适应 |
 | I04 | 政策智能生产集成 | `app/` 内无导入方（整改前口径）。第三版：`rag/timing.py` 局部调用抽取器，`services/starters.py` 复用日期工具；完整政策状态集成未实现、未验证 | 已复现 | P2 | PI-0…PI-2 | `policy_intelligence/`、`PolicyEnricher` | AC-I04/05 | 设计完成 | P6 | 在 I05 修复前上线会给出"确定但错误"的状态 |
-| I05 | 有效期、冲突与废止逻辑 | 合成输入复现 6 项：有效期与到期日矛盾不报冲突（S1）；跨记录合并依赖输入顺序且自相矛盾（S2）；"……后废止"误判为确定废止（S3）；"自……之日起废止"未识别（S4）；但书未记录（S5）；未决废止时说明自相矛盾（S6） | 已复现 | P1 | PI-2 | `rules/validity.py`、`temporal.py`、`patterns.py` | 每项正反例测试；快照差异逐条说明；决策日志记录 | 设计完成 | P6 | S3/S4 修复可能引入误报 |
+| I05 | 有效期、冲突与废止逻辑 | 合成输入复现 6 项：有效期与到期日矛盾不报冲突（S1）；跨记录合并依赖输入顺序且自相矛盾（S2）；"……后废止"误判为确定废止（S3）；"自……之日起废止"未识别（S4）；但书未记录（S5）；未决废止时说明自相矛盾（S6） | 已复现 | P1 | PI-2 | `rules/validity.py`、`temporal.py`、`patterns.py` | 每项正反例测试；快照差异逐条说明；决策日志记录 | PI-2 实现完成，待独立验收（[报告](PI2_SEMANTIC_REPORT.md)）；新增漏抽问题 PI-S10 至 S12（P1）未修复 | P6 | S3/S4 修复可能引入误报 |
 
 ### 2.5 Q — 评测体系（L3；Q04 为 Codex）
 
@@ -258,3 +258,17 @@
 **新冻结基线：master `5376651b1a55e33daeffa698880072db3b25a715`（树 `c9d6dc3e080252e100d39c94e09c817949a2c039`）。** 本次台账更新为纯文档改动，不改变代码基线。
 
 未启动 C2、PI-1、PI-2；未部署、未发布、未修改仓库权限或保护设置、未改写历史。
+
+## 12. PI-1 合并记录与 PI-2 状态（第五版，2026-12-22，基线 `866e9f5`）
+
+| PR | 合入 HEAD | 独立验收 | merge commit | 合并后 master CI |
+|---|---|---|---|---|
+| #24（PI-1 纯重构） | `0d26610` | [Codex PASS](https://github.com/flaggielover/ODIRAG/pull/24#pullrequestreview-6463161643)，绑定同一 SHA；L3 语料未执行 | `866e9f5` | [CI](https://github.com/flaggielover/ODIRAG/actions/runs/51098998521) · [卫生](https://github.com/flaggielover/ODIRAG/actions/runs/51098998601)，4/4 通过 |
+
+- 合并由项目所有者指示执行，合并树与受审树一致。
+- PI-2（S1–S6）先冻结[契约](PI2_SEMANTIC_CONTRACT.md)再实现。实现方自测见[报告](PI2_SEMANTIC_REPORT.md)，首轮独立验收绑定 `0a9783d`，[Codex FAIL](https://github.com/flaggielover/ODIRAG/pull/25#pullrequestreview-6463641673)，两处阻断。第二轮绑定 `a961d43`，[Codex FAIL](https://github.com/flaggielover/ODIRAG/pull/25#pullrequestreview-6464030128)，封存卷 B 通过 68/72，两处阻断。第三轮绑定 `28a2f4e`，[Codex FAIL](https://github.com/flaggielover/ODIRAG/pull/25#pullrequestreview-6464438806)，封存卷 C 通过 72/72，独立差分发现一处新增误判。第四轮已修订，待复验。
+- 新登记 PI-S10 至 S12（P1，基线已有）：动词在前、并列标题、“已被废止”等写法的废止声明识别不到，已废止的文件会被判为仍在施行。状态判断未接入问答，当前不影响线上回答。接入前必须修复，归入 WP-POL。
+- 新登记 PI-S16（P1，基线已有，归 WP-POL，接入前必须修复）：“许可证有效期三年”等其他事物的期限被当作文件自身的有效期，仍在施行的文件会被判为已到期。见[报告](PI2_SEMANTIC_REPORT.md) §7。
+- NEW-16 仍为 P1，未修复，不因 PI-2 改变。
+- 新登记 NEW-21（P2，基线已有，归 Claude，批量抽取或接入问答前必须修复）：`_ORG_LIST` 正则在机关名以空格、换行分隔或连写时指数级回溯。20 个部门的联合落款全文抽取约 10 秒，每多两个机关约增至 4 倍；用顿号分隔时正常。`rag/timing.py` 按句调用，同一输入实测无影响。
+- 未部署、未发布、未修改仓库权限或保护设置、未改写历史。

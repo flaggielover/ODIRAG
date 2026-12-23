@@ -24,6 +24,7 @@ committed files):
     python scripts/dev/policy_snapshot.py generate --out snap.json
     python scripts/dev/policy_snapshot.py check            # against the committed snapshot
     python scripts/dev/policy_snapshot.py compare old.json new.json
+    python scripts/dev/policy_snapshot.py explain-changes  # every semantic change has a reason
     python scripts/dev/policy_snapshot.py mutate           # L4: every mutation must be caught
     python scripts/dev/policy_snapshot.py capture-tests    # refresh the unit-test inputs
 
@@ -57,9 +58,13 @@ SNAPSHOT_DIR = DATA / "snapshot"
 UNIT_TEST_INPUTS = SNAPSHOT_DIR / "inputs_unit_tests_v1.jsonl"
 CONTRACT_INPUTS = SNAPSHOT_DIR / "inputs_contract_v1.jsonl"
 REGRESSION_SET = DATA / "regression_dev_v1.jsonl"
-SNAPSHOT = SNAPSHOT_DIR / "snapshot_v2.json"
-# v1 (no output document_id) is kept frozen for comparison; see explain_v1().
+SNAPSHOT = SNAPSHOT_DIR / "snapshot_v5.json"
+# Earlier snapshots are kept frozen for comparison. v1 had no output document_id
+# (see explain_v1()); v2 pins the behaviour before the PI-2 semantic fixes.
 SNAPSHOT_V1 = SNAPSHOT_DIR / "snapshot_v1.json"
+SNAPSHOT_V2 = SNAPSHOT_DIR / "snapshot_v2.json"
+# Why each entry differs from the previous snapshot: one row per changed entry.
+CHANGES = SNAPSHOT_DIR / "snapshot_changes.json"
 SCHEMA = "odirag-policy-snapshot-v2"
 PACKAGE = BACKEND / "app" / "policy_intelligence"
 
@@ -81,6 +86,7 @@ NOT_CAPTURED = (
     "tests/unit/test_policy_behaviour_contract.py",
     "tests/unit/test_policy_extraction_structure.py",
     "tests/unit/test_policy_offline_cli.py",
+    "tests/unit/test_policy_semantic_fixes.py",
     "tests/unit/test_policy_snapshot.py",
 )
 
@@ -272,14 +278,14 @@ def compare(old: dict[str, Any], new: dict[str, Any]) -> list[dict[str, Any]]:
     return rows
 
 
-def explain_v1(v1: dict[str, Any], current: dict[str, Any]) -> dict[str, Any]:
+def explain_v1(v1: dict[str, Any], v2: dict[str, Any]) -> dict[str, Any]:
     """How the v2 snapshot differs from the frozen v1: only by the new ``document_id`` field.
 
     Every record-level entry gains that field; nothing else may differ. Any other
     difference is listed under ``other`` and means the extractor itself changed.
     """
 
-    rows = compare(v1, current)
+    rows = compare(v1, v2)
     added_field_only = [
         row
         for row in rows
@@ -288,10 +294,36 @@ def explain_v1(v1: dict[str, Any], current: dict[str, Any]) -> dict[str, Any]:
     other = [row for row in rows if row not in added_field_only]
     return {
         "v1_digest": v1["digest"],
-        "current_digest": current["digest"],
+        "v2_digest": v2["digest"],
         "entries_with_only_the_new_document_id_field": len(added_field_only),
         "other": other,
     }
+
+
+def unexplained_changes(directory: Path = SNAPSHOT_DIR) -> list[dict[str, Any]]:
+    """Differences between consecutive snapshots that ``CHANGES`` does not explain.
+
+    Every changed entry must be listed with exactly the fields that changed, the fix
+    it belongs to and a reason; a listed change that did not happen is reported too.
+    """
+
+    def key(row: dict[str, Any]) -> tuple[str, str, str, tuple[str, ...]]:
+        return row["source"], row["id"], row["change"], tuple(row.get("fields", ()))
+
+    problems: list[dict[str, Any]] = []
+    for step in json.loads((directory / CHANGES.name).read_text(encoding="utf-8")):
+        old, new = (
+            json.loads((directory / step[name]).read_text(encoding="utf-8"))
+            for name in ("from", "to")
+        )
+        actual = {key(row) for row in compare(old, new)}
+        listed = {key(row) for row in step["changes"] if row.get("fix") and row.get("reason")}
+        for problem, rows in (("unexplained", actual - listed), ("not_found", listed - actual)):
+            problems.extend(
+                {"to": step["to"], "problem": problem, "source": row[0], "id": row[1]}
+                for row in sorted(rows)
+            )
+    return problems
 
 
 # --- L4 mutation check -------------------------------------------------------
@@ -558,6 +590,7 @@ def main(argv: list[str] | None = None) -> int:
     mut = sub.add_parser("mutate")
     mut.add_argument("--snapshot", type=Path, default=SNAPSHOT)
     sub.add_parser("explain-v1", help="show that v2 differs from v1 only by document_id")
+    sub.add_parser("explain-changes", help="every change between snapshots has a listed reason")
     cap = sub.add_parser("capture-tests")
     cap.add_argument("--out", type=Path, default=UNIT_TEST_INPUTS)
     args = parser.parse_args(argv)
@@ -575,9 +608,13 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "explain-v1":
         v1 = json.loads(SNAPSHOT_V1.read_text(encoding="utf-8"))
-        report = explain_v1(v1, generate(_default_factory()))
+        report = explain_v1(v1, json.loads(SNAPSHOT_V2.read_text(encoding="utf-8")))
         print(json.dumps(report, ensure_ascii=False, indent=1))
         return 1 if report["other"] else 0
+    if args.command == "explain-changes":
+        problems = unexplained_changes()
+        print(json.dumps({"problems": problems}, ensure_ascii=False, indent=1))
+        return 1 if problems else 0
     if args.command == "compare":
         old = json.loads(args.old.read_text(encoding="utf-8"))
         new = json.loads(args.new.read_text(encoding="utf-8"))

@@ -207,8 +207,8 @@ def test_disagreeing_validity_periods_give_a_conflict() -> None:
     ]
 
 
-def test_known_pi_s1_period_and_explicit_expiry_disagree_without_a_conflict() -> None:
-    """KNOWN PI-S1: 5 years from 2020-01-01 and "有效期至2022-12-31" disagree; no conflict."""
+def test_period_and_explicit_expiry_that_disagree_are_recorded_as_inconsistent() -> None:
+    """PI-S1, fixed in PI-2: 5 years from 2020-01-01 contradict "有效期至2022-12-31"."""
 
     record = extract(
         "《甲管理办法》\n本办法自2020年1月1日起施行，有效期5年。\n本办法有效期至2022年12月31日。",
@@ -216,7 +216,12 @@ def test_known_pi_s1_period_and_explicit_expiry_disagree_without_a_conflict() ->
     )
     assert record.value("expires_on") == date(2022, 12, 31)
     assert record.value("validity_period") == {"years": 5, "months": 0}
-    assert not [name for name in record.facts if "conflict" in name or "inconsistent" in name]
+    inconsistent = record.get("validity_inconsistent")
+    assert inconsistent is not None and inconsistent.status is FactStatus.UNKNOWN
+    assert inconsistent.value == {
+        "nominal_end": date(2024, 12, 31),
+        "expires_on": date(2022, 12, 31),
+    }
 
 
 def test_known_candidate_leap_day_window_ends_two_days_before_the_anniversary() -> None:
@@ -230,7 +235,7 @@ def test_known_candidate_leap_day_window_ends_two_days_before_the_anniversary() 
     assert record.value("validity_window")["nominal_end"] == date(2021, 2, 27)
 
 
-# --- relations (PI-S3..S5 pinned) -----------------------------------------------------
+# --- relations (PI-S3..S5) -----------------------------------------------------
 
 _REPEALER = "《丙办法》\n本办法自2021年1月1日起施行。"
 
@@ -253,19 +258,25 @@ def test_waiting_condition_makes_a_repeal_conditional() -> None:
     assert _repeals(record) == [("conditional", "丁办法")]
 
 
-def test_known_pi_s3_condition_without_dai_is_read_as_definite() -> None:
+def test_condition_without_dai_makes_a_repeal_conditional() -> None:
+    """PI-S3, fixed in PI-2."""
+
     record = extract(_REPEALER + "新系统上线后，《丁办法》（国办发〔2019〕3号）废止。", "丙办法")
-    assert _repeals(record) == [("definite", "丁办法")]
+    assert _repeals(record) == [("conditional", "丁办法")]
 
 
-def test_known_pi_s4_event_dated_repeal_is_not_extracted() -> None:
+def test_event_dated_repeal_is_conditional() -> None:
+    """PI-S4, fixed in PI-2."""
+
     record = extract(
         _REPEALER + "《丁办法》（国办发〔2019〕3号）自省级平台建成之日起废止。", "丙办法"
     )
-    assert _repeals(record) == []
+    assert _repeals(record) == [("conditional", "丁办法")]
 
 
-def test_known_pi_s5_proviso_after_a_repeal_is_not_recorded() -> None:
+def test_proviso_after_a_repeal_is_recorded_as_an_exception() -> None:
+    """PI-S5, fixed in PI-2."""
+
     record = extract(
         _REPEALER + "《丁办法》（国办发〔2019〕3号）同时废止，但本办法施行前已批准的项目除外。",
         "丙办法",
@@ -273,6 +284,7 @@ def test_known_pi_s5_proviso_after_a_repeal_is_not_recorded() -> None:
     repeal = next(item for item in record.relations if item.kind is RelationKind.REPEALS)
     assert repeal.modality is EffectModality.DEFINITE
     assert repeal.transition == ()
+    assert [item.quote for item in repeal.exceptions] == ["但本办法施行前已批准的项目除外"]
 
 
 # --- determinism and input order ------------------------------------------------------
@@ -329,16 +341,15 @@ def test_known_the_facts_inside_a_conflict_follow_record_order() -> None:
     assert (first([0, 1]), first([1, 0])) == ("a", "b")
 
 
-def test_known_pi_s2_merge_follows_input_order() -> None:
-    """KNOWN PI-S2: the first stated value wins, so the merged record depends on order,
-    and the derived validity window is copied from whichever record had it."""
+def test_merge_does_not_depend_on_input_order_and_keeps_the_conflict() -> None:
+    """PI-S2, fixed in PI-2: neither date is chosen and no window is copied."""
 
     ab = PolicyKnowledgeBase(_records([0, 1])).merged("乙办法")
     ba = PolicyKnowledgeBase(_records([1, 0])).merged("乙办法")
     assert ab is not None and ba is not None
-    assert ab.value("effective_on") == date(2020, 3, 1)
-    assert ba.value("effective_on") == date(2021, 3, 1)
-    assert ba.value("validity_window")["from"] == date(2020, 3, 1)  # self-contradictory
+    assert ab.as_dict() == ba.as_dict()
+    assert ab.value("effective_on") is None and ab.value("validity_window") is None
+    assert ab.value("effective_on_conflict") == ["2020-03-01", "2021-03-01"]
 
 
 def test_repeal_status_does_not_depend_on_record_order() -> None:

@@ -40,8 +40,6 @@
   "backend/app/parsers/pdf.py::_remove_repeated_headers_and_footers": 18,
   "backend/app/policy_intelligence/conflicts.py::detect_conflicts": 17,
   "backend/app/policy_intelligence/identity.py::_issuer_bounds": 17,
-  "backend/app/policy_intelligence/temporal.py::PolicyKnowledgeBase._own_status": 25,
-  "backend/app/policy_intelligence/temporal.py::PolicyKnowledgeBase._repeal": 16,
   "backend/app/policy_intelligence/temporal.py::PolicyKnowledgeBase.incoming": 19,
   "backend/app/policy_intelligence/temporal.py::PolicyKnowledgeBase.status_as_of": 21,
   "backend/app/rag/evidence.py::EvidenceSufficiencyGate._assess_aspect": 34,

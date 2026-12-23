@@ -175,17 +175,44 @@ def test_cli_check_and_compare_exit_codes(
 # --- review round 3: output document id --------------------------------------------------
 
 V1_DIGEST = "e790a9c935b4da926ac7ebf1a5364a7c2417474fa5723f11827b0b33e5b359a3"
+V2_DIGEST = "5e052a3225265ce075e26f39d1f927d8e9f1339a900023f8ab6fa668249055c9"
 
 
 def test_the_v1_snapshot_is_kept_and_differs_only_by_the_new_field(
-    tool: ModuleType, current: dict[str, Any]
+    tool: ModuleType,
 ) -> None:
     v1 = json.loads(tool.SNAPSHOT_V1.read_text(encoding="utf-8"))
     assert v1["schema"] == "odirag-policy-snapshot-v1" and v1["digest"] == V1_DIGEST
-    report = tool.explain_v1(v1, current)
+    v2 = json.loads(tool.SNAPSHOT_V2.read_text(encoding="utf-8"))
+    assert v2["digest"] == V2_DIGEST
+    report = tool.explain_v1(v1, v2)
     assert report["other"] == []
-    record_level = sum(n for source, n in current["counts"].items() if source != "regression-case")
+    record_level = sum(n for source, n in v2["counts"].items() if source != "regression-case")
     assert report["entries_with_only_the_new_document_id_field"] == record_level == 385
+
+
+def test_every_change_between_snapshots_has_a_reason(tool: ModuleType, tmp_path: Path) -> None:
+    """PI-2: the steps run from v2 to the current snapshot and explain every difference."""
+
+    steps = json.loads(tool.CHANGES.read_text(encoding="utf-8"))
+    names = [steps[0]["from"], *(step["to"] for step in steps)]
+    assert names[0] == tool.SNAPSHOT_V2.name and names[-1] == tool.SNAPSHOT.name
+    assert [step["from"] for step in steps] == names[:-1]
+    assert tool.unexplained_changes() == []
+    assert tool.main(["explain-changes"]) == 0
+
+    for name in names:
+        (tmp_path / name).write_bytes((tool.SNAPSHOT_DIR / name).read_bytes())
+    dropped = steps[0]["changes"].pop()
+    (tmp_path / tool.CHANGES.name).write_text(json.dumps(steps), encoding="utf-8")
+    assert tool.unexplained_changes(tmp_path) == [
+        {
+            "to": steps[0]["to"],
+            "problem": "unexplained",
+            "source": dropped["source"],
+            "id": dropped["id"],
+        }
+    ]
 
 
 def test_a_record_returned_under_another_document_id_is_caught(

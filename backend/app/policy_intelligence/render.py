@@ -67,8 +67,21 @@ def render_status(assessment: StatusAssessment) -> str:
     return "\n".join(lines)
 
 
+def _no_value(fact: PolicyFact) -> str:
+    if fact.field.endswith("_imprecise"):
+        return f"写作“{'、'.join(fact.value['texts'])}”，无法确定到日"
+    return "陈述互相冲突，未选取"
+
+
 def render_comparison(comparison: Comparison, label: str) -> str:
-    lines = [render_fact(row.fact, f"《{row.subject}》{label}") for row in comparison.rows]
+    lines = [
+        (
+            f"《{row.subject}》{label}：{_no_value(row.conflict)}{cite(row.conflict.evidence)}"
+            if row.conflict is not None
+            else render_fact(row.fact, f"《{row.subject}》{label}")
+        )
+        for row in comparison.rows
+    ]
     if comparison.order is not None and len(comparison.order) > 1:
         lines.append("先后顺序：" + " → ".join(f"《{subject}》" for subject in comparison.order))
     else:

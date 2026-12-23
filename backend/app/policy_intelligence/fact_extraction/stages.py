@@ -24,6 +24,7 @@ from app.policy_intelligence.fact_extraction.rules.issuers import (
 )
 from app.policy_intelligence.fact_extraction.rules.relations import revised_version
 from app.policy_intelligence.fact_extraction.rules.validity import validity
+from app.policy_intelligence.fact_extraction.rules.written import written_dates
 from app.policy_intelligence.models import PolicyFact
 
 Rule = Callable[[ExtractionContext, FactView], list[Candidate]]
@@ -88,8 +89,15 @@ STAGES: tuple[Stage, ...] = (
                 "expires_on",
                 "expires_on_conflict",
                 "validity_window",
+                "validity_inconsistent",
             }
         ),
+    ),
+    Stage(
+        "written_dates",
+        written_dates,
+        reads=frozenset({"document_number"}),
+        writes=frozenset({"effective_on_written", "expires_on_written"}),
     ),
     Stage(
         "attributes",
