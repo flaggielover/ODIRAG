@@ -80,6 +80,7 @@ class ODIRAGVariantEvaluationRunner:
                 require_official_source=self.settings.grounding_require_official_source,
                 refuse_on_conflict=self.settings.grounding_refuse_on_conflict,
             ),
+            capability_modes=self.runtime.requested_capability_modes,
             orchestrator=self.runtime.llm_orchestrator,
             prompt=prompt,
             prompt_version=prompt_version,

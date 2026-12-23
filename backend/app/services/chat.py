@@ -10,6 +10,7 @@ from typing import Any
 
 import structlog
 
+from app.capability_trace import annotate
 from app.llm import AnswerResult, LLMOrchestrator
 from app.metrics import MetricsRecorder, classify_error, provider_label
 from app.models import QueryTrace
@@ -131,6 +132,7 @@ class ChatService:
         shadow_verifiers: Sequence[AnswerVerifier] = (),
         shadow_timeout_seconds: float = 0.25,
         untrusted_content: UntrustedContentPolicy | None = None,
+        capability_modes: dict[str, str] | None = None,
     ) -> None:
         self.repository = repository
         self.router = router
@@ -150,6 +152,7 @@ class ChatService:
         self.shadow_timeout_seconds = shadow_timeout_seconds
         # Off unless configured: production prompts and answers are unchanged.
         self.untrusted_content = untrusted_content
+        self.capability_modes = capability_modes
 
     async def answer(
         self,
@@ -535,6 +538,11 @@ class ChatService:
                 [(hit.chunk_id, f"{hit.title}\n{hit.content}") for hit in eligible_hits]
             )
             state.untrusted_content = screening.as_dict()
+            if self.capability_modes is not None:
+                state.untrusted_content.update(
+                    elapsed_ms=_elapsed_ms(context_packing_started),
+                    input_chars=sum(len(h.title) + 1 + len(h.content) for h in eligible_hits),
+                )
             quarantined = set(screening.quarantined_chunk_ids)
             if quarantined:
                 eligible_hits = [hit for hit in eligible_hits if hit.chunk_id not in quarantined]
@@ -790,7 +798,13 @@ class ChatService:
                     "content": self.prompt,
                     "mode": "llm" if self.orchestrator is not None else "extractive",
                 },
-                evidence_decision_json=self._evidence_payload(result),
+                evidence_decision_json=annotate(
+                    self._evidence_payload(result),
+                    self.capability_modes,
+                    self.recorder,
+                    result.untrusted_content,
+                    result.shadow_verification,
+                ),
                 model_name=(
                     self.orchestrator.model_name
                     if self.orchestrator is not None
@@ -867,7 +881,13 @@ class ChatService:
                         "version": self.prompt_version,
                         "mode": "llm" if self.orchestrator is not None else "extractive",
                     },
-                    evidence_decision_json=evidence_payload,
+                    evidence_decision_json=annotate(
+                        evidence_payload,
+                        self.capability_modes,
+                        self.recorder,
+                        state.untrusted_content,
+                        None,
+                    ),
                     model_name=(
                         self.orchestrator.model_name
                         if self.orchestrator is not None

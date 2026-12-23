@@ -453,6 +453,7 @@ async function sendFeedback(traceId: string, feedbackType: FeedbackType): Promis
                 {{ name }}<strong>{{ stage.length }}</strong>
               </li>
             </ol>
+            <JsonPanel v-if="trace.capabilities?.length" label="能力档位与执行记录" :value="trace.capabilities" />
             <JsonPanel label="重排执行信息" :value="trace.rerank_metadata_json" />
             <JsonPanel label="解析过滤条件" :value="trace.parsed_filters_json" /><JsonPanel
               label="BM25"

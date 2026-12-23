@@ -570,6 +570,7 @@ export interface QueryTrace {
   failure_category?: string | null
   failure_reason?: string | null
   request_id?: string | null
+  capabilities?: Record<string, unknown>[]
   stage_status_json?: Record<string, Record<string, unknown>>
 }
 

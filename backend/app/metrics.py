@@ -25,6 +25,8 @@ from sqlalchemy import Engine, event
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.routing import Match
 
+from app.capability_trace import CapabilityMetrics
+
 _MAX_ROUTE_LABELS = 256
 _MAX_PROVIDER_LABELS = 32
 _UNMATCHED_ROUTE = "<unmatched>"
@@ -117,6 +119,7 @@ class MetricsRegistry:
     not collide.
     """
 
+    capabilities: CapabilityMetrics = field(init=False, repr=False)
     started_at: float = field(default_factory=time.time)
     request_count: Counter[tuple[str, str, int]] = field(default_factory=Counter)
     request_duration_seconds: defaultdict[tuple[str, str], float] = field(
@@ -152,6 +155,7 @@ class MetricsRegistry:
     _rag_refusals_total: Any = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
+        self.capabilities = CapabilityMetrics(self.prometheus_registry)
         # Names include the conventional suffixes so exposition consumers can
         # discover stable metric families without relying on implementation
         # details of the Python client.
