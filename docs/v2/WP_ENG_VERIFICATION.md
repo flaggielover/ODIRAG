@@ -55,3 +55,20 @@ npx playwright install chromium && npm run test:e2e && npm run build
 ```
 
 公开问答矩阵在全量测试内。可另设 MATRIX_OUT 为全新文件记录各组合。封存题与历史私有原卷须由持有人独立复核。保留[冻结契约](NOTICE_TIMING_CONTRACT.md)和[历史台账](ENGINEERING_IMPROVEMENT_REGISTER.md)的 PASS、FAIL、已知误答和误拒。
+
+### E05 补充复现 · 错峰到达的静默连接
+
+[CI 158598439763](https://github.com/flaggielover/ODIRAG/actions/runs/51337031227/job/158598439763) 在 SQLAlchemy 2.1.10 作业的 SQLite 步骤失败，原饱和用例记录 26 次 TCP 接入，预期 16。此时 PostgreSQL 步骤尚未执行。缓存实现与 f65360a 相同。
+
+**根因**　池限制同时借出的连接数。每次获取连接的等待截止点相对于自己的开始时间。当第 11 个请求前事件循环停顿 200 ms，先到的 10 个请求在约 250 ms 超时，后到请求各自 125 ms 的等待预算仍未耗尽。redis-py 已将断开的连接对象归还，唤醒的排队请求会在这些对象上新建 TCP 连接。实测累计接入 26，借出峰值仍为 16。第 17 个请求前停顿时累计为 32。无停顿的对照为 16。调度延迟可重现实验，CI 原机的具体延迟来源不明。
+
+**处理**　按事件循环将客户端与 16 个操作名额绑定。排队前记下当前代次，已借出操作发生 Redis 错误、连接异常或取消时，在归还名额前更新代次。已经排队且跨过故障的请求直接走原有不可用降级路径，不使用断开的连接补位。新请求可立即探测恢复，不设固定冷却时间。保留原连接池、半预算等待、整次超时和禁用重试。外部取消仍向调用者传播。该策略会让同一客户端部分排队的健康键也改走无缓存路径，不改变回答、证据及 grounding 规则。
+
+**复验**　在 backend 下设置 ODIRAG_TEST_REDIS_URL 指向专用实例，分别用两个锁定环境执行以下命令。SQLite 无需设置数据库变量，PostgreSQL 16 使用独立的 ODIRAG_TEST_POSTGRES_URL。
+
+```bash
+python -m pytest -q tests/integration/test_embedding_cache_faults.py \
+  tests/integration/test_redis_embedding_cache.py tests/unit/test_embedding_cache_batching.py
+```
+
+新增故障试验使用服务端事件确认 16 条命令已到达，另有 32 个操作排队，此时主动断开前一批。原实现 get、get_many、set、set_many 均累计 32 条连接，修复后各为 16。新发的单独探测允许第 17 条连接。另验排队及在途取消、两轮健康并发与恢复。原饱和断言保持不变。一次高负载调试在新用例预热阶段就发生了建连超时，另一次只读 GC 观察记录到超过 250 ms 的停顿。两者不能直接归因，仍保留为风险。事件循环被阻塞时无法保证墙钟截止点，未改 GC、超时、重试或既有断言。

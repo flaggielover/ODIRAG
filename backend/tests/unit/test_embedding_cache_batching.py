@@ -143,3 +143,43 @@ def test_one_redis_client_per_event_loop(monkeypatch: pytest.MonkeyPatch) -> Non
     # A new loop gets its own client; close() closes that one.
     assert len(FakeRedis.created) == 2
     assert FakeRedis.created[1].closed and not FakeRedis.created[0].closed
+
+
+async def test_cache_healthy_queue_drains_after_saturation_and_cancel(monkeypatch):
+    ready = asyncio.Event()
+    release = asyncio.Event()
+    in_use = peak = 0
+
+    class Controlled(FakeRedis):
+        async def get(self, key):
+            nonlocal in_use, peak
+            in_use += 1
+            peak = max(peak, in_use)
+            if in_use == 16:
+                ready.set()
+            try:
+                await release.wait()
+                return "[2.5]"
+            finally:
+                in_use -= 1
+
+    monkeypatch.setattr(cache_module, "Redis", Controlled)
+    cache = RedisEmbeddingCache("redis://unused")
+    try:
+        async with asyncio.timeout(2):
+            for _ in range(2):
+                ready.clear()
+                release.clear()
+                active = [asyncio.create_task(cache.get("k")) for _ in range(16)]
+                await ready.wait()
+                queued = [asyncio.create_task(cache.get("k")) for _ in range(33)]
+                await asyncio.sleep(0)
+                queued[0].cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await queued[0]
+                assert in_use == peak == 16
+                release.set()
+                assert await asyncio.gather(*active, *queued[1:]) == [[2.5]] * 48
+                assert in_use == 0
+    finally:
+        await cache.close()
