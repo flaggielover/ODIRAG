@@ -404,3 +404,37 @@ async def test_native_pdf_ocr_cache_reuse_and_invalidation(monkeypatch, tmp_path
     assert recognize.await_count == 3
     await parser.parse_attachment(1, force=True)
     assert recognize.await_count == 4
+
+
+@pytest.mark.parametrize("zero", ["〇", "○", "◯"])
+def test_tsv_chinese_zero_preserves_date_and_evidence(zero):
+    from app.policy_intelligence import PolicyFactExtractor
+
+    line = f"本办法自二{zero}二{zero}年一月一日起施行，有效期五年。"
+    text, _ = parse_tsv(tsv([(char, 95) for char in line]))
+    assert text == line
+    extract = PolicyFactExtractor().extract
+    record = extract("src", text, title="航运办法")
+    assert record == extract("src", line, title="航运办法")
+    # Preserve the glyph. Only U+3007 has an exact date in the frozen extractor.
+    assert ("effective_on" if zero == "〇" else "effective_on_written") in record.facts
+    assert "validity_period" in record.facts
+
+
+@pytest.mark.parametrize("marker", [0xE1, 0xFE])
+def test_main_jpeg_must_end_outside_thumbnail_or_comment(marker):
+    import pymupdf
+
+    from app.ocr.tesseract_worker import _check_image
+
+    with pymupdf.open() as doc:
+        jpg = doc.new_page(width=48, height=48).get_pixmap().tobytes("jpeg")
+    payload = b"Exif\0\0" + jpg
+    segment = bytes([255, marker]) + (len(payload) + 2).to_bytes(2, "big") + payload
+    data = jpg[:2] + segment + jpg[2:]
+    _check_image(data)
+    for cut in [len(segment) + 2, len(data) - 10, len(data) - 2, len(data) - 1]:
+        with pytest.raises(ValueError):
+            _check_image(data[:cut])
+    with pytest.raises(ValueError):
+        _check_image(jpg[:2] + b"\xff\xe1\xff\xff" + jpg[2:])

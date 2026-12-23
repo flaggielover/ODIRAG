@@ -23,8 +23,8 @@ def _tight(left: str, right: str) -> bool:
     punctuation = "。，、；：！？《》“”‘’【】（）〔〕〈〉…"
     if left in punctuation or right in punctuation:
         return True
-    a = "㐀" <= left <= "鿿"
-    b = "㐀" <= right <= "鿿"
+    a = "㐀" <= left <= "鿿" or left in "〇○◯"
+    b = "㐀" <= right <= "鿿" or right in "〇○◯"
     return (a and (b or right.isdecimal())) or (b and left.isdecimal())
 
 
@@ -110,11 +110,50 @@ class PageLimit(ValueError):
     pass
 
 
+def _jpeg_marker(data: bytes, pos: int, scanning: bool) -> tuple[int, int]:
+    # Only inside entropy-coded data may we skip non-marker bytes. FF00
+    # encodes a literal FF and restart markers do not end the scan.
+    while pos < len(data):
+        if scanning:
+            pos = data.find(b"\xff", pos)
+        if pos < 0 or data[pos] != 0xFF:
+            break
+        while pos < len(data) and data[pos] == 0xFF:
+            pos += 1
+        if pos == len(data):
+            break
+        code = data[pos]
+        pos += 1
+        if scanning and (code == 0 or 0xD0 <= code <= 0xD7):
+            continue
+        return code, pos
+    raise ValueError("missing JPEG marker")
+
+
+def _check_jpeg(data: bytes) -> None:
+    # Skip complete length-delimited segments, including EXIF thumbnails.
+    # A progressive JPEG may have several scans before the main EOI.
+    pos = 2
+    scanning = seen_scan = False
+    while pos < len(data):
+        code, pos = _jpeg_marker(data, pos, scanning)
+        if code == 0xD9 and seen_scan:
+            return
+        if code < 0xC0 or 0xD0 <= code <= 0xD9 or pos + 2 > len(data):
+            raise ValueError("invalid JPEG marker")
+        length = int.from_bytes(data[pos : pos + 2], "big")
+        if length < 2 or pos + length > len(data):
+            raise ValueError("invalid JPEG segment")
+        pos += length
+        scanning = code == 0xDA
+        seen_scan |= scanning
+    raise ValueError("missing JPEG end marker")
+
+
 def _check_image(data: bytes) -> None:
     # MuPDF may silently repair truncated files. Check the byte format, not the suffix.
     if data.startswith(b"\xff\xd8"):
-        if b"\xff\xd9" not in data[2:]:
-            raise ValueError("missing JPEG end marker")
+        _check_jpeg(data)
         return
     if not data.startswith(b"\x89PNG\r\n\x1a\n"):
         raise ValueError("unknown image")

@@ -59,6 +59,8 @@ class IndexRepository:
             .where(
                 Attachment.document_id == document_id,
                 Attachment.parse_status.in_({"completed", "parsed"}),
+                # Legacy partial OCR could be marked parsed despite missing pages.
+                Attachment.ocr_status != "partial",
                 Attachment.parsed_text.is_not(None),
             )
             .order_by(Attachment.id)

@@ -365,3 +365,60 @@ async def test_data_debt_cleanup_does_not_review_approved_documents(app) -> None
         assert summary.pending_documents_audited == 0
         assert summary.human_review_required == 0
         assert reviews == 0
+
+
+async def test_incomplete_ocr_is_quarantined_until_complete_reparse(app, tmp_path):
+    from unittest.mock import AsyncMock
+
+    from app.repositories.indexing import IndexRepository
+
+    path = tmp_path / "notice.jpg"
+    path.write_bytes(b"fixture")
+    async with app.state.database.session_factory() as session:
+        doc = await _document(session, "incomplete-ocr")
+        item = Attachment(
+            document_id=doc.id,
+            attachment_name=path.name,
+            source_url="https://example.gov/notice.jpg",
+            local_path=str(path),
+            mime_type="image/jpeg",
+            file_type="jpg",
+            download_status="completed",
+        )
+        session.add(item)
+        await session.commit()
+        provider = _FixtureOcrProvider()
+        provider.recognize = AsyncMock(
+            side_effect=[
+                OcrResult(
+                    "one\f\fthree",
+                    ("one", "", "three"),
+                    "partial",
+                    error_code="OCR_AMBIGUOUS_AMOUNT",
+                ),
+                OcrResult("one\ftwo\fthree", ("one", "two", "three")),
+            ]
+        )
+        parser = ParsingService(DocumentRepository(session), ocr_provider=provider)
+        index = IndexRepository(session)
+        first = await parser.parse_attachment(item.id)
+        await session.refresh(item)
+        assert item.parse_status == item.ocr_status == "partial"
+        assert item.requires_ocr and first.requires_ocr and not item.retryable
+        assert first.metadata["ocr_missing_pages"] == [2]
+        assert first.metadata["ocr_status"] == "partial"
+        assert first.metadata["ocr_error_code"] == item.error_code == "OCR_AMBIGUOUS_AMOUNT"
+        assert await index.list_indexable_attachments(doc.id) == []
+        # Partial records created by older versions looked fully parsed.
+        item.parse_status = "parsed"
+        item.requires_ocr = False
+        await session.commit()
+        assert await index.list_indexable_attachments(doc.id) == []
+        complete = await parser.parse_attachment(item.id)
+        await session.refresh(item)
+        assert complete.text == "one\ftwo\fthree"
+        assert item.parse_status == "parsed" and item.ocr_status == "success"
+        assert not item.requires_ocr and item.error_code is None
+        assert await index.list_indexable_attachments(doc.id) == [item]
+        assert (await parser.parse_attachment(item.id)).text == complete.text
+        assert provider.recognize.await_count == 2

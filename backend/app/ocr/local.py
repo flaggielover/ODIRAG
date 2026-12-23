@@ -30,7 +30,7 @@ class OcrSettings(BaseSettings):
 
 
 def _identity(executable: Path, options: OcrSettings) -> str:
-    digest = hashlib.sha256(b"odirag-tesseract-tsv-v3")
+    digest = hashlib.sha256(b"odirag-tesseract-tsv-v4")
     digest.update(options.model_dump_json(exclude={"tessdata"}).encode())
     for path in [
         executable,

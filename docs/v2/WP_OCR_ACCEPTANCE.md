@@ -58,3 +58,14 @@ python scripts/eval/ocr_sample.py /path/to/private/manifest.jsonl
 按 CX-3 独立审查建议增加扫描 PDF 缓存回归。先由真实 PDF 解析器判断需 OCR，隔离替身只代替识别进程。相同内容、解析器与提供方版本下重复解析，识别调用累计一次。提供方版本变动、PDF 字节变动和显式 force 各增加一次。临时将原生解析转 OCR 的复用分支改为 False，第二次读取即触发两次识别，新增用例检出。
 
 补测同一批 48 张合成页，使用 tessdata_best 的 e12c65a915945e4c28e237a9b52bc4a8f39a0cec 语言文件，仅在隔离目录替换。去空白后 13 项正确、0 项误放、35 项拒识。日期仅 1 项正确，金额、文号全部拒识。没有更换候选，保留原门槛和未验证项。
+
+### 第二轮独立复验后的隔离候选 v4
+
+[独立复验](https://github.com/flaggielover/ODIRAG/pull/37#pullrequestreview-6480566792)发现截断主图、中文日期和缺页隔离问题。44142cb 上新增 6 项回归全部失败。协议摘要前缀升至 v4，保留原引擎、两种语言和两层 0.85 门槛。
+
+- JPEG 从 SOI 开始按段长跳过 APP、注释等载荷，仅在扫描数据内跳过转义和重启标记，允许多次扫描，要求主图自身的 EOI。此前 EXIF 缩略图的 EOI 会被误用。使用本地 Tesseract 5.5.0、含真实缩略图的八行英文图像，基线式和渐进式各截断 10 种比例。旧版分别有 10 张和 4 张误报成功，基线式保留 92% 时漏掉最后一行废止声明。新版 20 张均永久拒绝为 OCR_INVALID_DOCUMENT，完整两张均读到八行和末行。只验证分段边界，不保证发现仍保有合法结束标记的任意像素损坏。
+- 将 〇、○、◯ 纳入汉字间距处理，保留原字符，英文和数字串分隔规则不变。对相同原文核对抽取事实和证据。〇 可得确切日期。另两种在现有政策抽取器上仅保留书面日期，未把圆形符号改写成数字。
+- 缺页时持久化 parse_status 和 ocr_status 为 partial，保留错误码、requires_ocr、页码占位和重试属性。返回 metadata 含 ocr_status、ocr_error_code、ocr_missing_pages（从 1 起的页号）。部分结果不进入完整解析缓存或索引候选，历史 parsed 且 ocr_status=partial 的行同样排除。显式重新解析完整后才恢复复用。未迁移历史行，未清除既有索引，未启动队列。批量审计把未完整解析记入 failed，另计 ocr_partial。
+- 重放 48 张合成页，原样正确 12 张、误收 3 张、拒识 33 张，原样 CER 438/732。移除空白后正确 15 张、误收 0 张，CER 399/684。质量缺口未改善，人工 40 页、目标机与端到端独立验收仍缺，AC-OCR 未通过，默认禁用。
+
+在 backend 执行 `python -m pytest -q tests/unit/test_local_ocr.py tests/integration/test_phase_g_data_debt.py tests/integration/test_attachment_processing_audit.py tests/integration/test_attachment_processing_selection.py tests/unit/test_parsing_audit_snapshot.py`，按既有双库和双版本矩阵复核。
