@@ -290,8 +290,9 @@ class EvidenceSufficiencyGate:
                 (),
                 (_clean_display(query),),
             )
+        date_only = _only_commencement(query, unique_hits)
         assessments = tuple(
-            self._assess_aspect(req.question, req.hits, unique_hits)
+            self._assess_aspect(req.question, req.hits, unique_hits, date_only=date_only)
             for group in _groups(query, unique_hits)
             for req in group
         )
@@ -372,7 +373,9 @@ class EvidenceSufficiencyGate:
             )
         if decision := _scope_failure(answer, cited_hits):
             return decision
-        if not _answer_shape_supported(query, answer.lower()):
+        if not _answer_shape_supported(
+            query, answer.lower(), date_only=_only_commencement(query, cited_hits)
+        ):
             return EvidenceSufficiencyDecision(
                 False,
                 0.0,
@@ -454,6 +457,8 @@ class EvidenceSufficiencyGate:
         aspect: str,
         hits: Sequence[RetrievalHit],
         context: Sequence[RetrievalHit],
+        *,
+        date_only: bool,
     ) -> _AspectAssessment:
         """Score direct facts only after checking vetoes in the full context."""
         question = predicate(aspect)
@@ -504,7 +509,7 @@ class EvidenceSufficiencyGate:
             for value in exact_values
         ):
             return _AspectAssessment(aspect, False, confidence, "evidence_constraint_mismatch", ())
-        if not _answer_shape_supported(aspect, constraint_text or answer_text):
+        if not _answer_shape_supported(aspect, constraint_text or answer_text, date_only=date_only):
             return _AspectAssessment(
                 aspect,
                 False,
@@ -761,7 +766,26 @@ def _strong_match_count(terms: dict[str, float], text: str) -> int:
     )
 
 
-def _answer_shape_supported(aspect: str, evidence: str) -> bool:
+_COMMENCEMENT_ONLY = re.compile(
+    r"(?:请问)?\x00(?:(?:以及|与|和|及|、)\x00)*(?:的)?(?:分别|各自)?"
+    r"(?:(?:自|从|于)?(?:何时|什么时候|哪天|哪日)(?:起)?(?:正式|开始)?(?:施行|实施|生效|执行|实行)"
+    r"|(?:施行|实施|生效|执行|实行)(?:日期|时间)(?:(?:是|为)?(?:什么|何时|什么时候|哪天|哪日))?)"
+    r"[？?。]?"
+)
+
+
+def _only_commencement(query: str, hits: Sequence[RetrievalHit]) -> bool:
+    """Check the entire question before aspect splitting can hide another request."""
+    if "补助资金" not in query or "\x00" in query:
+        return False
+    masked = query
+    for title in sorted({hit.title.strip() for hit in hits}, key=len, reverse=True):
+        if title:
+            masked = masked.replace(f"《{title}》", "\x00").replace(title, "\x00")
+    return _COMMENCEMENT_ONLY.fullmatch(re.sub(r"\s+", "", masked)) is not None
+
+
+def _answer_shape_supported(aspect: str, evidence: str, *, date_only: bool = False) -> bool:
     lowered = aspect.lower()
     evidence = re.sub(r"(?<=\d)\s+(?=[万亿元%％])", "", evidence)
     numeric_alternative = all(term in lowered for term in ("数量", "比例", "编号", "或"))
@@ -778,8 +802,10 @@ def _answer_shape_supported(aspect: str, evidence: str) -> bool:
         and any(term in lowered for term in PERCENT_FIELDS)
         and PERCENT_EVIDENCE.search(evidence) is None
     )
+    money_fields = lowered.replace("补助资金", "") if date_only else lowered
     money_missing = (
-        any(term in lowered for term in MONEY_FIELDS) and MONEY_EVIDENCE.search(evidence) is None
+        any(term in money_fields for term in MONEY_FIELDS)
+        and MONEY_EVIDENCE.search(evidence) is None
     )
     quantity_missing = (
         not numeric_alternative
