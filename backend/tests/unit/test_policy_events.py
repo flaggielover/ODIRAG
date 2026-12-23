@@ -829,6 +829,160 @@ def test_e2_e8_the_moment_and_the_ending_of_the_title_itself(statement: str, exp
     assert three(statement) == expected
 
 
+# --- what the title after "废止" is to the next one ---------------------------------------
+# The first kind was found by the independent review of a8802d6: 甲 only holds 乙.
+HOLDING = [
+    "附件所列的",
+    "附件所列",
+    "的附件中列明的",
+    "附件1中的",
+    "第三条规定的",
+    "所附的",
+    "目录中的",
+    "附件1和附件2所列的",
+]
+
+
+@pytest.mark.parametrize("held", HOLDING)
+@pytest.mark.parametrize("verb", ["废止", "同时废止", "自2022年1月1日起停止执行"])
+@pytest.mark.parametrize(
+    ("template", "expected"),
+    [
+        ("{verb}甲{held}乙。", "ERE"),
+        ("{verb}甲{held}乙、丙。", "ERR"),
+        ("{verb}甲{held}乙\n丙。", "ERR"),
+        ("{verb}甲{held}乙，由市局负责解释。", "ERE"),
+        ("{verb}乙\n甲{held}丙。", "ERR"),
+        ("{verb}乙和甲{held}丙。", "EUR"),
+        ("{verb}下列文件：\n1.甲{held}乙\n2.丙", "ERR"),
+        ("{verb}甲\n{held}乙。", "ERE"),
+        ("{verb}甲{held}乙核发的许可证。", "EEE"),
+        ("{verb}甲{held}乙第三条。", "EEE"),
+        ("建议{verb}甲{held}乙。", "EEE"),
+        ("甲{held}乙{verb}。", "ERE"),
+        ("甲{held}乙、丙{verb}。", "ERR"),
+        ("现将甲{held}乙予以废止。", "ERE"),
+        ("取消甲{held}乙。", "EUE"),
+        ("甲{held}乙继续有效。", "EEE"),
+    ],
+)
+def test_e2_a_document_that_only_lists_another_is_not_repealed_with_it(
+    template: str, verb: str, held: str, expected: str
+) -> None:
+    statement = template.format(verb=verb, held=held)
+    assert three(statement) == expected
+    holder = record(f"《{THREE[0]}》\n本办法自2019年1月1日起施行。", THREE[0], "t")
+    for mark, title in zip("甲乙丙", THREE, strict=True):
+        statement = statement.replace(mark, f"《{title}》")
+    source = record(PLAN + statement, "河谷联合工作方案", "s")
+    result = PolicyKnowledgeBase([source, holder]).status_as_of(THREE[0], date(2025, 12, 1))
+    assert not any("部分内容" in note for note in result.notes)
+
+
+@pytest.mark.parametrize(
+    ("statement", "expected"),
+    [
+        ("废止甲和市财政局印发的乙。", "RRE"),
+        ("废止甲、市财政局印发的乙和市教育局印发的丙。", "RRR"),
+        ("甲以及2015年印发的乙自2022年1月1日起废止。", "RRE"),
+        ("废止甲及其附件所列的乙。", "RRE"),
+        ("废止甲附件乙。", "ERE"),
+        ("废止甲附件和乙。", "ERE"),
+        ("废止甲附件所列的乙的附件所列的丙。", "EER"),
+        ("废止根据甲制定的乙。", "ERE"),
+        ("废止依据甲第三条制定的乙、丙。", "ERR"),
+        ("废止甲后印发的乙。", "UUE"),
+        ("关于废止甲等文件的乙自印发之日起施行。", "UEE"),
+        ("废止甲及其附件。", "REE"),
+        ("甲及附件同时废止。", "REE"),
+        ("废止甲并公布乙。", "REE"),
+        ("废止甲，执行乙规定的标准。", "REE"),
+        ("废止甲，但乙附件所列的项目除外。", "REE"),
+        ("废止甲附件所列的文件。", "EEE"),
+        ("废止甲的附件所列文件。", "EEE"),
+        ("甲附件所列的乙退出执行。", "EUE"),
+        ("不再废止甲附件所列的乙。", "EEE"),
+        ("甲附件所列的乙已被废止。", "EUE"),
+        ("甲附件所列的文件同时废止。", "EEE"),
+        ("甲附件所列的乙同时废止，甲继续有效。", "ERE"),
+        ("甲同时废止，甲附件所列的乙一并废止。", "RRE"),
+        ("根据甲附件所列的丙，废止乙。", "ERE"),
+        ("根据甲和市财政局印发的丙，废止乙。", "ERE"),
+        ("废止根据甲和丙制定的乙。", "ERE"),
+        ("甲和市教育局根据丙制定的乙同时废止。", "RRE"),
+        ("废止甲、市教育局根据丙制定的乙。", "RRE"),
+        ("不得废止根据甲制定的乙。", "EEE"),
+        ("废止与甲不一致的乙。", "ERE"),
+        ("废止甲及市财政局、市教育局联合印发的乙。", "RRE"),
+        ("废止甲第三条和市财政局印发的乙。", "ERE"),
+        ("废止甲，市财政局印发的乙。", "RRE"),
+        ("废止甲\n市财政局印发的乙。", "RRE"),
+        ("废止甲；以及2015年印发的乙。", "RRE"),
+        ("废止甲，执行市财政局印发的乙。", "REE"),
+        ("废止甲，按照市财政局印发的乙执行。", "REE"),
+        ("废止甲，市财政局印发的乙继续有效。", "REE"),
+        ("废止甲\n市财政局印发的乙继续有效。", "REE"),
+        ("甲同时废止，市财政局印发的乙自2022年1月1日起施行。", "REE"),
+        ("下列文件予以废止：\n一、甲\n二、市教育局印发的乙\n三、丙", "RRR"),
+        ("废止下列文件：\n1.市财政局根据甲制定的乙\n2.丙", "ERR"),
+    ],
+)
+def test_e1_e2_the_relation_between_two_titles_decides(statement: str, expected: str) -> None:
+    assert three(statement) == expected
+
+
+@pytest.mark.parametrize(
+    ("statement", "partly"),
+    [
+        ("废止《丁办法》的附件所列文件。", False),
+        ("废止《丁办法》中所列的文件。", False),
+        ("《丁办法》附件所列的文件同时废止。", False),
+        ("废止《丁办法》中关于补贴的规定。", True),
+        ("废止《丁办法》中不合理的内容。", True),
+        ("废止《丁办法》附件1和附件2。", True),
+        ("废止《丁办法》中的附件。", True),
+    ],
+)
+def test_e5_documents_listed_in_a_title_are_not_a_part_of_it(statement: str, partly: bool) -> None:
+    source = record("《丙办法》\n本办法自2021年3月1日起施行。" + statement, "丙办法", "s")
+    target = record("《丁办法》\n本办法自2019年1月1日起施行。", "丁办法", "t")
+    result = PolicyKnowledgeBase([source, target]).status_as_of("丁办法", date(2025, 12, 1))
+    assert result.status.value == "effective_no_end_stated"
+    assert any("部分内容" in note for note in result.notes) is partly
+
+
+DESCRIBED = {  # how a title is named: "@" stands for it, "#" for a title that describes it
+    "bare": "@",
+    "issued": "市财政局印发的@",
+    "dated": "2015年印发的@",
+    "held": "#附件所列的@",
+    "founded": "根据#制定的@",
+}
+ORDERS = [
+    "废止{}。",
+    "自2022年1月1日起废止{}。",
+    "{}同时废止。",
+    "现将{}予以废止。",
+    "{}自2022年1月1日起停止执行。",
+]
+
+
+@pytest.mark.parametrize("order", ORDERS)
+@pytest.mark.parametrize("link", ["、", "和", "以及", "，", "\n", "；\n"])
+@pytest.mark.parametrize("second", DESCRIBED)
+@pytest.mark.parametrize("first", ["bare", "issued", "founded"])
+def test_e1_e2_every_description_in_every_order(
+    first: str, second: str, link: str, order: str
+) -> None:
+    """The same documents are repealed whatever describes them, links them or comes first."""
+
+    objects = DESCRIBED[first].replace("@", "甲").replace("#", "《芦湾渔业管理办法》") + link
+    objects += DESCRIBED[second].replace("@", "乙").replace("#", "丙")
+    # "甲和丙附件所列的乙": the annexes may be those of both
+    shared = second == "held" and "\n" not in link
+    assert three(order.format(objects)) == ("URE" if shared else "RRE")
+
+
 def test_g6_fifty_coordinated_documents_and_a_long_sentence_are_read() -> None:
     titles = "、".join(f"《第{number}号办法》（甲发〔2015〕{number}号）" for number in range(50))
     assert len(repeals(f"{titles}同时废止。")) == 50
@@ -873,3 +1027,50 @@ def test_g6_a_long_list_takes_no_exponential_time(line: str, ending: str) -> Non
     started = time.perf_counter()
     record(f"{SOURCE}\n{listed}{ending}", "丙办法", "c")
     assert time.perf_counter() - started < 2
+
+
+@pytest.mark.parametrize("blank", [" ", "\u3000", "\n"])
+@pytest.mark.parametrize(
+    "template",
+    [
+        "《丁办法》{}同时废止。",
+        "废止{}《丁办法》。",
+        "废止《丁办法》附件{}所列的《戊办法》。",
+        "废止《丁办法》{}《戊办法》。",
+        "《丁办法》（甲发〔2015〕1号）{}同时废止。",
+        "本办法有效期{}三年。",
+        "本办法有效期{}继续有效。",
+    ],
+)
+def test_g6_the_time_grows_with_the_length_of_a_run_of_blanks(template: str, blank: str) -> None:
+    """Four times the blanks: about 4 times the time, and 16 times if it grew quadratically."""
+
+    def fastest(count: int) -> float:
+        text, taken = template.format(blank * count), []
+        for _ in range(5):
+            started = time.process_time()
+            record(text, "丙办法", "c")
+            taken.append(time.process_time() - started)
+        return min(taken)
+
+    fastest(400)
+    assert fastest(1600) < 9 * max(fastest(400), 0.0005)
+
+
+@pytest.mark.parametrize(
+    "unit",
+    ["《{}号办法》第三条和", "《{}号办法》中", "根据《{}号办法》和", "《{}号办法》附件所列的"],
+)
+def test_g6_the_time_grows_with_the_number_of_titles(unit: str) -> None:
+    """Four times the titles in one clause: about 4 times the time, 16 times if quadratic."""
+
+    def fastest(count: int) -> float:
+        text, taken = "".join(map(unit.format, range(100, 100 + count))) + "同时废止。", []
+        for _ in range(3):
+            started = time.process_time()
+            record(text, "丙办法", "c")
+            taken.append(time.process_time() - started)
+        return min(taken)
+
+    fastest(50)
+    assert fastest(200) < 9 * max(fastest(50), 0.0005)

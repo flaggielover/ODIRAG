@@ -225,9 +225,9 @@ _VALIDITY = re.compile(
 )
 _VALID_UNTIL = re.compile(
     rf"(?:{_TERM}|(?:试行|执行|施行|实施|适用|有效))"
-    rf"\s*[，,]?\s*(?:至|到)\s*{DATE}"
-    rf"|(?:自|从)\s*[\d{_CN_DIGIT}十年月日\s]{{8,24}}起?\s*(?:至|到)\s*{date_pattern('u')}\s*止?\s*"
-    r"(?:期间|内)?\s*(?:施行|实施|执行|试行|有效)"
+    rf"\s*+[，,]?\s*+(?:至|到)\s*+{DATE}"
+    rf"|(?:自|从)\s*+[\d{_CN_DIGIT}十年月日\s]{{8,24}}起?\s*+(?:至|到)\s*+{date_pattern('u')}\s*+止?\s*+"
+    r"(?:期间|内)?\s*+(?:施行|实施|执行|试行|有效)"
 )
 # PI-2 (S1, S2): the same two statements with a date in any notation, or an end given by an
 # event ("有效期至新规定出台之日止"). What follows shows that the statement ends there:
@@ -238,11 +238,11 @@ _WRITTEN_EFFECTIVE = re.compile(
     rf"|(?:施行|实施|生效)(?:日期|时间)\s*(?:为|是|：|:)\s*(?P<other>{_WRITTEN_DATE}))"
 )
 _WRITTEN_UNTIL = re.compile(
-    rf"{_TERM}\s*(?:为|是|：|:)?\s*"
-    rf"(?:{_NUMERAL}\s*年\s*[，,（(]?\s*|(?:自|从)[^，,。；;《》\n]{{1,30}}?(?=至|到|截)"
-    rf"|{_WRITTEN_DATE}\s*起?\s*)?"
+    rf"{_TERM}\s*+(?:为|是|：|:)?\s*+"
+    rf"(?:{_NUMERAL}\s*+年\s*+[，,（(]?\s*+|(?:自|从)[^，,。；;《》\n]{{1,30}}?(?=至|到|截)"
+    rf"|{_WRITTEN_DATE}\s*+起?\s*+)?"
     r"(?:截至|截止(?:日期)?(?:为|是|到|至|：|:)?|至|到(?!期))\s*"
-    rf"(?>(?P<when>{_WRITTEN_DATE})|(?P<other>[^，,。；;《》\n]{{2,40}}?(?:之日|为止|止)))(?!\s*的)"
+    rf"(?>(?P<when>{_WRITTEN_DATE})|(?P<other>[^，,。；;《》\n]{{2,40}}?(?:之日|为止|止)))(?!\s*+的)"
 )
 _PAGE_PUBLISHED = re.compile(rf"发布时间[：:]\s*{ISO}")
 _SIGNATURE_DATE = re.compile(rf"{DATE}(?=\s*(?:$|[{CJK}《]|（))")
@@ -292,7 +292,8 @@ _REPEAL_EVENT = (
     + _MOMENT
     + r"\s*[，,]?"
 )
-# possessive: three runs of spaces in a row would be divided in every possible way
+# possessive, as in the statements of an end above: neighbouring runs of spaces would be
+# divided in every possible way
 _REPEAL = re.compile(
     r"(?:原)?《(?P<t>[^《》]{2,80})》\s*+(?:[（(](?P<paren>[^（）()]{0,80})[）)])?\s*+"
     rf"(?P<parts>{_PARTS})?\s*+(?P<carved>除[^《》。；！？，,\n]{{1,60}}?外\s*+[，,]?\s*+)?"

@@ -21,6 +21,7 @@ from dataclasses import dataclass, replace
 from app.policy_intelligence.fact_extraction import repeal_lines as lines
 from app.policy_intelligence.fact_extraction import repeal_words as words
 from app.policy_intelligence.fact_extraction.context import ExtractionContext
+from app.policy_intelligence.fact_extraction.repeal_phrases import reduced
 from app.policy_intelligence.fact_extraction.values import normalize_title
 from app.policy_intelligence.models import EffectModality
 
@@ -51,6 +52,9 @@ _OMITTED = re.compile(r"\s*+(?:第?[一二三四五六七八九十\d]+[、.．]\
 _TERM_OVER = {"届满", "期满", "到期"}
 # a longer quotation would repeat a whole list for each of its documents
 _LONGEST_QUOTE = 1000
+# what is asked of the words next to a title or a predicate is asked of this many characters:
+# reading a whole clause again for each of its titles takes time that grows with the square
+_NEAR = 400
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,14 +130,23 @@ class _Reader:
     def __init__(self, ctx: ExtractionContext) -> None:
         self._ctx = ctx
         self._text = ctx.text
-        self._masked = words.mask(ctx.text)
+        masked = words.mask(ctx.text)
+        self._phrases = reduced(masked, [match.span() for match in _TARGET.finditer(masked)])
+        self._masked = self._phrases.masked
         self._breaks = lines.breaks(self._masked)
         edges = {edge.end() for edge in _CLAUSE_EDGE.finditer(self._masked)}
         self._edges = sorted(edges | {position + 1 for position in self._breaks})
         self._names = _short_names(ctx.text)
-        self._targets = [self._target(match) for match in _TARGET.finditer(self._masked)]
+        self._targets = [
+            self._target(match)
+            for match in _TARGET.finditer(masked)
+            if match.start() not in self._phrases.holders
+        ]
         self._starts = [item.start for item in self._targets]
         self._by_mark = {self._masked.index("《", item.start): item for item in self._targets}
+        self._commas = [edge.start() for edge in _CLAUSE_EDGE.finditer(self._masked)]
+        self._cues: dict[tuple[re.Pattern[str], int], tuple[int, list[re.Match[str]]]] = {}
+        self._until = 0  # the end of the sentence being read
         self._listed = 0  # the text up to here was read as the items of a list
         self._recent: list[Target] = []  # the documents the latest sentences named
         self._earlier: list[Target] = []  # those of the sentence before them
@@ -151,7 +164,8 @@ class _Reader:
         inside = self._targets[first:last]
         found: list[RepealStatement] = []
         explained: set[int] = set()  # the titles whose role was understood
-        self._doubtful = set()
+        self._doubtful, self._until = set(), end
+        self._cues.clear()
         if words.ENDING.search(self._masked, start, end) and end > self._listed:
             for predicate in self._predicates(start, end):
                 items, understood = self._around(predicate, inside, start, end)
@@ -186,8 +200,8 @@ class _Reader:
     def _around(self, predicate: _Predicate, inside: list[Target], start: int, end: int) -> _Result:
         """The repeals one predicate states, and the titles it was understood to speak of."""
 
-        before = self._masked[predicate.clause : predicate.start]
-        if words.NEGATED.search(before):
+        near = max(predicate.clause, predicate.start - _NEAR)
+        if words.NEGATED.search(self._masked[near : predicate.start]):
             return [], self._negated(predicate, inside)
         if (listed := self._list(predicate, start)) is not None:
             return listed, {item.target.start for item in listed}
@@ -204,10 +218,11 @@ class _Reader:
     def _after(
         self, predicate: _Predicate, inside: list[Target], start: int, end: int
     ) -> _Result | None:
+        later = [item for item in inside if item.start >= predicate.end]
         match = words.OBJECT.match(self._masked, predicate.end)
-        first = next((item for item in inside if item.start >= predicate.end), None)
-        if match is None or first is None or "《" in self._masked[predicate.end : first.start]:
+        if match is None or not later or match.end() < later[0].start:
             return None
+        first = later[0]
         chain, tail = self._tail(self._objects(first, inside), end)
         clause = (item for item in inside if predicate.clause <= item.start < predicate.start)
         understood = _starts(clause) | _starts(chain)
@@ -227,7 +242,7 @@ class _Reader:
         """How the words before "废止《A》" say it is meant."""
 
         lead = self._masked[predicate.clause : predicate.start]
-        if words.FRAME.search(self._masked, start, predicate.start):
+        if self._first(words.FRAME, start, self._until, predicate.start):
             return _Reading(EffectModality.REPORTED)
         match = words.LEAD.fullmatch(words.MOMENT_LEAD.sub("", lead))
         if words.INTENDED.search(lead):
@@ -246,6 +261,8 @@ class _Reader:
             stop = re.compile(r"[^，,。；]*").match(self._masked, position, end)
             assert stop is not None
             parts = self._text[position : stop.end()].strip()
+            if words.LISTED_THERE.fullmatch(parts):
+                return chain, None
             return [*chain[:-1], replace(last, parts=parts)], EffectModality.DEFINITE
         elif group := re.compile(rf"\s*+{words.GROUP}").match(self._masked, position, end):
             position = group.end()
@@ -352,7 +369,7 @@ class _Reader:
         return None
 
     def _has_object(self, predicate: _Predicate) -> bool:
-        after = self._masked[predicate.end : predicate.end + 30]
+        after = self._masked[predicate.end : predicate.end + 400]
         named = words.ANAPHOR.match(after.lstrip("了 "))
         return words.STOP.match(after) is None and (named is None or named.group("old") is not None)
 
@@ -365,7 +382,8 @@ class _Reader:
         chain = self._chain_before(predicate.start, earlier)
         between = self._masked[chain[-1].end : predicate.start] if chain else ""
         qualifies = words.MODIFIER.match(between + self._masked[predicate.start])
-        about = words.PARTIAL_START.match(between) or words.ABOUT.match(between)
+        starts = (words.PARTIAL_START, words.ABOUT, words.LISTED_THERE)
+        about = any(start.match(between) for start in starts)
         if not chain or qualifies or about:
             items, understood = self._partial(predicate, local[-1], between)
             return items, understood | (_starts(chain[:-1]) if not items else set())
@@ -375,7 +393,7 @@ class _Reader:
     def _partial(self, predicate: _Predicate, item: Target, between: str) -> _Result:
         """ "《A》中关于补贴的规定停止执行"; any other noun is not a part of the document."""
 
-        if not words.PARTIAL_START.match(between):
+        if not words.PARTIAL_START.match(between) or words.LISTED_THERE.match(between):
             return [], {item.start}
         parts = self._text[item.end : predicate.start].strip()
         reading = _worded(_said(between), understood=True)
@@ -421,7 +439,7 @@ class _Reader:
 
         clause = self._clause_start(first.start, start)
         lead = self._masked[clause : first.start]
-        if words.FRAME.search(self._masked, start, first.start) or words.CAUSE.search(lead):
+        if self._first(words.FRAME, start, self._until, first.start) or words.CAUSE.search(lead):
             return replace(reading, wording=EffectModality.REPORTED)
         if words.QUESTION.search(lead) or words.WITH.search(lead):
             return _UNCLEAR
@@ -453,20 +471,19 @@ class _Reader:
     def _anaphor(self, predicate: _Predicate, earlier: list[Target], start: int) -> _Result | None:
         """ "该办法同时废止", "上述文件停止执行": the documents named just before."""
 
-        clause = self._masked[predicate.clause : predicate.start]
-        match = words.ANAPHOR.search(clause)
-        if match is None or "《" in clause[match.end() :]:
+        match = self._first(words.ANAPHOR, predicate.clause, self._until, predicate.start)
+        if match is None or "《" in self._masked[match.end() : predicate.start]:
             return None
         named = [item for item in earlier if not self._is_subject(item)] or self._recent
         if match.group("old") and named and self._commences(named[-1]):
             return [], _starts(named)  # "原办法" is what came before the title, not the title
-        lead = words.BARE.fullmatch(_without_case(clause[: match.start()]))
+        lead = words.BARE.fullmatch(_without_case(self._masked[predicate.clause : match.start()]))
         several = match.group("one") and len(named) > 1
-        reading = self._gap(predicate.clause + match.end(), predicate.start)
+        reading = self._gap(match.end(), predicate.start)
         if reading is None or lead is None or match.group("old") or several:
             reading = _UNCLEAR
         reading = self._followed(predicate, reading)
-        begin = predicate.clause + match.start()
+        begin = match.start()
         items = [
             self._statement(item, (begin, predicate.end), begin, predicate.end, reading)
             for item in named
@@ -482,7 +499,7 @@ class _Reader:
         if anaphor.group("all") is None or named is not self._recent or len(named) > 1:
             return
         for item in self._earlier:
-            if words.ROLE.search(self._masked[max(0, item.start - 12) : item.start]) is None:
+            if not self._has_role(item):
                 yield self._statement(item, (begin, end), begin, end, _UNCLEAR)
 
     def _commences(self, item: Target) -> bool:
@@ -537,28 +554,47 @@ class _Reader:
     def _may_end(self, item: Target, start: int, end: int) -> bool:
         """Whether the sentence speaks of an ending that may be this document's."""
 
-        lead = self._masked[self._clause_start(item.start, start) : item.start]
-        rest = self._masked[item.end : end]
-        stop = _CLAUSE_EDGE.search(rest)
-        after = rest[: stop.start()] if stop else rest
-        if words.IN_FORCE.search(after):
+        lead = self._masked[self._clause_start(item.start, start) : item.start].rstrip()
+        index = bisect_left(self._commas, item.end)
+        stop = min(end, self._commas[index]) if index < len(self._commas) else end
+        after = self._masked[item.end : stop]
+        if self._first(words.IN_FORCE, item.end, stop):
             return False
-        if words.ROLE.search(lead) is None and words.ABOUT.match(after) is None:
-            if cue := words.ENDING.search(after):
-                return _ends(after, cue)
-            if self._goes_on(rest[len(after) :], after):
+        if words.ROLE.search(lead[-_NEAR:]) is None and words.ABOUT.match(after) is None:
+            if cue := self._first(words.ENDING, item.end, stop):
+                return _ends(after[: cue.start() - item.end], cue)
+            if self._goes_on(after, stop, end):
                 return True
-        return words.MODIFIER.match(after) is None and _ended_by(lead)
+        return words.MODIFIER.match(after) is None and _ended_by(lead[-_NEAR:])
 
-    def _goes_on(self, rest: str, after: str) -> bool:
+    def _goes_on(self, after: str, stop: int, end: int) -> bool:
         """Whether a later clause ends the title: "《A》运行多年" ... "不再沿用"."""
 
-        if words.MODIFIER.match(words.OWN_ASPECT.sub("", after) + "止"):
+        if words.MODIFIER.match(_beyond_aspect(after) + "止"):
             return False
-        later = words.GOES_ON.search(rest)
-        if later is None or "《" in rest[: later.end()]:
+        index = bisect_left(self._starts, stop)
+        limit = self._masked.index("《", stop) + 1 if index < len(self._starts) else end
+        later = self._first(words.GOES_ON, stop, min(limit, end))
+        if later is None or "《" in later.group(0):
             return False
-        return words.NEGATED.search(rest[: later.start("cue")]) is None
+        cue = later.start("cue")
+        return words.NEGATED.search(self._masked[max(stop, cue - _NEAR) : cue]) is None
+
+    def _first(
+        self, pattern: re.Pattern[str], begin: int, stop: int, before: int | None = None
+    ) -> re.Match[str] | None:
+        """The first match from ``begin`` on. The matches up to ``stop`` are looked for once,
+        for all the titles and predicates that share the stretch."""
+
+        key = (pattern, stop)
+        known, cues = self._cues.get(key, (stop, []))
+        if begin < known:
+            cues = list(pattern.finditer(self._masked, begin, stop))
+            self._cues[key] = (begin, cues)
+        index = bisect_left(cues, begin, key=lambda cue: cue.start())
+        if index == len(cues) or (before is not None and cues[index].end() > before):
+            return None
+        return cues[index]
 
     def _unclear(self, item: Target, start: int, end: int) -> RepealStatement:
         return self._statement(item, (start, end), start, end, _UNCLEAR)
@@ -577,6 +613,12 @@ class _Reader:
 
     def _is_subject(self, item: Target) -> bool:
         return normalize_title(item.title) in self._ctx.mentions and not item.former
+
+    def _has_role(self, item: Target) -> bool:
+        """Whether a preposition before the title, or before its description, governs it."""
+
+        begin = self._phrases.begins.get(item.start, item.start)
+        return words.ROLE.search(self._masked[max(0, begin - 12) : begin]) is not None
 
     def _clause_start(self, position: int, start: int) -> int:
         index = bisect_right(self._edges, position)
@@ -597,12 +639,21 @@ class _Reader:
         for item in inside:
             if item.start <= first.start:
                 continue
-            joined = self._joined(chain[-1], item)
+            joined = self._joined(chain[-1], item) or self._with_annex(chain[-1], item)
             if joined is None or (exempt and words.EXEMPT.match(self._masked, item.end)):
+                if words.OTHERWISE_TIED.fullmatch(self._masked, chain[-1].end, item.start):
+                    self._doubtful.add(item.start)
                 break
             chain[-1] = joined
             chain.append(item)
         return chain
+
+    def _with_annex(self, item: Target, annex: Target) -> Target | None:
+        """ "《A》附件《B》": the annex is named by its own title."""
+
+        if words.ANNEX.fullmatch(self._masked, item.end, annex.start) is None:
+            return None
+        return replace(item, parts=self._text[item.end : annex.start].strip())
 
     def _objects(self, first: Target, inside: list[Target]) -> list[Target]:
         """The coordination after "废止", without a line that has words of its own."""
@@ -637,7 +688,7 @@ class _Reader:
             chain.insert(0, joined)
         chain, doubtful = lines.subjects(chain, self._masked, self._is_subject)
         self._doubtful |= _starts(doubtful)
-        if chain and words.ROLE.search(self._masked[max(0, chain[0].start - 12) : chain[0].start]):
+        if chain and self._has_role(chain[0]):
             return []
         return chain
 
@@ -693,6 +744,8 @@ class _Reader:
         if notice is not None:  # the notice that issued a document, not the document itself
             item = replace(item, title=notice.group("t"))
             wording = EffectModality.UNCLEAR
+        if item.start in self._phrases.shared and wording in {None, EffectModality.DEFINITE}:
+            wording = EffectModality.UNCLEAR
         if span[1] - span[0] > _LONGEST_QUOTE and heading is not None:
             span = (item.start, item.end)
         else:
@@ -726,7 +779,7 @@ def _with_tail(reading: _Reading, tail: EffectModality) -> _Reading:
 def _said(text: str) -> str:
     """The words of timing, mood and negation that ``text`` ends with."""
 
-    said = words.TAIL_WORDS.search(text)
+    said = words.TAIL_WORDS.search(text[-_NEAR:])
     return said.group(0) if said else ""
 
 
@@ -758,15 +811,22 @@ def _short_names(text: str) -> dict[str, str]:
     return {normalize_title(match.group("a")): match.group("t") for match in found}
 
 
-def _ends(after: str, cue: re.Match[str]) -> bool:
+def _beyond_aspect(after: str) -> str:
+    """The words after a title without "的效力", "的执行": these end with the document."""
+
+    return words.OWN_ASPECT.sub("", after[:_NEAR], count=1)
+
+
+def _ends(between: str, cue: re.Match[str]) -> bool:
     """Whether the ending named after a title is that of the document itself."""
 
-    if cue.group(0) in _TERM_OVER and words.NOT_YET.match(after, cue.end()):
+    if cue.group(0) in _TERM_OVER and words.NOT_YET.match(cue.string, cue.end(), cue.endpos):
         return False
-    between = words.OWN_ASPECT.sub("", after[: cue.start()])
-    if between.strip() == "的":  # "对《A》的替换"
+    rest = _beyond_aspect(between)
+    if rest.strip() == "的":  # "对《A》的替换"
         return True
-    return words.MODIFIER.match(between + "止") is None and words.NEGATED.search(between) is None
+    negated = words.NEGATED.search(between[-_NEAR:] if len(between) > _NEAR else rest)
+    return words.MODIFIER.match(rest + "止") is None and negated is None
 
 
 def _ended_by(lead: str) -> bool:

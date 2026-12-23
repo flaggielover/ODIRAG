@@ -16,7 +16,7 @@ from typing import Protocol, TypeVar
 from app.policy_intelligence.fact_extraction import repeal_words as words
 
 _OLD = r"(?:原(?:来的)?|旧)?"
-_BLANK = r"[^\S\n]*"
+_BLANK = r"[^\S\n]*+"
 _NEXT = rf"\s*+(?:{words.LABEL}\s*+)?(?:(?:以及|及其|[和及与暨])\s*+)?{_OLD}\s*+"
 _AFTER = rf"(?:{words.PARTS}|{_BLANK}{words.GROUP})?"
 _CLOSED = rf"(?:{words.NOTE})*{_AFTER}"
@@ -110,7 +110,7 @@ def opening(masked: str, first: int) -> Opening:
     """What the words before the first title of a list make of it."""
 
     # "下列文件" with a colon may stand on the line above
-    before = _COLON.sub("", masked[max(0, first - 200) : first])
+    before = _COLON.sub("", masked[max(0, first - 400) : first])
     lead = _CLAUSE.split(_LINE.split(before)[-1])[-1]
     group = words.COLLECTIVE.search(lead)
     if group and not lead[group.end() :].strip():
