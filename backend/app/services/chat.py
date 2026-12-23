@@ -514,6 +514,33 @@ class ChatService:
             selected_context_chunk_ids=tuple(citation.chunk_id for citation in selected),
         )
 
+    def _screen_context(
+        self,
+        policy: UntrustedContentPolicy,
+        hits: list[RetrievalHit],
+        state: _RequestState,
+    ) -> ContextScreening:
+        items = [(hit.chunk_id, f"{hit.title}\n{hit.content}") for hit in hits]
+        started = perf_counter()
+        try:
+            screening = policy.screen(items)
+        except Exception as exc:
+            if self.capability_modes is not None:
+                state.untrusted_content = {
+                    "mode": self.capability_modes.get("untrusted_content", "off"),
+                    "error": "timeout" if isinstance(exc, TimeoutError) else "exception",
+                    "elapsed_ms": _elapsed_ms(started),
+                    "input_chars": sum(len(text) for _, text in items),
+                }
+            raise
+        state.untrusted_content = screening.as_dict()
+        if self.capability_modes is not None:
+            state.untrusted_content.update(
+                elapsed_ms=_elapsed_ms(started),
+                input_chars=sum(len(text) for _, text in items),
+            )
+        return screening
+
     async def _grounded_answer(
         self,
         query: str,
@@ -534,15 +561,7 @@ class ChatService:
         screening: ContextScreening | None = None
         generation_prompt = self.prompt
         if policy is not None and policy.active:
-            screening = policy.screen(
-                [(hit.chunk_id, f"{hit.title}\n{hit.content}") for hit in eligible_hits]
-            )
-            state.untrusted_content = screening.as_dict()
-            if self.capability_modes is not None:
-                state.untrusted_content.update(
-                    elapsed_ms=_elapsed_ms(context_packing_started),
-                    input_chars=sum(len(h.title) + 1 + len(h.content) for h in eligible_hits),
-                )
+            screening = self._screen_context(policy, eligible_hits, state)
             quarantined = set(screening.quarantined_chunk_ids)
             if quarantined:
                 eligible_hits = [hit for hit in eligible_hits if hit.chunk_id not in quarantined]

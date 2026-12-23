@@ -134,7 +134,12 @@ def observations(
                     executed=True,
                     latency_ms=screen["elapsed_ms"],
                     characters=screen["input_chars"],
-                    outcome="flagged" if screen["suspicious"] else "screened",
+                    outcome=(
+                        "unavailable"
+                        if screen.get("error")
+                        else "flagged" if screen["suspicious"] else "screened"
+                    ),
+                    error=screen.get("error"),
                 )
             )
         else:

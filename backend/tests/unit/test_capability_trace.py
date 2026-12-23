@@ -153,3 +153,61 @@ def test_effective_modes_do_not_claim_execution_of_requested_shadow():
     text = registry.prometheus_payload().decode()
     assert 'odirag_capability_state{capability="adaptive_retrieval",mode="off"} 1.0' in text
     assert 'odirag_capability_state{capability="untrusted_content",mode="observe"} 1.0' in text
+
+
+@pytest.mark.parametrize(
+    ("failure", "category"), [(RuntimeError, "exception"), (TimeoutError, "timeout")]
+)
+@pytest.mark.parametrize("mode", ["observe", "enforce"])
+async def test_screening_failure_is_observed_and_reraised(mode, failure, category):
+    class BrokenScreen:
+        active = True
+
+        def screen(self, items):
+            raise failure("SECRET")
+
+    service = await _service(
+        AnswerResult(answer=BENIGN, cited_chunk_ids=["chunk-1"]), documents=_documents(BENIGN)
+    )
+    registry = MetricsRegistry()
+    service.recorder = registry
+    service.capability_modes = {"untrusted_content": mode}
+    service.untrusted_content = BrokenScreen()
+    with pytest.raises(failure, match="SECRET"):
+        await service.answer(QUERY)
+    stage = service.repository.trace.stage_status_json["capabilities"]
+    assert len(stage["by_name"]) == 5
+    (screen,) = stage["by_name"]["untrusted_content"]
+    assert screen["mode"] == mode
+    assert screen["executed"] and screen["calls"] == 1 and screen["characters"] > 0
+    assert screen["outcome"] == "unavailable" and screen["error"] == category
+    metrics = registry.prometheus_payload().decode()
+    assert (
+        'odirag_capability_errors_total{capability="untrusted_content",error="'
+        + category
+        + '"} 1.0'
+    ) in metrics
+    assert "SECRET" not in str(stage) + metrics
+
+
+def test_untrusted_record_is_not_relabelled_as_another_capability():
+    from app.capability_trace import read_stage
+
+    entry = Observation(capability="nli", mode="off", outcome="off").model_dump()
+    assert read_stage({"version": 1, "by_name": {"untrusted_content": [entry]}}) == []
+
+
+async def test_screening_measurements_stay_in_the_admin_stage():
+    from app.rag.untrusted_content import UntrustedContentMode, UntrustedContentPolicy
+
+    service = await _service(
+        AnswerResult(answer=BENIGN, cited_chunk_ids=["chunk-1"]), documents=_documents(BENIGN)
+    )
+    service.capability_modes = {"untrusted_content": "observe"}
+    service.untrusted_content = UntrustedContentPolicy(mode=UntrustedContentMode.OBSERVE)
+    await service.answer(QUERY)
+    trace = service.repository.trace
+    row = trace.stage_status_json["capabilities"]["by_name"]["untrusted_content"][0]
+    assert row["outcome"] == "screened" and row["characters"] > 0 and row["error"] is None
+    evidence = trace.evidence_decision_json["untrusted_content"]
+    assert {"elapsed_ms", "input_chars", "error"}.isdisjoint(evidence)
