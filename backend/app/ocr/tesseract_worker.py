@@ -11,6 +11,7 @@ import subprocess
 import sys
 import zlib
 from collections.abc import Iterator
+from contextlib import redirect_stdout
 from importlib import import_module
 from itertools import pairwise
 from typing import Any
@@ -133,6 +134,8 @@ def _jpeg_marker(data: bytes, pos: int, scanning: bool) -> tuple[int, int]:
 def _check_jpeg(data: bytes) -> None:
     # Skip complete length-delimited segments, including EXIF thumbnails.
     # A progressive JPEG may have several scans before the main EOI.
+    if not data.startswith(b"\xff\xd8"):
+        raise ValueError("missing JPEG start marker")
     pos = 2
     scanning = seen_scan = False
     while pos < len(data):
@@ -172,6 +175,29 @@ def _check_image(data: bytes) -> None:
     raise ValueError("missing PNG end marker")
 
 
+def _check_pdf(document: Any) -> None:
+    # Preflight every page before returning any pixels to the recognizer.
+    # MuPDF can otherwise reconstruct a broken xref or decode just the
+    # surviving rows of a truncated scan without raising an exception.
+    if not document.is_pdf or document.is_repaired:
+        raise ValueError("invalid or repaired PDF")
+    checked: set[int] = set()
+    for page in document:
+        for image in page.get_images(full=True):
+            xref = image[0]
+            if xref in checked:
+                continue
+            checked.add(xref)
+            _, filters = document.xref_get_key(xref, "Filter")
+            if image[8] in ("DCTDecode", "DCT") or "/DCT" in filters:
+                raw = document.xref_stream_raw(xref)
+                if not raw:
+                    raise ValueError("missing JPEG stream")
+                _check_jpeg(raw)
+    if document.is_repaired:
+        raise ValueError("repaired PDF object")
+
+
 def _images(kind: str, content: bytes, limit: int) -> Iterator[bytes]:
     if kind == "webp":
         yield _static_webp(content)
@@ -186,6 +212,8 @@ def _images(kind: str, content: bytes, limit: int) -> Iterator[bytes]:
                 raise ValueError("unreadable document")
             if document.page_count > limit:
                 raise PageLimit
+            if kind == "pdf":
+                _check_pdf(document)
             for page in document:
                 yield render(page, kind == "pdf")
     except (
@@ -269,9 +297,11 @@ def main() -> None:
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     exe, kind, options = sys.argv[1:]
     try:
-        result = read_document(
-            exe, kind, json.loads(options), sys.stdin.buffer.read(50 * 1024 * 1024)
-        )
+        # Keep decoder diagnostics out of the single JSON response.
+        with redirect_stdout(sys.stderr):
+            result = read_document(
+                exe, kind, json.loads(options), sys.stdin.buffer.read(50 * 1024 * 1024)
+            )
     except PageLimit:
         result = {"error": "OCR_PAGE_LIMIT"}
     except (ValueError, RuntimeError):

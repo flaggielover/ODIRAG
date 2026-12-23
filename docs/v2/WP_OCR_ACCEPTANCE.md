@@ -69,3 +69,12 @@ python scripts/eval/ocr_sample.py /path/to/private/manifest.jsonl
 - 重放 48 张合成页，原样正确 12 张、误收 3 张、拒识 33 张，原样 CER 438/732。移除空白后正确 15 张、误收 0 张，CER 399/684。质量缺口未改善，人工 40 页、目标机与端到端独立验收仍缺，AC-OCR 未通过，默认禁用。
 
 在 backend 执行 `python -m pytest -q tests/unit/test_local_ocr.py tests/integration/test_phase_g_data_debt.py tests/integration/test_attachment_processing_audit.py tests/integration/test_attachment_processing_selection.py tests/unit/test_parsing_audit_snapshot.py`，按既有双库和双版本矩阵复核。
+
+### 第三轮独立复验后的隔离候选 v5
+
+[复验 5b8da18](https://github.com/flaggielover/ODIRAG/pull/37#pullrequestreview-6481283351)确认 v4 的三项修复，同时发现扫描 PDF 会静默丢行。原先只校验独立 JPEG，MuPDF 能修复损坏的容器或只解码页内 JPEG 的残余行。末行废止声明丢失时，剩余文本仍可满足置信阈值。四个新增损坏用例在 v4 全部失败。
+
+- 在第一页渲染前检查整个 PDF。拒绝需要修复的容器，按页枚举图像资源，按对象号去重，读取 DCT 原始流并校验主图 SOI、扫描与 EOI。解码器诊断与 JSON 响应分离。协议摘要升至 v5，避免旧成功结果命中。引擎、语言、页数和置信门槛不变。
+- 用本机 Tesseract 5.5.0、含 EXIF 缩略图的基线式和渐进式八行扫描件各做 11 份 PDF。完整与重压缩版本共 4 份在两版均读到八行和末行。页内 JPEG 保留 99%、92%、76%、52%、36% 时，v4 共误报成功 8 份，基线式分别输出 8、7、6、4、3 行。容器保留 99%、95%、80%、50% 时，独立复验发现漏行，本地这批 8 份均误报为可重试的工作进程错误。v5 对 18 份损坏输入均返回不可重试的 OCR_INVALID_DOCUMENT，无文本或页面。
+- 回归覆盖后页损坏、滤镜数组、含重启标记的多扫描渐进图、清洗后缺页和重试属性。48 张合成页去空白后 15 张正确、0 张误收、33 张拒识，金额和文号仍全部拒识。
+- 边界限于 MuPDF 报告的修复与可枚举 DCT 图像资源。内联图、间接或多层过滤、CCITT、JBIG2、JPX、Flate 和保留完整段边界的像素损坏均未完成专项验收。多层过滤使原始 DCT 流无法直接按 JPEG 校验时会拒绝，可能误拒正常文件。未新增其他编码的完整性保证。人工校对 40 页、目标机与独立复验仍缺，AC-OCR 未通过，默认关闭。

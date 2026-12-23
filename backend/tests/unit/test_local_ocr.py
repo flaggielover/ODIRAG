@@ -438,3 +438,94 @@ def test_main_jpeg_must_end_outside_thumbnail_or_comment(marker):
             _check_image(data[:cut])
     with pytest.raises(ValueError):
         _check_image(jpg[:2] + b"\xff\xe1\xff\xff" + jpg[2:])
+
+
+def _scan_pdf(damage):
+    import pymupdf
+
+    with pymupdf.open() as doc:
+        page = doc.new_page(width=230, height=240)
+        for n in range(8):
+            page.insert_text((15, 25 + n * 25), f"Policy section {n}")
+        photo = page.get_pixmap().tobytes("jpeg")
+    with pymupdf.open() as doc:
+        page = doc.new_page(width=230, height=240)
+        ref = page.insert_image(page.rect, stream=photo)
+        if damage in {"jpeg", "array", "later"}:
+            if damage == "later":
+                doc.new_page(pno=0, width=40, height=40)
+            doc.update_stream(ref, photo[: len(photo) * 92 // 100], compress=False)
+            doc.xref_set_key(ref, "Filter", "[/DCTDecode]" if damage == "array" else "/DCTDecode")
+        data = doc.tobytes(garbage=4, deflate=True)
+        return data[:-40] if damage == "container" else data
+
+
+@pytest.mark.parametrize("damage", ["container", "jpeg", "array", "later"])
+async def test_truncated_pdf_is_permanent_before_ocr(monkeypatch, tmp_path, damage):
+    # The executable is not runnable. Reaching it would be a retryable worker error.
+    engine = local(monkeypatch, tmp_path)
+    result = await engine.recognize(_scan_pdf(damage), file_type="pdf", filename="scan.pdf")
+    assert result.error_code == "OCR_INVALID_DOCUMENT"
+    assert not result.retryable and not result.text and not result.pages
+
+
+def test_repacked_scan_and_multiple_scan_markers():
+    from app.ocr.tesseract_worker import _check_jpeg, _images
+
+    (image,) = _images("pdf", _scan_pdf(None), 1)
+    assert image.startswith(b"\x89PNG")
+    # Isolate marker traversal from pixel decoding. Two scans, a stuffed byte,
+    # fill, restart and an intervening length-delimited table.
+    start = b"\xff\xd8"
+    scan = b"\xff\xda\x00\x02"
+    table = b"\xff\xc4\x00\x04\xff\xd9"
+    end = b"\xff\xd9"
+    _check_jpeg(start + scan + b"p\xff\x00x\xff\xff\xd0y" + table + scan + b"z" + end)
+    with pytest.raises(ValueError):
+        _check_jpeg(start + table + end)
+    with pytest.raises(ValueError):
+        _check_jpeg(start + scan + table + b"not a marker" + end)
+    with pytest.raises(ValueError, match="segment"):
+        _check_jpeg(start + b"\xff\xe1\xff\xff" + end)
+
+
+async def test_missing_cleaned_page_overrides_success_and_retains_retry(monkeypatch, tmp_path):
+    from app.models import Attachment
+    from app.ocr import OcrResult
+    from app.services.parsing import ParsingService
+
+    provider = local(monkeypatch, tmp_path)
+    result = OcrResult("one", ("one", "  "), "success", retryable=True)
+    monkeypatch.setattr(provider, "recognize", AsyncMock(return_value=result))
+    path = tmp_path / "scan.jpg"
+    path.write_bytes(b"image")
+    item = Attachment(
+        id=1,
+        attachment_name=path.name,
+        source_url="https://example.org/scan.jpg",
+        local_path=str(path),
+    )
+    repo = AsyncMock()
+    repo.get_attachment.return_value = item
+    record = await ParsingService(repo, ocr_provider=provider).parse_attachment(1)
+    assert item.parse_status == item.ocr_status == "partial"
+    assert item.retryable and item.requires_ocr
+    assert item.error_code == "OCR_PARTIAL" and record.metadata["ocr_missing_pages"] == [2]
+
+
+def test_progressive_document_with_restart_intervals():
+    from pathlib import Path
+
+    from app.ocr.tesseract_worker import _check_jpeg, _images
+
+    # Two synthetic lines of text, Pillow progressive JPEG, restart_marker_blocks=4.
+    photo = (Path(__file__).parents[1] / "fixtures" / "ocr-restart.jpg").read_bytes()
+    assert photo.count(b"\xff\xda") > 1
+    assert b"\xff\xd0" in photo and b"\xff\x00" in photo
+    (image,) = _images("jpg", photo, 1)
+    assert image.startswith(b"\x89PNG")
+    for cut in range(len(photo)):
+        with pytest.raises(ValueError):
+            _check_jpeg(photo[:cut])
+    with pytest.raises(ValueError):
+        _check_jpeg(b"xx" + photo[2:])
