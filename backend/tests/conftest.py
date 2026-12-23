@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import gc
-import itertools
 import os
 import uuid
 from collections.abc import AsyncIterator, Iterator
@@ -40,28 +38,6 @@ def _test_database_url() -> str:
     _created_databases.append(name)
     parts = urlsplit(_admin_dsn())
     return urlunsplit(("postgresql+asyncpg", parts.netloc, f"/{name}", "", ""))
-
-
-# Full (generation 2) garbage collections run between tests, never inside one. They stop
-# the whole process, event loop included, for 0.2-0.7 s late in the suite, which is longer
-# than the real deadlines some tests check (0.25 s for the embedding cache). The heap
-# grows because every test application leaves its SQL dialect, and through the engine
-# listeners its metrics, in the ORM's compiled-statement caches; a deployed process
-# builds one application only.
-_TESTS_PER_FULL_COLLECTION = 100
-_finished_tests = itertools.count(1)
-
-
-def pytest_collection_finish() -> None:
-    gc.collect()
-    gc.freeze()  # the collected tests live as long as the process
-    young, middle, _ = gc.get_threshold()
-    gc.set_threshold(young, middle, 1_000_000)
-
-
-def pytest_runtest_logfinish() -> None:
-    if next(_finished_tests) % _TESTS_PER_FULL_COLLECTION == 0:
-        gc.collect()
 
 
 @pytest.fixture(scope="session", autouse=True)
