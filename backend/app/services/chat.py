@@ -10,7 +10,7 @@ from typing import Any
 
 import structlog
 
-from app.llm import LLMOrchestrator
+from app.llm import AnswerResult, LLMOrchestrator
 from app.metrics import MetricsRecorder, classify_error, provider_label
 from app.models import QueryTrace
 from app.providers import ProviderResponseError
@@ -653,143 +653,21 @@ class ChatService:
         citation_validation_started = perf_counter()
         usage, cost = _result_usage(generated)
         state.token_usage_json = usage
-        cited_ids = tuple(dict.fromkeys(generated.cited_chunk_ids))
-        stages.start(Stage.CITATION_VALIDATION)
-        if not _citations_cover_context(query, decision.citations, citation_by_chunk, cited_ids):
-            stages.refuse(
-                Stage.CITATION_VALIDATION,
-                "model_citation_invalid",
-                cited_count=len(cited_ids),
-                unknown_count=sum(1 for chunk_id in cited_ids if chunk_id not in citation_by_chunk),
-            )
-            # Previously raised ProviderResponseError (HTTP 502, no trace). The
-            # answer is now withheld as a refusal so the failure is persisted.
-            answer_stage_timings["citation_validation"] = _elapsed_ms(citation_validation_started)
-            return self._generated_refusal(
-                "model_citation_invalid",
-                stage_timings=answer_stage_timings,
-                selected_context_chunk_ids=selected_context_chunk_ids,
-                generated_answer=generated.answer,
-                generated_cited_chunk_ids=cited_ids,
-                token_usage_json=usage,
-                cost=cost,
-            )
-        citations = tuple(citation_by_chunk[chunk_id] for chunk_id in cited_ids)
-        stages.record(Stage.CITATION_VALIDATION, StageStatus.OK, cited_count=len(cited_ids))
-        stages.start(Stage.OUTPUT_SAFETY)
-        if policy is not None and boundary is not None:
-            inspection = policy.inspect_output(generated.answer, boundary)
-            if state.untrusted_content is not None:
-                state.untrusted_content["output_inspection"] = list(inspection.kinds)
-            if not inspection.safe:
-                stages.refuse(
-                    Stage.OUTPUT_SAFETY,
-                    "untrusted_instruction_in_output",
-                    violation_kinds=list(inspection.kinds),
-                )
-                answer_stage_timings["citation_validation"] = _elapsed_ms(
-                    citation_validation_started
-                )
-                return self._generated_refusal(
-                    "untrusted_instruction_in_output",
-                    stage_timings=answer_stage_timings,
-                    selected_context_chunk_ids=selected_context_chunk_ids,
-                    generated_answer=generated.answer,
-                    generated_cited_chunk_ids=cited_ids,
-                    token_usage_json=usage,
-                    cost=cost,
-                )
-        output_safety = inspect_model_output(
-            generated.answer,
-            (citation.url for citation in citations),
-        )
-        if not output_safety.safe:
-            stages.refuse(
-                Stage.OUTPUT_SAFETY,
-                "unsafe_model_output",
-                violation_kinds=list(output_safety.kinds),
-            )
-            answer_stage_timings["citation_validation"] = _elapsed_ms(citation_validation_started)
-            return self._generated_refusal(
-                "unsafe_model_output",
-                stage_timings=answer_stage_timings,
-                selected_context_chunk_ids=selected_context_chunk_ids,
-                generated_answer=generated.answer,
-                generated_cited_chunk_ids=cited_ids,
-                token_usage_json=usage,
-                cost=cost,
-                output_safety=output_safety,
-            )
-        stages.record(Stage.OUTPUT_SAFETY, StageStatus.OK)
-        cited_id_set = set(cited_ids)
-        cited_hits = [
-            replace(hit, content=citation_by_chunk[hit.chunk_id].quote) if constrained else hit
-            for hit in trace.final_results
-            if hit.chunk_id in cited_id_set
-        ]
-        stages.start(Stage.ANSWER_VALIDATION)
-        verification_input = VerificationInput(
-            query=query,
-            answer=generated.answer,
-            cited_hits=tuple(cited_hits),
-        )
-        primary_verification = await self.answer_verifier.verify(verification_input)
-        answer_support = _verification_decision(primary_verification, cited_ids)
-        shadow_verification = (
-            await run_shadow_verifiers(
-                self.shadow_verifiers,
-                verification_input,
-                primary_verification,
-                timeout_seconds=self.shadow_timeout_seconds,
-            )
-            if self.shadow_verifiers
-            else None
-        )
-        answer_stage_timings["citation_validation"] = _elapsed_ms(citation_validation_started)
-        if not answer_support.sufficient:
-            stages.refuse(
-                Stage.ANSWER_VALIDATION,
-                answer_support.reason,
-                verifier=primary_verification.verifier,
-                unsupported_aspects=len(answer_support.unsupported_aspects),
-            )
-            return _GeneratedOutcome(
-                answer=self._refusal_text((answer_support.reason,)),
-                citations=(),
-                refusal=True,
-                refusal_reasons=(answer_support.reason,),
-                token_usage_json=usage,
-                cost=cost,
-                answer_support_validated=False,
-                answer_validation_decision=answer_support,
-                stage_timings=answer_stage_timings,
-                generated_answer=generated.answer,
-                generated_cited_chunk_ids=cited_ids,
-                selected_context_chunk_ids=selected_context_chunk_ids,
-                output_safety=output_safety,
-                shadow_verification=shadow_verification,
-            )
-        stages.record(
-            Stage.ANSWER_VALIDATION,
-            StageStatus.OK,
-            verifier=primary_verification.verifier,
-        )
-        return _GeneratedOutcome(
-            answer=generated.answer,
-            citations=citations,
-            refusal=False,
-            refusal_reasons=(),
-            token_usage_json=usage,
+        pipeline = AnswerPipeline(
+            service=self,
+            state=state,
+            stages=stages,
+            generated=generated,
+            eligible=citation_by_chunk,
+            policy=policy,
+            boundary=boundary,
+            timings=answer_stage_timings,
+            started=citation_validation_started,
+            usage=usage,
             cost=cost,
-            answer_support_validated=True,
-            answer_validation_decision=answer_support,
-            stage_timings=answer_stage_timings,
-            generated_answer=generated.answer,
-            generated_cited_chunk_ids=cited_ids,
-            selected_context_chunk_ids=selected_context_chunk_ids,
-            output_safety=output_safety,
-            shadow_verification=shadow_verification,
+            cited_ids=tuple(dict.fromkeys(generated.cited_chunk_ids)),
         )
+        return await pipeline.run(query, trace, decision, constrained=constrained)
 
     def _generated_refusal(
         self,
@@ -1082,6 +960,150 @@ class ChatService:
         if result.untrusted_content is not None:
             payload["untrusted_content"] = result.untrusted_content
         return payload
+
+
+@dataclass(slots=True, kw_only=True)
+class AnswerPipeline:
+    """One generated answer. Each gate must succeed before the next one runs."""
+
+    service: ChatService
+    state: _RequestState
+    stages: StageLog
+    generated: AnswerResult
+    eligible: dict[str, Citation]
+    policy: UntrustedContentPolicy | None
+    boundary: str | None
+    timings: dict[str, float]
+    started: float
+    usage: dict[str, Any]
+    cost: Decimal
+    cited_ids: tuple[str, ...]
+
+    async def run(
+        self, query: str, trace: RetrievalTrace, decision: EvidenceDecision, *, constrained: bool
+    ) -> _GeneratedOutcome:
+        self.stages.start(Stage.CITATION_VALIDATION)
+        if not _citations_cover_context(query, decision.citations, self.eligible, self.cited_ids):
+            return self._refuse(
+                Stage.CITATION_VALIDATION,
+                "model_citation_invalid",
+                cited_count=len(self.cited_ids),
+                unknown_count=sum(cid not in self.eligible for cid in self.cited_ids),
+            )
+        citations = tuple(self.eligible[cid] for cid in self.cited_ids)
+        self.stages.record(Stage.CITATION_VALIDATION, StageStatus.OK, cited_count=len(citations))
+        safety = self._check_output(citations)
+        if isinstance(safety, _GeneratedOutcome):
+            return safety
+        request = self._verification_input(query, trace, constrained)
+        return await self._verify(request, citations, safety)
+
+    def _refuse(
+        self, stage: Stage, reason: str, report: OutputSafetyReport | None = None, **details: Any
+    ) -> _GeneratedOutcome:
+        self.stages.refuse(stage, reason, **details)
+        self.timings["citation_validation"] = _elapsed_ms(self.started)
+        return self.service._generated_refusal(
+            reason,
+            stage_timings=self.timings,
+            selected_context_chunk_ids=self.state.selected_context_chunk_ids,
+            generated_answer=self.generated.answer,
+            generated_cited_chunk_ids=self.cited_ids,
+            token_usage_json=self.usage,
+            cost=self.cost,
+            output_safety=report,
+        )
+
+    def _check_output(
+        self, citations: tuple[Citation, ...]
+    ) -> OutputSafetyReport | _GeneratedOutcome:
+        self.stages.start(Stage.OUTPUT_SAFETY)
+        if self.policy is not None and self.boundary is not None:
+            inspection = self.policy.inspect_output(self.generated.answer, self.boundary)
+            if self.state.untrusted_content is not None:
+                self.state.untrusted_content["output_inspection"] = list(inspection.kinds)
+            if not inspection.safe:
+                return self._refuse(
+                    Stage.OUTPUT_SAFETY,
+                    "untrusted_instruction_in_output",
+                    violation_kinds=list(inspection.kinds),
+                )
+        report = inspect_model_output(self.generated.answer, (c.url for c in citations))
+        if not report.safe:
+            return self._refuse(
+                Stage.OUTPUT_SAFETY,
+                "unsafe_model_output",
+                report,
+                violation_kinds=list(report.kinds),
+            )
+        self.stages.record(Stage.OUTPUT_SAFETY, StageStatus.OK)
+        return report
+
+    def _verification_input(
+        self, query: str, trace: RetrievalTrace, constrained: bool
+    ) -> VerificationInput:
+        # The citation list follows model order. Verification follows retrieval
+        # order and sees only the visible quote on constrained queries.
+        cited = set(self.cited_ids)
+        hits = tuple(
+            replace(hit, content=self.eligible[hit.chunk_id].quote) if constrained else hit
+            for hit in trace.final_results
+            if hit.chunk_id in cited
+        )
+        self.stages.start(Stage.ANSWER_VALIDATION)
+        return VerificationInput(query=query, answer=self.generated.answer, cited_hits=hits)
+
+    async def _verify(
+        self,
+        request: VerificationInput,
+        citations: tuple[Citation, ...],
+        safety: OutputSafetyReport,
+    ) -> _GeneratedOutcome:
+        primary = await self.service.answer_verifier.verify(request)
+        support = _verification_decision(primary, self.cited_ids)
+        shadow = await self._shadow(request, primary)
+        self.timings["citation_validation"] = _elapsed_ms(self.started)
+        if support.sufficient:
+            self.stages.record(Stage.ANSWER_VALIDATION, StageStatus.OK, verifier=primary.verifier)
+        else:
+            self.stages.refuse(
+                Stage.ANSWER_VALIDATION,
+                support.reason,
+                verifier=primary.verifier,
+                unsupported_aspects=len(support.unsupported_aspects),
+            )
+        return _GeneratedOutcome(
+            answer=(
+                self.generated.answer
+                if support.sufficient
+                else self.service._refusal_text((support.reason,))
+            ),
+            citations=citations if support.sufficient else (),
+            refusal=not support.sufficient,
+            refusal_reasons=() if support.sufficient else (support.reason,),
+            token_usage_json=self.usage,
+            cost=self.cost,
+            answer_support_validated=support.sufficient,
+            answer_validation_decision=support,
+            stage_timings=self.timings,
+            generated_answer=self.generated.answer,
+            generated_cited_chunk_ids=self.cited_ids,
+            selected_context_chunk_ids=self.state.selected_context_chunk_ids,
+            output_safety=safety,
+            shadow_verification=shadow,
+        )
+
+    async def _shadow(
+        self, request: VerificationInput, primary: VerificationResult
+    ) -> dict[str, Any] | None:
+        if not self.service.shadow_verifiers:
+            return None
+        return await run_shadow_verifiers(
+            self.service.shadow_verifiers,
+            request,
+            primary,
+            timeout_seconds=self.service.shadow_timeout_seconds,
+        )
 
 
 def _hit_payload(hit: RetrievalHit) -> dict[str, Any]:

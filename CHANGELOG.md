@@ -26,6 +26,7 @@ implementation entries remain under `Unreleased`.
 
 ### Added
 
+- WP-AP separates citation checks, output safety and answer verification into a request-local pipeline.
 - Phase 1-5 production-engineering closure: Redis-backed fail-closed rate limiting, live Bailian /
   Cohere / DeepSeek provider checks, PostgreSQL/Qdrant/Redis/attachment recovery, Prometheus /
   Grafana / Alertmanager, immutable GHCR releases with SPDX SBOM and BuildKit provenance,
