@@ -121,7 +121,7 @@ def opening(masked: str, first: int) -> Opening:
     if group and not lead[group.end() :].strip():
         lead = lead[: group.start()]
     lead = _LEAD_LABEL.sub("", lead).strip()
-    if words.ROLE.search(lead) or _ISSUED.search(lead):
+    if words.ROLE.search(lead) or words.USED.search(lead) or _ISSUED.search(lead):
         return Opening.OTHER
     if words.BARE.fullmatch(lead) or _NEUTRAL.search(lead):
         return Opening.LIST

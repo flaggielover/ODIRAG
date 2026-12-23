@@ -426,9 +426,10 @@ class PolicyKnowledgeBase:
             outcome = self._repeal(record, source, relation, as_of, notes, unresolved)
             if outcome is not None:
                 return replace(outcome, evidence=(*outcome.evidence, *carved))
+            carved.append(relation.evidence)
             if relation.exceptions:
                 notes.append(_exception_note(_source_name(source, relation), relation))
-                carved.extend((relation.evidence, *relation.exceptions))
+                carved.extend(relation.exceptions)
         return None
 
     def _repeal(

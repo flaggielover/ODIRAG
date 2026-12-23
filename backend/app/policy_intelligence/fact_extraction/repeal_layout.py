@@ -70,12 +70,25 @@ _ONWARD = re.compile(
     rf"\n(?=(?P<run>{words.LINE_WORDS}(?:\d{{4}}年(?:\d{{1,2}}月(?:\d{{1,2}}日)?)?起?)?{words.LINE_WORDS})(?:(?P<predicate>{words.PREDICATE.pattern})|\n))"
 )
 
+# "1.《A》" / "附件" / "2.《B》": the line in between may be a part of 《A》 or a heading
+_LONE_PART = re.compile(
+    rf"(?:原(?:来的)?|旧)?《{words.FILL}+》(?:{words.NOTE})*"
+    r"(?P<line>\n(?=第[一二三四五六七八九十百零〇\d]+[条款项章节编]|附[件表录]|部分|个别|有关|相关)"
+    rf"[^《》，,。；;：:！？\n]{{1,30}})(?=\n(?P<label>{words.LABEL})?(?P<next>(?:原(?:来的)?|旧)?《))"
+)
+_FIRST = re.compile(r"[（(]?(?:1|一|①)(?!\d)")
+_NUMBERED = re.compile(r"[\d一二三四五六七八九十②-⑳]")
+
 
 @dataclass(slots=True)
 class Layout:
     masked: str
     origin: list[int]  # the position of each mark in the document, and the end of it
     joined: set[int] = field(default_factory=set)  # line breaks of the document that end nothing
+    # titles by position in the document: a lone "附件" below one may limit its repeal to a
+    # part, and a title below the line may stand under a heading
+    parted: set[int] = field(default_factory=set)
+    headed: set[int] = field(default_factory=set)
     written: str = ""  # the same marks as they are in the document, once the text is final
 
     def place(self, start: int, end: int) -> tuple[int, int]:
@@ -117,9 +130,29 @@ def layout(masked: str) -> Layout:
             origin.append(index)
     found = Layout("".join(masked[index] for index in origin), [*origin, len(masked)])
     found.without((index, index + 1) for index in _inside_words(found.masked))
+    _without_lone_parts(found)
     for find in (_inside_phrases, _before_predicates):
         found.without((index, index + 1) for index in find(found.masked))
     return found
+
+
+def _without_lone_parts(text: Layout) -> None:
+    """Take out the lines that may be a part of the title above them or a heading.
+
+    Numbers that go on below the line show that the list does; "1." begins another list, so
+    the line is a heading and stays.
+    """
+
+    dropped = []
+    for match in _LONE_PART.finditer(text.masked):
+        label = match.group("label") or ""
+        if words.ENDING.search(match.group("line")) or _FIRST.match(label):
+            continue
+        text.parted.add(text.origin[match.start()])
+        if _NUMBERED.match(label) is None:
+            text.headed.add(text.origin[match.start("next")])
+        dropped.append(match.span("line"))
+    text.without(dropped)
 
 
 def _inside_words(masked: str) -> list[int]:

@@ -49,6 +49,8 @@ _NOT_AN_ACT = re.compile(r"建议|请示|提案|草案|征求|意见|说明|解�
 _OMITTED = re.compile(r"\s*+(?:第?[一二三四五六七八九十\d]+[、.．]\s*+)?(?:现|决定|自|从|予以|即)")
 _TERM_OVER = {"届满", "期满", "到期"}
 # a longer quotation would repeat a whole list for each of its documents
+_SENTENCE_START = re.compile(r"[^。；;！!？?\n]*$")
+_SENTENCE_REST = re.compile(r"[^。；;！!？?\n]{0,200}")
 _LONGEST_QUOTE = 1000
 # what is asked of the words next to a title or a predicate is asked of this many characters:
 # reading a whole clause again for each of its titles takes time that grows with the square
@@ -201,7 +203,7 @@ class _Reader:
         opens = self._ctx.sentence_start(anchor)
         while (last := self._joined_before(opens)) is not None:
             opens = self._ctx.sentence_start(last)
-        start, stop = self._layout.place(found.start, found.end)
+        start, stop = self._layout.place(*self._to_quote(found))
         return replace(
             found,
             target=replace(found.target, start=begin, end=end),
@@ -214,6 +216,16 @@ class _Reader:
             opens=opens,
             near=origin[max(0, found.anchor - _NEAR)],
         )
+
+    def _to_quote(self, found: RepealStatement) -> tuple[int, int]:
+        """Words that decide nothing are quoted with their sentence, which shows why:
+        "《A》被废止的日期另行确定"."""
+
+        if found.wording not in {EffectModality.UNCLEAR, EffectModality.REPORTED}:
+            return found.start, found.end
+        before = _SENTENCE_START.search(self._masked, max(0, found.start - _NEAR), found.start)
+        after = _SENTENCE_REST.match(self._masked, found.end)
+        return before.start() if before else found.start, after.end() if after else found.end
 
     def _joined_before(self, opens: int) -> int | None:
         """The line break that made ``opens`` the start of a line, if it ends nothing."""
@@ -273,9 +285,18 @@ class _Reader:
         reading = _with_tail(reading, tail)
         anchor, finish = self._words_start(predicate), chain[-1].end
         items = [
-            self._statement(item, (anchor, item.end), anchor, finish, reading) for item in chain
+            self._statement(item, (anchor, item.end), anchor, finish, read)
+            for item, read in self._below(chain, reading)
         ]
         return items, understood
+
+    def _below(self, chain: list[Target], reading: _Reading) -> Iterator[tuple[Target, _Reading]]:
+        """The objects after "废止"; what stands below a possible heading may not be one."""
+
+        for item in chain:
+            if self._layout.origin[item.start] in self._layout.headed:
+                reading = _UNCLEAR
+            yield item, reading
 
     def _lead(self, predicate: _Predicate, start: int) -> _Reading:
         """How the words before "废止《A》" say it is meant."""
@@ -311,6 +332,8 @@ class _Reader:
             return chain, EffectModality.REPORTED
         if words.PLAN_NOUN.match(self._masked, position, end):
             return chain, EffectModality.PROPOSED
+        if words.ACT_ASPECT.match(self._masked, position, end):
+            return chain, EffectModality.UNCLEAR
         if words.MODIFIER.match(self._masked, position, end):
             return chain, None
         return chain, EffectModality.UNCLEAR
@@ -350,9 +373,9 @@ class _Reader:
         self._listed = max(self._listed, items[-1].end)
         return [
             self._statement(
-                item, (anchor, item.end), anchor, predicate.end, reading, (anchor, predicate.end)
+                item, (anchor, item.end), anchor, predicate.end, read, (anchor, predicate.end)
             )
-            for item in items
+            for item, read in self._below(items, reading)
         ]
 
     def _items(self, position: int) -> list[Target]:
@@ -423,6 +446,8 @@ class _Reader:
         qualifies = words.MODIFIER.match(between + self._masked[predicate.start])
         starts = (words.PARTIAL_START, words.ABOUT, words.LISTED_THERE)
         about = any(start.match(between) for start in starts)
+        if words.ALL_OF_IT.match(between) and not words.PARTIAL_START.match(between):
+            about = False
         if not chain or qualifies or about:
             items, understood = self._partial(predicate, local[-1], between)
             return items, understood | (_starts(chain[:-1]) if not items else set())
@@ -661,7 +686,9 @@ class _Reader:
         """Whether a preposition before the title, or before its description, governs it."""
 
         begin = item.start
-        return words.ROLE.search(self._masked[max(0, begin - 12) : begin]) is not None
+        if words.ROLE.search(self._masked[max(0, begin - 12) : begin]):
+            return True
+        return words.USED.search(self._masked[max(0, begin - _NEAR) : begin]) is not None
 
     def _clause_start(self, position: int, start: int) -> int:
         index = bisect_right(self._edges, position)
@@ -787,7 +814,8 @@ class _Reader:
         if notice is not None:  # the notice that issued a document, not the document itself
             item = replace(item, title=notice.group("t"))
             wording = EffectModality.UNCLEAR
-        shared = self._layout.origin[item.start] in self._phrases.shared
+        begin = self._layout.origin[item.start]
+        shared = begin in self._phrases.shared or begin in self._layout.parted
         if shared and wording in {None, EffectModality.DEFINITE}:
             wording = EffectModality.UNCLEAR
         if span[1] - span[0] > _LONGEST_QUOTE and heading is not None:

@@ -8,6 +8,7 @@ are synthetic.
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import sys
@@ -31,6 +32,9 @@ from app.policy_intelligence.temporal import (
 
 REPO = Path(__file__).resolve().parents[3]
 DEV_SET = REPO / "data/evaluation/v2/policy_intelligence/pol1_dev_v1.jsonl"
+# Codex's sealed set A, opened after the run on b22d798 failed; from then on a regression set
+SET_A = DEV_SET.with_name("pol1_codex_a.jsonl")
+SET_A_DIGEST = "f71b6d776613c755899f20223e50730d3dbe029a4ce1409ff5b2b5945e39ab4d"
 SOURCE = "《丙办法》\n本办法自2021年1月1日起施行。"
 TARGET = "《丁办法》（甲发〔2015〕1号）\n本办法自2015年1月1日起施行。"
 AS_OF = date(2024, 6, 1)
@@ -47,7 +51,12 @@ def _load_scorer() -> ModuleType:
 
 
 scorer = _load_scorer()
-CASES = [json.loads(line) for line in DEV_SET.read_text(encoding="utf-8").split("\n") if line]
+CASES = [
+    json.loads(line)
+    for path in (DEV_SET, SET_A)
+    for line in path.read_text(encoding="utf-8").split("\n")
+    if line
+]
 
 
 def record(text: str, title: str, document_id: str) -> PolicyRecord:
@@ -1305,3 +1314,280 @@ def test_g6_the_time_grows_with_the_number_of_titles(unit: str) -> None:
 
     fastest(50)
     assert fastest(200) < 9 * max(fastest(50), 0.0005)
+
+
+# --- the fourth review: the same causes in other words ------------------------------------
+
+
+def test_set_a_is_the_one_that_was_sealed() -> None:
+    raw = SET_A.read_bytes().replace(b"\r\n", b"\n")
+    assert hashlib.sha256(raw).hexdigest() == SET_A_DIGEST
+
+
+@pytest.mark.parametrize("have", ["发生", "产生", "具有", "拥有", "享有", "发挥"])
+@pytest.mark.parametrize("when", ["", "自本办法施行时起", "自本办法施行起", "自2022年1月1日起"])
+def test_e7_no_longer_having_effect_is_a_repeal(have: str, when: str) -> None:
+    result = status(f"《丁办法》{when}不再{have}法律效力。")
+    assert result.status is TemporalStatus.REPEALED_PER_STATEMENT
+
+
+@pytest.mark.parametrize(
+    "ending",
+    [
+        "不再管用",
+        "不再算数",
+        "不再起作用",
+        "不再约束各单位",
+        "不再是办理依据",
+        "不再援用",
+        "不再对各单位具有约束力",
+        "效力归零",
+        "效力至此完结",
+        "效力灭失",
+        "失其约束力",
+        "自此不作为依据",
+        "不宜再沿用",
+        "不予保留",
+        "不予沿用",
+        "不作现行依据",
+        "予以撤下",
+        "予以清除",
+        "予以剔除",
+        "已无实际作用",
+        "的使命已告完成",
+        "转为历史资料",
+        "停摆",
+        "让位于本办法",
+        "由本办法接替",
+    ],
+)
+def test_e8_an_ending_in_other_words_is_refused_and_quoted(ending: str) -> None:
+    result = status(f"《丁办法》{ending}。")
+    assert result.status is TemporalStatus.REPEAL_UNRESOLVED
+    assert f"《丁办法》{ending}" in {item.quote for item in result.evidence}
+    assert not any(CORPUS_CAVEAT in note for note in result.notes)
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "《丁办法》效力不变。",
+        "《丁办法》不影响合同效力。",
+        "《丁办法》的效力等级高于本办法。",
+        "《丁办法》不再另行公布。",
+        "《丁办法》不再重复规定的内容，按本办法执行。",
+        "《丁办法》予以保留。",
+        "现将《丁办法》予以公布。",
+        "《丁办法》核发的证书不再有效。",
+        "按《丁办法》签订的协议不再具有约束力。",
+        "《丁办法》没有规定的事项，适用本办法。",
+    ],
+)
+def test_e8_words_about_something_else_change_nothing(statement: str) -> None:
+    result = status(statement)
+    assert result.status is TemporalStatus.EFFECTIVE_NO_END_STATED
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "《丁办法》被废止的日期另行确定",
+        "《丁办法》废止的时间由市政府另行公布",
+        "《丁办法》停止执行的具体安排另行通知",
+        "废止《丁办法》的时间另行确定",
+        "关于《丁办法》是否废止，另行研究",
+        "据悉，《丁办法》已经废止且不再恢复",
+    ],
+)
+def test_e8_a_refusal_quotes_the_whole_sentence(statement: str) -> None:
+    result = status(f"{statement}。")
+    assert result.status is TemporalStatus.REPEAL_UNRESOLVED
+    assert statement in {item.quote for item in result.evidence}
+
+
+@pytest.mark.parametrize("verb", ["适用", "执行", "沿用", "按照", "启用", "改用", "以"])
+@pytest.mark.parametrize("which", ["", "市水务局印发的", "2015年印发的", "新的"])
+@pytest.mark.parametrize("mark", ["，", "；", "、"])
+@pytest.mark.parametrize("lead", ["", "《戊细则》施行后", "自2022年1月1日起"])
+def test_e2_the_document_that_applies_instead_is_not_repealed(
+    lead: str, verb: str, which: str, mark: str
+) -> None:
+    statement = f"{lead}{verb}{which}《丁办法》{mark}《己标准》同时废止。"
+    found = status(statement).status
+    assert found is not TemporalStatus.REPEALED_PER_STATEMENT
+    if mark != "、":
+        assert found is TemporalStatus.EFFECTIVE_NO_END_STATED
+        assert repeals(statement)["己标准"].modality is EffectModality.DEFINITE
+
+
+@pytest.mark.parametrize("ended", ["停止执行", "停止适用", "不再适用", "停止使用"])
+def test_e2_ending_the_use_of_a_document_is_no_such_role(ended: str) -> None:
+    result = status(f"{ended}市水务局印发的《丁办法》、《己标准》。")
+    assert result.status is TemporalStatus.REPEALED_PER_STATEMENT
+
+
+@pytest.mark.parametrize(
+    "statement",
+    ["《丁办法》\n附件停止使用\n《戊细则》继续有效。", "《丁办法》\n第三条废止\n《戊细则》"],
+)
+def test_e5_a_line_with_a_predicate_is_no_lone_part(statement: str) -> None:
+    assert repeals(statement)["丁办法"].scope is RepealScope.PARTIAL
+
+
+THINGS = [
+    "所涉运输协议",
+    "所涉合同",
+    "所定收费标准",
+    "所设许可事项",
+    "所列收费项目",
+    "项下运输协议",
+    "涉及的协议",
+]
+
+
+@pytest.mark.parametrize("thing", THINGS)
+@pytest.mark.parametrize("form", ["《丁办法》{}不再执行。", "现废止《丁办法》{}。"])
+def test_e2_what_a_document_governs_is_not_the_document(form: str, thing: str) -> None:
+    assert status(form.format(thing)).status is TemporalStatus.EFFECTIVE_NO_END_STATED
+
+
+@pytest.mark.parametrize("words", ["规定的内容", "的规定", "所定内容", "所作规定", "的全部条款"])
+def test_e8_all_that_a_document_says_is_not_something_else(words: str) -> None:
+    assert status(f"《丁办法》{words}不再执行。").status is TemporalStatus.REPEAL_UNRESOLVED
+
+
+MOMENTS = [
+    "施行前印发的",
+    "实施之前制定的",
+    "生效以前发布的",
+    "印发后出台的",
+    "施行之日前印发的",
+    "施行前市水务局印发的",
+    "出台之前由市水务局发布的",
+    "施行前有效的",
+    "施行期间印发的",
+    "公布时已有的",
+    "出台前的",
+    "施行后继续执行的",
+]
+FORMS = [
+    "废止{}。",
+    "{}同时废止。",
+    "现将{}予以废止。",
+    "自2022年1月1日起，停止执行{}。",
+    "废止《己标准》和{}。",
+]
+
+
+@pytest.mark.parametrize("moment", MOMENTS)
+@pytest.mark.parametrize("form", FORMS)
+def test_e2_a_document_that_names_the_moment_is_not_repealed(form: str, moment: str) -> None:
+    marker = form.format(f"《丁办法》{moment}《戊细则》")
+    assert status(marker).status is TemporalStatus.EFFECTIVE_NO_END_STATED
+    found = status(form.format(f"《戊细则》{moment}《丁办法》"))
+    assert found.status is TemporalStatus.REPEALED_PER_STATEMENT
+
+
+@pytest.mark.parametrize("moment", MOMENTS)
+def test_e2_the_moment_may_describe_a_list(moment: str) -> None:
+    listed = f"《戊细则》{moment}下列文件：\n1.《丁办法》\n2.《己标准》"
+    found = status(f"停止执行{listed}")
+    assert found.status is TemporalStatus.REPEALED_PER_STATEMENT
+    marker = f"停止执行《丁办法》{moment}下列文件：\n1.《戊细则》\n2.《己标准》"
+    assert status(marker).status is TemporalStatus.EFFECTIVE_NO_END_STATED
+
+
+@pytest.mark.parametrize(
+    ("statement", "expected"),
+    [
+        ("废止在《戊细则》施行前印发的《丁办法》。", TemporalStatus.REPEALED_PER_STATEMENT),
+        ("废止早于《戊细则》印发的《丁办法》。", TemporalStatus.REPEALED_PER_STATEMENT),
+        ("废止早于《丁办法》印发的《戊细则》。", TemporalStatus.EFFECTIVE_NO_END_STATED),
+        ("不得废止《戊细则》施行前印发的《丁办法》。", TemporalStatus.EFFECTIVE_NO_END_STATED),
+        ("《戊细则》施行前已经废止的《丁办法》。", TemporalStatus.REPEAL_UNRESOLVED),
+        # another verb has the second title as its object
+        (
+            "《丁办法》施行后执行市水务局印发的《戊细则》，不再执行。",
+            TemporalStatus.REPEAL_UNRESOLVED,
+        ),
+        # it may be a second moment or a second object
+        ("《丁办法》和《戊细则》施行前印发的《己标准》废止。", TemporalStatus.REPEAL_UNRESOLVED),
+    ],
+)
+def test_e2_the_moment_with_other_words(statement: str, expected: TemporalStatus) -> None:
+    assert status(statement).status is expected
+
+
+@pytest.mark.parametrize(
+    ("statement", "quote"),
+    [
+        ("《丁办法》自2027年6月1日起废止。", "《丁办法》自2027年6月1日起废止"),
+        ("《戊细则》与《丁办法》自2027年6月1日起废止。", "《丁办法》自2027年6月1日起废止"),
+        ("决定自2027年6月1日起废止《丁办法》。", "废止《丁办法》"),
+        ("废止《丁办法》第七条第二款。", "废止《丁办法》"),
+        ("仅废止《丁办法》附件一。", "废止《丁办法》"),
+        ("拟废止《丁办法》。", "拟废止《丁办法》"),
+    ],
+)
+def test_g1_a_statement_that_a_note_speaks_of_is_quoted(statement: str, quote: str) -> None:
+    result = status(statement)
+    assert result.status is TemporalStatus.EFFECTIVE_NO_END_STATED
+    cited = {item.document_id for item in result.evidence}
+    assert cited == {"c", "d"}
+    assert any(quote in item.quote for item in result.evidence)
+
+
+PART_LINES = ["第三条", "附件", "附件一", "附表", "第二章", "部分条款", "第三条第二款"]
+
+
+@pytest.mark.parametrize("part", PART_LINES)
+@pytest.mark.parametrize(
+    "form",
+    [
+        "下列文件同时废止：\n1.《丁办法》\n{}\n2.《戊细则》。",
+        "下列文件同时废止：\n1.《戊细则》\n2.原《丁办法》（甲发〔2015〕1号）\n　　{}\n3.《己标准》",
+        "废止下列文件：\n《丁办法》\n{}\n《戊细则》",
+        "《丁办法》\n{}\n《戊细则》同时废止。",
+        "废止《丁办法》\r\n{}\r\n《戊细则》",
+    ],
+)
+def test_e8_a_lone_part_below_a_title_leaves_its_repeal_open(form: str, part: str) -> None:
+    result = status(form.format(part))
+    assert result.status is TemporalStatus.REPEAL_UNRESOLVED
+    assert any("《丁办法》" in item.quote for item in result.evidence)
+
+
+@pytest.mark.parametrize("part", PART_LINES)
+@pytest.mark.parametrize(
+    ("form", "expected"),
+    [
+        # the numbers go on: the list does too
+        ("下列文件同时废止：\n1.《戊细则》\n{}\n2.《丁办法》。", "repealed_per_statement"),
+        ("《戊细则》\n{}\n《丁办法》同时废止。", "repealed_per_statement"),
+        # it may stand under a heading
+        ("废止《戊细则》\n{}\n《丁办法》", "repeal_unresolved"),
+        ("废止下列文件：\n《戊细则》\n{}\n《丁办法》\n《己标准》", "repeal_unresolved"),
+        # a new list begins
+        (
+            "下列文件同时废止：\n1.《己标准》\n2.《戊细则》\n{}\n1.《丁办法》",
+            "effective_no_end_stated",
+        ),
+    ],
+)
+def test_e1_the_title_below_a_lone_part(form: str, expected: str, part: str) -> None:
+    assert status(form.format(part)).status.value == expected
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "废止《丁办法》。\n第三条\n本办法由市水务局解释。",
+        "废止《丁办法》\n第三条\n本办法由市水务局解释。",
+        "下列文件同时废止：\n1.《戊细则》\n2.《丁办法》。\n第三条\n本办法由市水务局解释。",
+        "下列文件同时废止：\n1.《丁办法》\n2.《戊细则》\n附件\n收费标准",
+        "下列文件同时废止：\n1.《戊细则》\n2.《丁办法》\n附件\n1.《己标准》",
+        "《丁办法》同时废止。\n附件\n《戊细则》",
+    ],
+)
+def test_e1_a_heading_after_a_complete_statement_changes_nothing(statement: str) -> None:
+    assert status(statement).status is TemporalStatus.REPEALED_PER_STATEMENT

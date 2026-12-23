@@ -36,6 +36,16 @@ _FOUNDS = re.compile(
     rf"\s*+{_NO_EVENT}{_INSIDE}{{0,30}}?{_MAKING}{_INSIDE}{{0,8}}?{_END}"
     rf"|\s*+(?!的){_NO_EVENT}{_INSIDE}{{1,30}}?{_END}"
 )
+# "《A》施行前印发的《B》": 《A》 only names a moment. Another verb would have 《B》 as its object
+_DATES = re.compile(
+    r"(?:正式)?(?:施行|实施|执行|试行|生效|印发|发布|公布|颁布|下发|出台|制定|修订|修改|通过|批准)"
+    r"(?:之日|当[日天年])?(?:之?[前后时]|[以之][前后]|前后|之际|期间)"
+    rf"(?!{_INSIDE}{{0,60}}?(?:{words.ENDING.pattern}|按|根据|依据|依照|参照|遵照|沿用|采用|贯彻|落实"
+    rf"|(?:执行|适用|实施|使用|启用|改用)(?!的)|以(?!{_INSIDE}{{0,20}}?名义)|由(?!{_INSIDE}{{0,30}}?{_MAKING}的)))"
+    rf"{_INSIDE}{{0,40}}?{_END}"
+)
+_AT = re.compile(r"(?<![早先晚后迟])[在于]$")
+_THAN = re.compile(r"[早先晚后迟]于$")  # "早于《A》印发的《B》"
 _ENDS = re.compile(rf"(?:{words.PREDICATE.pattern})\s*+$")  # "停止执行《A》…": no role
 # "与《A》不一致的《B》"
 _WITH = re.compile(r"(?<!》)[与同和跟]\s*+$")
@@ -175,17 +185,19 @@ class _Reduction:
                 return gap.position(match)
         if gap.labelled:
             return None
-        if gap.match(_HOLDS):
+        dates = gap.match(_DATES)
+        if dates or gap.match(_HOLDS):
             holder = self._heads[index - 1].start
             self._share(index - 1)
-            return self.begins.get(holder, holder)
+            opens = self.begins.get(holder, holder)
+            return opens - 1 if dates and _AT.search(self._masked, 0, opens) else opens
         match = gap.match(_COORDINATE)
         return gap.position(match) if match else None
 
     def _founds(self, index: int, gap: _Gap) -> int | None:
         """Where "根据《A》和《C》制定的" begins."""
 
-        ties = ((_FOUNDS, words.ROLE), (_COMPARED, _WITH))
+        ties = ((_FOUNDS, words.ROLE), (_FOUNDS, _THAN), (_COMPARED, _WITH))
         leads = [lead for tie, lead in ties if not gap.labelled and gap.match(tie)]
         for first in range(index - 1, max(-1, index - 1 - _MOST_BASES), -1) if leads else ():
             begin = self._heads[first].start
