@@ -81,6 +81,31 @@ async def test_preflight_failure_blocks_writes_and_invalidates_old_check(invalid
         assert not endpoint.connections
 
 
+async def _cancel_pending(store, endpoint):
+    # A connect failure must fail the test with its original error, even if
+    # the endpoint never sees a request. Drain the query on every exit.
+    endpoint.pending.clear()
+    async with asyncio.TaskGroup() as group:
+        task = group.create_task(store.search([1.0], 1))
+        await asyncio.wait_for(endpoint.pending.wait(), 1)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    await asyncio.wait_for(endpoint.idle.wait(), 1)
+
+
+async def test_connect_failure_before_first_byte_surfaces_original_error():
+    failure = ConnectionRefusedError("probe endpoint unavailable")
+
+    class Refused:
+        async def search(self, vector, top_k):
+            raise failure
+
+    with pytest.raises(ExceptionGroup) as caught:
+        await _cancel_pending(Refused(), Endpoint())
+    assert caught.value.exceptions == (failure,)
+
+
 async def test_single_probe_and_no_extra_connection_after_cancel():
     endpoint = Endpoint()
     async with await asyncio.start_server(endpoint.handle, "127.0.0.1", 0) as server:
@@ -88,13 +113,7 @@ async def test_single_probe_and_no_extra_connection_after_cancel():
         store = script.IsolatedStore(url=url, collection_name="test")
         await store.verify_server()
         for _ in range(3):
-            endpoint.pending.clear()
-            task = asyncio.create_task(store.search([1.0], 1))
-            await asyncio.wait_for(endpoint.pending.wait(), 1)
-            task.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await task
-            await asyncio.wait_for(endpoint.idle.wait(), 1)
+            await _cancel_pending(store, endpoint)
         assert endpoint.methods == [b"GET", b"POST", b"POST", b"POST"]
         assert not endpoint.connections
         store.url = url + "/different"
