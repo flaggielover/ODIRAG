@@ -8,10 +8,12 @@ from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
-from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+from pydantic_settings import NoDecode, SettingsConfigDict
+
+from app.capabilities import CapabilitySettings
 
 
-class Settings(BaseSettings):
+class Settings(CapabilitySettings):
     """Runtime configuration loaded from environment variables and an optional .env file."""
 
     model_config = SettingsConfigDict(
@@ -172,7 +174,6 @@ class Settings(BaseSettings):
     # and answers unchanged; "observe" only records screening signals in the
     # trace; "enforce" is experimental (spotlighted v2 prompt, quarantine of
     # suspicious evidence, output check) pending a real-model safety evaluation.
-    untrusted_content_mode: Literal["off", "observe", "enforce"] = "off"
     untrusted_content_quarantine: bool = True
     untrusted_content_prompt_path: Path = Path("../config/prompts/grounded_answer_v2_untrusted.txt")
     untrusted_content_prompt_version: str = "v2-untrusted"
@@ -391,6 +392,11 @@ class Settings(BaseSettings):
         ):
             raise ValueError("source discovery validation DNS requires an HTTPS endpoint")
         return value.strip().rstrip("/")
+
+    @model_validator(mode="after")
+    def validate_capability_modes(self) -> Settings:
+        self.validate_modes(self.environment)
+        return self
 
     @model_validator(mode="after")
     def validate_security(self) -> Settings:
