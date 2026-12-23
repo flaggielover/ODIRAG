@@ -11,7 +11,8 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from redis.asyncio import BlockingConnectionPool
 from redis.asyncio import Redis as RedisClient
-from redis.exceptions import RedisError
+from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from app.providers import ProviderUnavailableError
 
@@ -98,7 +99,9 @@ class _LoopClient:
         self._generation = 0
 
     @asynccontextmanager
-    async def checkout(self, wait_seconds: float) -> AsyncIterator[RedisClient]:
+    async def checkout(
+        self, wait_seconds: float, budget: asyncio.Timeout
+    ) -> AsyncIterator[RedisClient]:
         generation = self._generation
         async with asyncio.timeout(wait_seconds):
             await self._slots.acquire()
@@ -107,7 +110,13 @@ class _LoopClient:
                 raise ConnectionError("cache connection failed while queued")
             try:
                 yield self.client
-            except (RedisError, OSError, asyncio.CancelledError):
+            except asyncio.CancelledError:
+                # Only our own deadline signals slow I/O. Caller cancellation
+                # says nothing about the health of unrelated queued requests.
+                if budget.expired():
+                    self._generation += 1
+                raise
+            except (RedisConnectionError, RedisTimeoutError, OSError):
                 # redis-py releases its socket before propagating I/O failure.
                 # Invalidate earlier waiters before releasing our own slot.
                 # The next independent request can probe Redis immediately.
@@ -155,8 +164,8 @@ class RedisEmbeddingCache:
     async def _operation(self) -> AsyncIterator[RedisClient]:
         # Include checkout, DNS, handshake, writes and the complete reply.
         try:
-            async with asyncio.timeout(self.timeout_seconds):
-                async with self._loop_client().checkout(self.timeout_seconds / 2) as client:
+            async with asyncio.timeout(self.timeout_seconds) as budget:
+                async with self._loop_client().checkout(self.timeout_seconds / 2, budget) as client:
                     yield client
         except Exception as exc:
             raise ProviderUnavailableError("redis_embedding_cache", type(exc).__name__) from exc

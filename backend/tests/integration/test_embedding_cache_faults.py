@@ -254,3 +254,20 @@ async def test_cache_cancellation_releases_waiters_and_allows_new_io():
             with pytest.raises(ProviderUnavailableError):
                 await cache.get("k")
             assert len(accepted) == 17
+
+
+@pytest.mark.skipif(not os.getenv("ODIRAG_TEST_REDIS_URL"), reason="requires disposable Redis")
+@pytest.mark.parametrize("failure", ["wrongtype", "oom", "cancel"])
+def test_queued_cache_hits_survive_unrelated_request_failure(failure):
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    # A full collection of unrelated application fixtures can exceed the
+    # entire cache deadline. Keep real Redis I/O and both production budgets.
+    subprocess.run(
+        [sys.executable, "-m", "tests.integration.cache_queue_probe", failure],
+        cwd=Path(__file__).resolve().parents[2],
+        check=True,
+        timeout=10,
+    )
