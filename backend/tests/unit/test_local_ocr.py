@@ -223,3 +223,143 @@ async def test_cancel_reaps_native_child_before_returning(monkeypatch, tmp_path)
             await task
     assert not await asyncio.to_thread(Path(f"/proc/{pid}").exists)
     assert not provider._slot.locked()
+
+
+def tsv(*lines):
+    rows = ["header"]
+    for index, words in enumerate(lines):
+        rows.extend(
+            f"5\t1\t1\t1\t{index}\t{i}\t0\t0\t0\t0\t{score}\t{word}"
+            for i, (word, score) in enumerate(words)
+        )
+    return "\n".join(rows).encode()
+
+
+def test_tsv_boundaries_preserve_policy_and_distinct_numbers():
+    from app.cleaners import clean_text
+    from app.policy_intelligence import PolicyFactExtractor
+
+    first = "本 办 法 自 2020 年 1 月 1 日 起 施行 ， 有 效 期 五 年 。"
+    second = "《港口 补助 办 法 》 同 时 废止 。"
+    raw = tsv(*[[(w, 95) for w in line.split()] for line in (first, second, "REPORT A 15 000")])
+    text, _ = parse_tsv(raw)
+    reference = "本办法自2020年1月1日起施行，有效期五年。\n《港口补助办法》同时废止。"
+    assert text == reference + "\nREPORT A 15 000"
+    extractor = PolicyFactExtractor()
+    record = extractor.extract("src", clean_text(text.rsplit("\n", 1)[0]), title="航运办法")
+    assert record == extractor.extract("src", clean_text(reference), title="航运办法")
+    assert "validity_period" in record.facts and len(record.relations) == 1
+
+
+@pytest.mark.parametrize(
+    "score,code",
+    [(53, "OCR_LOW_CONFIDENCE"), (0, "OCR_LOW_CONFIDENCE"), (None, "OCR_EMPTY_PAGE"), (85, None)],
+)
+async def test_token_floor_and_no_tokens(monkeypatch, tmp_path, score, code):
+    from types import SimpleNamespace
+
+    from app.ocr import tesseract_worker as worker
+
+    provider = local(monkeypatch, tmp_path)
+    sample = tsv() if score is None else tsv([("A" * 30, 99), ("金骆", score)])
+    monkeypatch.setattr(worker, "_images", lambda *_: [b"png"])
+    monkeypatch.setattr(worker.subprocess, "run", lambda *a, **kw: SimpleNamespace(stdout=sample))
+    payload = worker.read_document("fake", "png", provider.options.model_dump(), b"img")
+    if code:
+        assert payload["pages"] == [""]
+    monkeypatch.setattr(provider, "_run", AsyncMock(return_value=json.dumps(payload).encode()))
+    result = await provider.recognize(b"x", file_type="png", filename="")
+    assert result.error_code == code
+    assert bool(result.text) == (code is None)
+    if score is not None:
+        assert result.page_confidences[0] > 0.90
+
+
+@pytest.mark.parametrize(
+    "code,retry",
+    [("OCR_TIMEOUT", True), ("OCR_INVALID_DOCUMENT", False), ("OCR_LOW_CONFIDENCE", False)],
+)
+async def test_parser_failure_is_audited_without_text(monkeypatch, tmp_path, code, retry):
+    from app.models import Attachment
+    from app.ocr.base import OcrResult
+    from app.services.parsing import ParsingService
+
+    engine = local(monkeypatch, tmp_path)
+    failed = OcrResult("", ("", ""), status="failed", error_code=code, retryable=retry)
+    monkeypatch.setattr(engine, "recognize", AsyncMock(return_value=failed))
+    path = tmp_path / "test.png"
+    path.write_bytes(b"img")
+    item = Attachment(
+        id=1,
+        attachment_name="test.png",
+        source_url="https://example.org/test.png",
+        local_path=str(path),
+    )
+    repo = AsyncMock()
+    repo.get_attachment.return_value = item
+    with pytest.raises(ValueError, match="attachment OCR failed"):
+        await ParsingService(repo, ocr_provider=engine).parse_attachment(1)
+    assert (item.error_code, item.retryable) == (code, retry)
+    assert item.ocr_page_count == 2 and item.parsed_text is None
+    assert item.extracted_text_length == item.ocr_text_length == 0
+    repo.commit.assert_awaited()
+
+
+async def test_bad_images_permanent_before_engine_launch(monkeypatch, tmp_path):
+    import pymupdf
+
+    engine = local(monkeypatch, tmp_path)
+    with pymupdf.open() as doc:
+        pix = doc.new_page(width=50, height=50).get_pixmap()
+        png = pix.tobytes()
+        jpg = pix.tobytes("jpeg")
+    for data in (b"bad", png[:12], png[:-5], png[:40] + bytes([png[40] ^ 1]) + png[41:], jpg[:-2]):
+        result = await engine.recognize(data, file_type="png", filename="")
+        assert result.error_code == "OCR_INVALID_DOCUMENT" and not result.retryable
+    for data in (png, jpg):
+        result = await engine.recognize(data, file_type="png", filename="")
+        assert result.error_code == "OCR_WORKER_FAILED" and result.retryable
+
+
+def test_scoring_visible_spaces_and_false_accepts():
+    import runpy
+    from pathlib import Path
+
+    score = runpy.run_path(str(Path(__file__).resolve().parents[3] / "scripts/eval/ocr_sample.py"))[
+        "metrics"
+    ]
+    line = "有效期五年"
+    result = score(line, "有 效 期 五 年", [line])
+    assert result["raw_edits"] == 4 and result["edits"] == 0
+    assert result["raw_correct"] == 0 and result["correct"] == 1
+    assert result["false_accepts"] == 1 and result["rejected_fields"] == 0
+    rejected = score(line, "", [line])
+    assert rejected["false_accepts"] == 0 and rejected["rejected_fields"] == 1
+    with pytest.raises(ValueError):
+        score(line, " " * 10001, [line])
+
+
+@pytest.mark.parametrize(
+    "line,allowed",
+    [
+        ("补助金额150007", False),
+        ("金额：１２３４", False),
+        ("补贴金额 1 500 元", False),
+        ("金额1500元，金额2000", False),
+        ("经费金额：250.5万元", True),
+        ("金额 1,500 元", True),
+        ("金额为￥800", True),
+        ("2026年1月1日", True),
+        ("REPORT A 15 000", True),
+    ],
+)
+def test_ambiguous_amount_is_never_repaired(monkeypatch, line, allowed):
+    from types import SimpleNamespace
+
+    from app.ocr import tesseract_worker as worker
+
+    monkeypatch.setattr(worker, "_images", lambda *_: [b"png"])
+    sample = tsv([(line, 99)])
+    monkeypatch.setattr(worker.subprocess, "run", lambda *a, **kw: SimpleNamespace(stdout=sample))
+    payload = worker.read_document("fake", "png", OcrSettings().model_dump(), b"img")
+    assert payload["pages"] == ([line] if allowed else [""])

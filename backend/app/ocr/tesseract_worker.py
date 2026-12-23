@@ -5,17 +5,45 @@ from __future__ import annotations
 import ctypes
 import json
 import math
+import re
 import signal
 import subprocess
 import sys
+import zlib
 from collections.abc import Iterator
 from importlib import import_module
+from itertools import pairwise
 from typing import Any
 
 MAX_PIXELS = 16_000_000
 
 
+def _tight(left: str, right: str) -> bool:
+    # Only decide the boundary between TSV tokens. Never fuse two numbers.
+    punctuation = "。，、；：！？《》“”‘’【】（）〔〕〈〉…"
+    if left in punctuation or right in punctuation:
+        return True
+    a = "㐀" <= left <= "鿿"
+    b = "㐀" <= right <= "鿿"
+    return (a and (b or right.isdecimal())) or (b and left.isdecimal())
+
+
+def _join_line(words: list[str]) -> str:
+    parts = [words[0]]
+    for first, second in pairwise(words):
+        if not _tight(first[-1], second[0]):
+            parts.append(" ")
+        parts.append(second)
+    return "".join(parts)
+
+
 def parse_tsv(raw: bytes) -> tuple[str, float]:
+    text, mean, _ = _parse(raw)
+    return text, mean
+
+
+def _parse(raw: bytes) -> tuple[str, float, float | None]:
+    minimum = 100.0
     lines: dict[tuple[str, ...], list[str]] = {}
     score = 0.0
     chars = 0
@@ -26,13 +54,16 @@ def parse_tsv(raw: bytes) -> tuple[str, float]:
         confidence = float(cols[10])
         if not 0 <= confidence <= 100:
             raise ValueError("invalid confidence")
+        minimum = min(minimum, confidence)
         word = cols[11].strip()
         chars += len(word)
         if chars > 100_000:
             raise ValueError("page text limit")
         score += len(word) * confidence
         lines.setdefault(tuple(cols[1:5]), []).append(word)
-    return "\n".join(" ".join(words) for words in lines.values()), score / (100 * max(1, chars))
+    if not chars:
+        return "", 0.0, None
+    return "\n".join(map(_join_line, lines.values())), score / (100 * chars), minimum / 100
 
 
 def render(page: Any, pdf: bool) -> bytes:
@@ -79,18 +110,68 @@ class PageLimit(ValueError):
     pass
 
 
+def _check_image(data: bytes) -> None:
+    # MuPDF may silently repair truncated files. Check the byte format, not the suffix.
+    if data.startswith(b"\xff\xd8"):
+        if b"\xff\xd9" not in data[2:]:
+            raise ValueError("missing JPEG end marker")
+        return
+    if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise ValueError("unknown image")
+    view = memoryview(data)
+    pos = 8
+    while pos + 12 <= len(data):
+        size = int.from_bytes(view[pos : pos + 4], "big")
+        end = pos + 8 + size
+        if end + 4 > len(data) or zlib.crc32(view[pos + 4 : end]) != int.from_bytes(
+            view[end : end + 4], "big"
+        ):
+            raise ValueError("damaged PNG chunk")
+        if data[pos + 4 : pos + 8] == b"IEND" and size == 0 and end + 4 == len(data):
+            return
+        pos = end + 4
+    raise ValueError("missing PNG end marker")
+
+
 def _images(kind: str, content: bytes, limit: int) -> Iterator[bytes]:
     if kind == "webp":
         yield _static_webp(content)
         return
     fitz = import_module("pymupdf")
-    with fitz.open(stream=content, filetype=kind) as document:
-        if document.needs_pass or not document.page_count:
-            raise ValueError("unreadable document")
-        if document.page_count > limit:
-            raise PageLimit
-        for page in document:
-            yield render(page, kind == "pdf")
+    if kind != "pdf":
+        _check_image(content)
+    errors = fitz.mupdf
+    try:
+        with fitz.open(stream=content, filetype=kind) as document:
+            if document.needs_pass or not document.page_count:
+                raise ValueError("unreadable document")
+            if document.page_count > limit:
+                raise PageLimit
+            for page in document:
+                yield render(page, kind == "pdf")
+    except (
+        errors.FzErrorFormat,
+        errors.FzErrorSyntax,
+        errors.FzErrorLibrary,
+        errors.FzErrorUnsupported,
+    ) as exc:
+        raise ValueError("invalid image data") from exc
+
+
+# A currency unit can itself be misread as a high-confidence digit. Reject
+# ambiguous labelled values, without guessing a new digit or currency.
+_AMOUNT = re.compile(r"金额[ \t]*[为:：]?[ \t]*(人民币|[￥¥])?[ \t]*\d+(?:[,，.]\d+)*")
+_UNIT = re.compile(r"[ \t]*[万亿千百]?元")
+_SPLIT = re.compile(r"[ \t]+\d")
+
+
+def _ambiguous_amount(text: str) -> bool:
+    for match in _AMOUNT.finditer(text):
+        if _SPLIT.match(text, match.end()):
+            return True
+        if not match[1] and not _UNIT.match(text, match.end()):
+            return True
+    return False
 
 
 def read_document(
@@ -98,6 +179,8 @@ def read_document(
 ) -> dict[str, Any]:
     pages = []
     scores = []
+    empty_pages = 0
+    ambiguous = False
     for image in _images(kind, content, settings["max_pages"]):
         output = subprocess.run(
             [
@@ -116,10 +199,21 @@ def read_document(
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
         )
-        text, confidence = parse_tsv(output.stdout)
-        pages.append(text if confidence >= settings["min_confidence"] else "")
+        text, confidence, minimum = _parse(output.stdout)
+        empty_pages += int(minimum is None)
+        floor = settings["min_confidence"]
+        accepted = minimum is not None and minimum >= floor and confidence >= floor
+        if accepted and _ambiguous_amount(text):
+            ambiguous = True
+            accepted = False
+        pages.append(text if accepted else "")
         scores.append(confidence)
-    return {"pages": pages, "confidence": scores}
+    return {
+        "pages": pages,
+        "confidence": scores,
+        "empty_pages": empty_pages,
+        "ambiguous": ambiguous,
+    }
 
 
 def _terminate(signum: int, frame: object) -> None:

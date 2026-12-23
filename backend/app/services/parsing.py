@@ -398,6 +398,8 @@ class ParsingService:
             if result.pages
             else clean_text(result.text)
         )
+        if result.status == "failed" or not text.strip():
+            text = ""
         attachment.ocr_provider = _resolved_identity(result.provider, self.ocr_provider.name)
         attachment.ocr_version = _resolved_identity(result.version, provider_version)
         attachment.ocr_status = result.status
@@ -406,12 +408,12 @@ class ParsingService:
         attachment.parsed_text = text or None
         attachment.extracted_text_length = len(text)
         attachment.page_count = len(result.pages) or attachment.page_count
-        if result.status == "failed" or not text:
+        if not text:
             self._mark_failure(
                 attachment,
                 status="failed",
                 error_code=result.error_code or "OCR_FAILED",
-                retryable=False,
+                retryable=result.retryable,
                 message=result.error_message or "OCR provider produced no text",
             )
             await self.repository.commit()

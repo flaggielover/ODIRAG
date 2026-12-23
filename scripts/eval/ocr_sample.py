@@ -37,7 +37,7 @@ def compact(text):
 
 def metrics(reference, detected, fields):
     expected, actual = compact(reference), compact(detected)
-    if not expected or max(len(expected), len(actual)) > 10000:
+    if not expected or max(len(reference), len(detected)) > 10000:
         raise ValueError("page outside scoring bounds")
     # Annotate the complete field line, label and unit included. A substring
     # (for example a shorter amount) is never an exact match.
@@ -48,7 +48,18 @@ def metrics(reference, detected, fields):
     annotated = Counter(map(compact, fields))
     if "" in annotated or annotated - gold:
         raise ValueError("key field is not an annotated line")
+    raw_fields = Counter(fields)
+    if raw_fields - Counter(reference.splitlines()):
+        raise ValueError("key fields must preserve reference whitespace")
+    raw_correct = (raw_fields & Counter(detected.splitlines())).total()
     return Counter(
+        raw_chars=len(reference),
+        raw_edits=distance(reference, detected),
+        raw_correct=raw_correct,
+        false_accepts=len(fields) - raw_correct if actual else 0,
+        rejected_fields=0 if actual else len(fields),
+        accepted_with_errors=int(bool(actual) and reference != detected),
+        rejected_pages=int(not actual),
         chars=len(expected),
         edits=distance(expected, actual),
         fields=len(fields),
@@ -90,6 +101,10 @@ async def evaluate(path):
     report = {
         layer: {
             **stats,
+            "raw_cer": stats["raw_edits"] / stats["raw_chars"],
+            "raw_field_accuracy": (
+                stats["raw_correct"] / stats["fields"] if stats["fields"] else None
+            ),
             "cer": stats["edits"] / stats["chars"],
             "field_accuracy": (
                 stats["correct"] / stats["fields"] if stats["fields"] else None
@@ -110,7 +125,10 @@ async def evaluate(path):
         )
     )
     clear = report["clear"]
-    return clear["cer"] <= 0.03 and (clear["field_accuracy"] or 0) >= 0.95
+    return (
+        max(clear["cer"], clear["raw_cer"]) <= 0.03
+        and min(clear["field_accuracy"] or 0, clear["raw_field_accuracy"] or 0) >= 0.95
+    )
 
 
 if __name__ == "__main__":
