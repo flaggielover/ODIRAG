@@ -84,6 +84,7 @@ CAPTURE_FILES = (
 )
 NOT_CAPTURED = (
     "tests/unit/test_policy_behaviour_contract.py",
+    "tests/unit/test_policy_events_contract.py",
     "tests/unit/test_policy_extraction_structure.py",
     "tests/unit/test_policy_offline_cli.py",
     "tests/unit/test_policy_semantic_fixes.py",
