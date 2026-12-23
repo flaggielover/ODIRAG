@@ -63,4 +63,3 @@ npx playwright install chromium && npm run test:e2e && npm run build
 ```
 
 公开问答矩阵在全量测试内。可另设 MATRIX_OUT 为全新文件记录各组合。封存题与历史私有原卷须由持有人独立复核。保留[冻结契约](NOTICE_TIMING_CONTRACT.md)和[历史台账](ENGINEERING_IMPROVEMENT_REGISTER.md)的 PASS、FAIL、已知误答和误拒。
-
