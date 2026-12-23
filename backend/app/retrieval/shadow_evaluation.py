@@ -103,6 +103,9 @@ async def _rerank(
 
 
 def _usable(termination: dict[str, Any]) -> bool:
+    # A skipped fourth call does not invalidate the first three results.
+    if termination["degraded"] and termination["reason"] != "call_budget":
+        return False
     return not any(termination[key] for key in ("errors", "timeouts", "overrun_calls"))
 
 
@@ -126,6 +129,7 @@ async def measure(
     pool: list[RetrievalHit] = []
     cost = None
     degraded = True
+    scored = False
     reranked = 0
     started = perf_counter()
     try:
@@ -134,10 +138,12 @@ async def measure(
             termination = result.trace["termination"]
             reason = termination["reason"]
             pool = list(result.hits)
-            if pool and _usable(termination):
+            usable = _usable(termination)
+            if pool and usable:
                 reranked = len(pool)
                 hits, cost = await _rerank(engine, plan.normalized_query, pool, final_k)
             degraded = termination["degraded"]
+            scored = usable
     except TimeoutError:
         reason = "timeout"
     except Exception:
@@ -145,6 +151,7 @@ async def measure(
     latency = (perf_counter() - started) * 1000
     if latency > budget_ms:
         degraded = True
+        scored = False
         reason = "timeout"
     found = required.intersection(h.chunk_id for h in hits)
     return Measurement(
@@ -156,8 +163,8 @@ async def measure(
         round(latency, 3),
         reason,
         degraded,
-        None if degraded else len(found) / len(required),
-        None if degraded else found == required,
+        len(found) / len(required) if scored else None,
+        found == required if scored else None,
         sum(len(h.content) for h in hits),
         cost,
     )
