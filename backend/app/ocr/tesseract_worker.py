@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import ctypes
 import json
 import math
 import subprocess
 import sys
+from collections.abc import Iterator
 from importlib import import_module
 from typing import Any
 
@@ -43,39 +45,79 @@ def render(page: Any, pdf: bool) -> bytes:
     return bytes(pixmap.tobytes("png"))
 
 
+def _webp_size(data: bytes) -> tuple[int, int]:
+    # Public libwebp ABI. The native library is only loaded inside the limited
+    # worker, and only for WebP. Do not try to decode the pixels to get size.
+    info = ctypes.CDLL("libwebp.so.7").WebPGetInfo
+    pointer = ctypes.POINTER(ctypes.c_int)
+    info.argtypes = [ctypes.c_char_p, ctypes.c_size_t, pointer, pointer]
+    info.restype = ctypes.c_int
+    width, height = ctypes.c_int(), ctypes.c_int()
+    if not info(data, len(data), ctypes.byref(width), ctypes.byref(height)):
+        raise ValueError("invalid WebP header")
+    return width.value, height.value
+
+
+def _static_webp(data: bytes) -> bytes:
+    if (
+        len(data) < 21
+        or data[:4] != b"RIFF"
+        or data[8:12] != b"WEBP"
+        or int.from_bytes(data[4:8], "little") + 8 != len(data)
+        or data[12:16] not in (b"VP8 ", b"VP8L", b"VP8X")
+        or (data[12:16] == b"VP8X" and data[20] & 2)
+    ):
+        raise ValueError("invalid or animated WebP")
+    width, height = _webp_size(data)
+    if min(width, height) < 1 or width * height > MAX_PIXELS:
+        raise ValueError("invalid WebP size")
+    return data
+
+
+class PageLimit(ValueError):
+    pass
+
+
+def _images(kind: str, content: bytes, limit: int) -> Iterator[bytes]:
+    if kind == "webp":
+        yield _static_webp(content)
+        return
+    fitz = import_module("pymupdf")
+    with fitz.open(stream=content, filetype=kind) as document:
+        if document.needs_pass or not document.page_count:
+            raise ValueError("unreadable document")
+        if document.page_count > limit:
+            raise PageLimit
+        for page in document:
+            yield render(page, kind == "pdf")
+
+
 def read_document(
     executable: str, kind: str, settings: dict[str, Any], content: bytes
 ) -> dict[str, Any]:
-    fitz = import_module("pymupdf")
     pages = []
     scores = []
-    with fitz.open(stream=content, filetype=kind) as document:
-        if document.needs_pass or not document.page_count:
-            return {"error": "OCR_INVALID_DOCUMENT"}
-        if document.page_count > settings["max_pages"]:
-            return {"error": "OCR_PAGE_LIMIT"}
-        for page in document:
-            image = render(page, kind == "pdf")
-            output = subprocess.run(
-                [
-                    executable,
-                    "stdin",
-                    "stdout",
-                    "--tessdata-dir",
-                    settings["tessdata"],
-                    "-l",
-                    settings["languages"],
-                    "-c",
-                    "tessedit_create_tsv=1",
-                ],
-                check=True,
-                input=image,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-            )
-            text, confidence = parse_tsv(output.stdout)
-            pages.append(text if confidence >= settings["min_confidence"] else "")
-            scores.append(confidence)
+    for image in _images(kind, content, settings["max_pages"]):
+        output = subprocess.run(
+            [
+                executable,
+                "stdin",
+                "stdout",
+                "--tessdata-dir",
+                settings["tessdata"],
+                "-l",
+                settings["languages"],
+                "-c",
+                "tessedit_create_tsv=1",
+            ],
+            check=True,
+            input=image,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
+        text, confidence = parse_tsv(output.stdout)
+        pages.append(text if confidence >= settings["min_confidence"] else "")
+        scores.append(confidence)
     return {"pages": pages, "confidence": scores}
 
 
@@ -90,6 +132,8 @@ def main() -> None:
         result = read_document(
             exe, kind, json.loads(options), sys.stdin.buffer.read(50 * 1024 * 1024)
         )
+    except PageLimit:
+        result = {"error": "OCR_PAGE_LIMIT"}
     except (ValueError, RuntimeError):
         result = {"error": "OCR_INVALID_DOCUMENT"}
     print(json.dumps(result, allow_nan=False))

@@ -30,3 +30,7 @@ python scripts/eval/ocr_sample.py /path/to/private/manifest.jsonl
 ### 重复字段自检
 
 3edf588 以集合判断命中，原文两行均为同一金额而只识别出一行时会误计为 2/2。负例在原版本失败。现在按每页标注与识别行的多重集交集计为 1/2。标注次数超出原文或字段不是字符串列表时拒绝评分。此次只修正计数，保留原 CER 和字段门槛。
+
+### 图片格式与进程边界
+
+在 caa2bcc 用同一页合成英文测试，PNG 与 PDF 识别正确，静态 WebP 在 PyMuPDF 解码时被误报为 OCR_INVALID_DOCUMENT。现使用带 WebP 支持的 Tesseract 5.5.0，只有隔离进程处理 WebP 时才加载 libwebp.so.7。先核对容器长度、类型与动画位，通过 WebPGetInfo 读取实际尺寸并执行像素上限，再通过管道识别。动画、超限及损坏的头部均拒绝。Tesseract 或系统库不满足要求时不得晋级。本轮协议版本升至 v2，重跑上述九条合成探针。并以相同排版的 WebP、PNG 和 PDF 各核验一次，三者均与英文原文一致。保留两项中文低置信度失败。

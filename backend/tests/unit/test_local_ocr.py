@@ -151,3 +151,34 @@ def test_field_scoring_requires_one_distinct_annotation_and_hit_per_occurrence()
         score(line, line, [line, line])
     with pytest.raises(ValueError):
         score("一", "一", "一")
+
+
+def test_static_webp_uses_bounded_native_decoder(monkeypatch):
+    from base64 import b64decode
+    from types import SimpleNamespace
+
+    from app.ocr import tesseract_worker as worker
+
+    # Single 4 x 3 white image. Stand in for libwebp when running API-only CI.
+    raw = b64decode("UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoEAAMAAgA0JaQAA3AA/vuUAAA=")
+    calls = []
+
+    def run(*args, **kwargs):
+        calls.append(kwargs["input"])
+        return SimpleNamespace(stdout=b"header\n5\t1\t1\t1\t1\t1\t0\t0\t0\t0\t95\tOK\n")
+
+    monkeypatch.setattr(worker.subprocess, "run", run)
+    opts = dict(tessdata="test", languages="chi_sim+eng", min_confidence=0.85, max_pages=1)
+    monkeypatch.setattr(worker, "_webp_size", lambda data: (4, 3))
+
+    def read(data):
+        return worker.read_document("tesseract", "webp", opts, data)
+
+    assert read(raw)["pages"] == ["OK"]
+    for bad in [raw[:20], raw[:12] + b"VP8X" + raw[16:20] + b"\x02" + raw[21:], b"bad"]:
+        with pytest.raises(ValueError):
+            read(bad)
+    monkeypatch.setattr(worker, "_webp_size", lambda data: (4096, 4096))
+    with pytest.raises(ValueError):
+        read(raw)
+    assert calls == [raw]
