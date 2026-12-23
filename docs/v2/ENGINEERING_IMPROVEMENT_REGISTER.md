@@ -280,7 +280,7 @@
 | #25（PI-2，S1–S6） | `059d7fc` | [Codex 整体 PASS](https://github.com/flaggielover/ODIRAG/pull/25#pullrequestreview-6466045247)，公开 396/396，封存卷 C 72/72 | `34c9e2f` | [CI](https://github.com/flaggielover/ODIRAG/actions/runs/51229973605) · [卫生](https://github.com/flaggielover/ODIRAG/actions/runs/51229973651)，4/4 通过 |
 | #28（NEW-17） | `7c4b639` | [Claude 技术通过](https://github.com/flaggielover/ODIRAG/pull/28#pullrequestreview-6465582696) | `cee080d` | [CI](https://github.com/flaggielover/ODIRAG/actions/runs/51232338529) · [卫生](https://github.com/flaggielover/ODIRAG/actions/runs/51232338590)，4/4 通过 |
 | #29（NEW-18 ①） | `f693414` | [Claude 技术通过](https://github.com/flaggielover/ODIRAG/pull/29#pullrequestreview-6465629915) | `151afeb` | [CI](https://github.com/flaggielover/ODIRAG/actions/runs/51234770097) · [卫生](https://github.com/flaggielover/ODIRAG/actions/runs/51234770173)，4/4 通过 |
-| #30（WP-AP） | `dfc4612` | [Claude 技术通过](https://github.com/flaggielover/ODIRAG/pull/30#pullrequestreview-6465630234) | `fab6325` | [CI](https://github.com/flaggielover/ODIRAG/actions/runs/51236655387) · [卫生](https://github.com/flaggielover/ODIRAG/actions/runs/51236655294)，本次提交时卫生检查已通过，其余仍在运行 |
+| #30（WP-AP） | `dfc4612` | [Claude 技术通过](https://github.com/flaggielover/ODIRAG/pull/30#pullrequestreview-6465630234) | `fab6325` | [CI](https://github.com/flaggielover/ODIRAG/actions/runs/51236655387) · [卫生](https://github.com/flaggielover/ODIRAG/actions/runs/51236655294)，4/4 通过 |
 
 - 四个 PR 由项目所有者指示合并，按上表顺序逐个合并，前一个的 master CI 全部通过后才合并下一个。每次合并树都与本地预演一致，最终树为 `0cea62504d46299c0c98a4e8303ac0bca7d9f294`。#23、#26、#27 此前已合并。
 - 上表更新 §12 中 PI-2 “待复验”的状态。§12 保留为当时的记录。
