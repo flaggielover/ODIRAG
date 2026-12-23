@@ -26,7 +26,7 @@ from app.embedding import (
     RemoteEmbeddingProvider,
 )
 from app.llm import CozeAdapter, DirectLLMAdapter, LLMOrchestrator
-from app.metrics import MetricsRecorder
+from app.metrics import MetricsRecorder, MetricsRegistry
 from app.rag import EvidenceSufficiencyGate
 from app.rag.untrusted_content import UntrustedContentMode, UntrustedContentPolicy
 from app.rag.verification import AnswerVerifier, CompositeAnswerVerifier, LexicalAnswerVerifier
@@ -118,6 +118,8 @@ def build_application_runtime(
     observability_recorder: MetricsRecorder | None = None,
 ) -> ApplicationRuntime:
     modes = settings.runtime_modes()
+    if isinstance(observability_recorder, MetricsRegistry):
+        observability_recorder.capabilities.configure(modes)
     logger.info("capability_configuration", environment=settings.environment, requested=modes)
     chunking_path = resolve_runtime_path(settings.chunking_config_path)
     snapshot_path = resolve_runtime_path(settings.bm25_snapshot_path)

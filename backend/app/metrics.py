@@ -4,6 +4,7 @@ import asyncio
 import math
 import re
 import time
+import weakref
 from collections import Counter, defaultdict, deque
 from collections.abc import Iterable
 from contextlib import suppress
@@ -24,6 +25,8 @@ from prometheus_client import Counter as PrometheusCounter
 from sqlalchemy import Engine, event
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.routing import Match
+
+from app.capability_trace import CapabilityMetrics
 
 _MAX_ROUTE_LABELS = 256
 _MAX_PROVIDER_LABELS = 32
@@ -107,7 +110,7 @@ class MetricsRecorder(Protocol):
     ) -> None: ...
 
 
-@dataclass(slots=True)
+@dataclass(slots=True, weakref_slot=True)
 class MetricsRegistry:
     """Bounded in-process metrics with an isolated Prometheus registry.
 
@@ -117,6 +120,7 @@ class MetricsRegistry:
     not collide.
     """
 
+    capabilities: CapabilityMetrics = field(init=False, repr=False)
     started_at: float = field(default_factory=time.time)
     request_count: Counter[tuple[str, str, int]] = field(default_factory=Counter)
     request_duration_seconds: defaultdict[tuple[str, str], float] = field(
@@ -152,6 +156,7 @@ class MetricsRegistry:
     _rag_refusals_total: Any = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
+        self.capabilities = CapabilityMetrics(self.prometheus_registry)
         # Names include the conventional suffixes so exposition consumers can
         # discover stable metric families without relying on implementation
         # details of the Python client.
@@ -368,6 +373,10 @@ class MetricsRegistry:
             self._database_duration.observe(duration)
 
     def attach_database_engine(self, engine: Engine) -> None:
+        # SQLAlchemy keeps handle_error on the dialect. ORM statement caches
+        # can retain that dialect long after the application is disposed.
+        owner = weakref.ref(self)
+
         @event.listens_for(engine, "before_cursor_execute")
         def before_cursor_execute(
             connection: Any,
@@ -390,7 +399,9 @@ class MetricsRegistry:
         ) -> None:
             starts = connection.info.get("odirag_query_started")
             if starts:
-                self.record_database(time.perf_counter() - starts.pop())
+                duration = time.perf_counter() - starts.pop()
+                if (registry := owner()) is not None:
+                    registry.record_database(duration)
 
         @event.listens_for(engine, "handle_error")
         def handle_error(exception_context: Any) -> None:
@@ -401,7 +412,8 @@ class MetricsRegistry:
                 )
                 if starts:
                     starts.pop()
-                self._database_errors_total.inc()
+                if (registry := owner()) is not None:
+                    registry._database_errors_total.inc()
 
     def route_label(self, path: str | None) -> str:
         """Return a bounded route template label, never a query-bearing URL."""

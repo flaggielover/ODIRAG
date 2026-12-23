@@ -56,6 +56,7 @@ def get_chat_service(
         prompt=runtime.grounded_answer_prompt,
         prompt_version=runtime.grounded_answer_prompt_version,
         recorder=runtime.observability_recorder,
+        capability_modes=runtime.requested_capability_modes,
         shadow_verifiers=runtime.answer_shadow_verifiers,
         shadow_timeout_seconds=runtime.answer_shadow_timeout_seconds,
         untrusted_content=runtime.untrusted_content_policy,
@@ -117,7 +118,7 @@ async def chat_traces(
         outcome=outcome.value if outcome is not None else None,
         failure_category=failure_category.value if failure_category is not None else None,
     )
-    return [QueryTraceResponse.model_validate(trace) for trace in traces]
+    return [QueryTraceResponse.for_viewer(trace, admin=_user.is_superuser) for trace in traces]
 
 
 @router.get("/traces/failure-summary", response_model=TraceFailureSummaryResponse)
@@ -139,7 +140,7 @@ async def chat_trace(
     trace = await service.get_trace(trace_id)
     if trace is None:
         raise NotFoundError("Query trace", trace_id)
-    return QueryTraceResponse.model_validate(trace)
+    return QueryTraceResponse.for_viewer(trace, admin=_user.is_superuser)
 
 
 @router.get("/traces/{trace_id}/lineage", response_model=AnswerLineageResponse)

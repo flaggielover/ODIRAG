@@ -6,6 +6,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.capability_trace import Observation, read_stage
 from app.router import QueryType
 
 
@@ -78,6 +79,16 @@ class QueryTraceResponse(BaseModel):
     failure_reason: str | None = None
     request_id: str | None = None
     stage_status_json: dict[str, Any] = Field(default_factory=dict)
+    capabilities: list[Observation] = Field(default_factory=list)
+
+    @classmethod
+    def for_viewer(cls, trace: object, *, admin: bool) -> QueryTraceResponse:
+        response = cls.model_validate(trace)
+        response.evidence_decision_json.pop("capabilities", None)
+        stage = response.stage_status_json.pop("capabilities", None)
+        if admin:
+            response.capabilities = read_stage(stage)
+        return response
 
 
 class TraceFailureBucket(BaseModel):
