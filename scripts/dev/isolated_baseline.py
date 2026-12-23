@@ -75,21 +75,13 @@ def outcomes(report):
     }
 
 
-def inside():
-    data = json.load(sys.stdin)
-    os.chdir("/app")
-    for path, content in data["inputs"].items():
-        dest = Path(path)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(content, encoding="utf-8")
-    for path, expected in data["files"].items():
+def verify_sources(files):
+    for path, expected in files.items():
         if hashlib.sha256(Path(path).read_bytes()).hexdigest() != expected:
             raise ValueError(f"image mismatch: {path}")
-    from app.config import Settings
 
-    if os.getuid() != 10001 or Path("backend/.env").exists() or Path(".env").exists():
-        raise ValueError("unexpected baseline environment")
-    config = Settings(_env_file=None)
+
+def verify_settings(config):
     for key, expected in SETTINGS.items():
         actual = getattr(config, key)
         if isinstance(actual, list):
@@ -98,14 +90,34 @@ def inside():
             raise ValueError(f"effective setting differs: {key}")
     if config.untrusted_content_mode != "off" or config.answer_shadow_verifiers:
         raise ValueError("baseline capability enabled")
+
+
+def fixed_scores(suites):
     scores = {}
-    for path in data["suites"]:
+    for path in suites:
         raw = subprocess.check_output(
             [sys.executable, "scripts/eval/policy_semantics_score.py", path, "--json"]
         )
         scores[path] = json.loads(raw)["summary"]["total"]
     if sum(s["passed"] for s in scores.values()) != 396:
         raise ValueError("fixed regression changed")
+    return scores
+
+
+def inside():
+    data = json.load(sys.stdin)
+    os.chdir("/app")
+    for path, content in data["inputs"].items():
+        dest = Path(path)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(content, encoding="utf-8")
+    verify_sources(data["files"])
+    from app.config import Settings
+
+    if os.getuid() != 10001 or Path("backend/.env").exists() or Path(".env").exists():
+        raise ValueError("unexpected baseline environment")
+    verify_settings(Settings(_env_file=None))
+    scores = fixed_scores(data["suites"])
     subprocess.run(
         [
             sys.executable,
@@ -195,7 +207,9 @@ def main():
     ):
         raise ValueError("unexpected baked-in ODIRAG configuration")
     args.output.mkdir(parents=True, exist_ok=False)
-    script = Path(__file__).read_text()
+    runner = Path(__file__)
+    source = runner.read_bytes()
+    script = source.decode("utf-8")
     settings = SETTINGS
     env = [
         part
@@ -242,7 +256,7 @@ def main():
         "corpus_generation": digest(inputs),
         "source_hash": digest(files),
         "result_hash": compare(runs),
-        "runner_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+        "runner_sha256": hashlib.sha256(source).hexdigest(),
         "latency_ms": [
             {
                 k: [r["experiment"][k]["metrics"][m] for m in LATENCY]
@@ -254,6 +268,8 @@ def main():
     }
     if reference is not None:
         verify(manifest, reference)
+    if runner.read_bytes() != source:
+        raise ValueError("runner changed during replay")
     temporary = args.output / "manifest.tmp"
     temporary.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
     temporary.replace(args.output / "manifest.json")
