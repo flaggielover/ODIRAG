@@ -587,7 +587,10 @@ class EvaluationApplicationService:
                 deadline = started + self.stale_after_seconds
                 if guard is not None:
                     guard.reschedule(deadline)
-                delay = interval
+                # The lease and cadence both start before the transaction.
+                # A slow commit already spent part (or all) of the interval.
+                # Yield even when due now, without replaying missed ticks.
+                delay = max(0.0, started + interval - clock())
 
     async def _run_with_heartbeat(
         self,
