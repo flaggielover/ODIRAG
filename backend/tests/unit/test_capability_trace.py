@@ -159,11 +159,16 @@ def test_effective_modes_do_not_claim_execution_of_requested_shadow():
     ("failure", "category"), [(RuntimeError, "exception"), (TimeoutError, "timeout")]
 )
 @pytest.mark.parametrize("mode", ["observe", "enforce"])
-async def test_screening_failure_is_observed_and_reraised(mode, failure, category):
+async def test_screening_failure_is_observed_and_reraised(mode, failure, category, monkeypatch):
+    now = 0.0
+    monkeypatch.setattr("app.services.chat.perf_counter", lambda: now)
+
     class BrokenScreen:
         active = True
 
         def screen(self, items):
+            nonlocal now
+            now += 0.125
             raise failure("SECRET")
 
     service = await _service(
@@ -178,6 +183,11 @@ async def test_screening_failure_is_observed_and_reraised(mode, failure, categor
     stage = service.repository.trace.stage_status_json["capabilities"]
     assert len(stage["by_name"]) == 5
     (screen,) = stage["by_name"]["untrusted_content"]
+    assert screen["latency_ms"] == 125.0
+    labels = {"capability": "untrusted_content", "mode": mode}
+    sample = registry.prometheus_registry.get_sample_value
+    assert sample("odirag_capability_latency_seconds_count", labels) == 1
+    assert sample("odirag_capability_latency_seconds_sum", labels) == 0.125
     assert screen["mode"] == mode
     assert screen["executed"] and screen["calls"] == 1 and screen["characters"] > 0
     assert screen["outcome"] == "unavailable" and screen["error"] == category
