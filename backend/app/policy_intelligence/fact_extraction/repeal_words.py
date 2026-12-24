@@ -284,9 +284,12 @@ ITEM = re.compile(
 STRAY = re.compile(
     rf"\s*+(?:{NOTE})?+(?P<unread>[^《》。；;]{{0,120}}?)"
     rf"(?=\n\s*+(?![（(]?[一1][）)、.．]|①|第[一1][条款项]|附){LABEL}\s*+(?:原(?:来的)?|旧)?\s*+《)"
+    rf"|\s*+(?:{NOTE})(?=[^\S\n]*+\n\s*+(?:原(?:来的)?|旧)?\s*+《)"
 )
 # the heading of another list, or a sentence of its own
-HEADING = re.compile(rf"[：:]\s*+$|修改|修订的|保留|有效|继续|执行|适用|{ENDING.pattern}")
+HEADING = re.compile(
+    rf"[：:]\s*+$|修改|修订的|保留|有效|继续|执行|适用|(?:{PREDICATE.pattern})的\s*+{DOCUMENTS}"
+)
 POINTING = re.compile(
     rf"{POINTER}|如下|附后|见附|{_LIST_WORD}$|(?:{PREDICATE.pattern})(?:的[^《》，,。；：:\n]{{2,10}}|{_ACT})$"
 )

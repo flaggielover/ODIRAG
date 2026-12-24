@@ -2944,6 +2944,7 @@ NOTES_OF_SCOPE = [
     "（甲发〔2015〕1号）（仅限{part}）",
     "（甲发〔2015〕1号，仅限{part}）",
     "（以下简称“原办法”，仅限{part}）",
+    "（废止{part}）",
 ]
 NOTES_OF_IDENTITY = [
     "",
@@ -2955,7 +2956,10 @@ NOTES_OF_IDENTITY = [
     "（附件：收费标准）",
     "（见附件1）",
     "（仅供参考）",
+    "（仅存电子版）",
     "（全文废止）",
+    "（同时废止）",
+    "（2015年3月1日废止）",
     "（第三条已修订）",
     "（部分条款已于2018年废止）",
     "（2015年1月1日印发）",
@@ -3049,6 +3053,10 @@ def test_e5_a_part_that_brackets_keep_is_an_exception(statement: str, note: str)
         ("废止甲（仅限第三条）。甲同时废止。", "REE"),
         ("废止甲。仅限本市居民申请。", "REE"),
         ("废止甲，仅限市区。", "UEE"),
+        ("废止甲（第三条）和乙。", "ERE"),
+        ("废止甲（仅限市区）第三条和乙。", "ERE"),
+        ("甲（仅限第三条）和乙同时废止（仅限第五条）。", "EUE"),
+        ("废止下列文件：\n1.甲 仅废止第三条\n2.乙", "ERE"),
         ("废止下列文件：\n1.甲，仅限第三条\n2.乙", "ERE"),
         ("废止下列文件：\n1.甲\n仅限第三条\n2.乙", "ERE"),
         ("废止下列文件：\n1.甲，仅废止第三条\n2.乙", "ERE"),
@@ -3060,14 +3068,35 @@ def test_e5_the_scope_given_after_the_title(statement: str, expected: str) -> No
 
 
 @pytest.mark.parametrize(
+    "statement",
+    [
+        "废止《丁办法》，仅限第三条。",
+        "《丁办法》同时废止，仅限第三条。",
+        "撤销《丁办法》（仅限第三条）。",
+        "废止下列文件：\n1.《丁办法》\n仅限第三条",
+    ],
+)
+def test_e5_a_limit_is_quoted_and_certain(statement: str) -> None:
+    result = status(statement)
+    assert_partly(result, "第三条")
+    assert not any("未能认定" in note for note in result.notes)
+    assert repeals(statement)["丁办法"].modality is EffectModality.DEFINITE
+
+
+@pytest.mark.parametrize(
     ("statement", "expected"),
     [
         ("1.甲\n河政〔2019〕3号\n2.乙", "RRE"),
         ("1.甲\n河政〔2019〕3号\n2.乙\n河政〔2019〕4号\n3.丙", "RRR"),
         ("一、甲\n河政〔2019〕3号\n二、乙", "RRE"),
+        ("甲\n河政〔2019〕3号\n乙\n河政〔2019〕4号\n丙", "RRR"),
+        ("甲\n乙自2020年1月1日起施行。", "RUE"),
+        ("甲\n河政〔2019〕3号\n乙自2020年1月1日起施行。", "RUE"),
         ("1.甲\n制定机关：市政府\n2.乙\n3.丙", "RUU"),
         ("1.甲\n废止范围：第三条\n2.乙", "UUE"),
         ("1.甲，第三条\n2.乙", "UUE"),
+        ("1.甲\n废止时间另定\n2.乙", "RUE"),
+        ("1.甲\n二、宣布失效的文件\n2.乙", "RRE"),
         ("1.甲\n修改下列文件：\n2.乙", "REE"),
         ("1.甲\n以下文件继续执行：\n2.乙\n3.丙", "REE"),
         ("1.甲\n二、需要修订的文件\n2.乙", "REE"),

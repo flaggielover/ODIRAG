@@ -584,11 +584,16 @@ class _Reader:
             said = "" if item.reach else rest.group(0)  # "《A》, 仅废止第三条" is read already
             if words.IN_FORCE.search(said) or words.PREDICATE.search(said):
                 break
-            if item.parts is None and nouns.unread_part(rest.group(0)):
+            if self._not_surely_whole(item, rest.group(0)):
                 self._partly.add(item.start)
             position = max(rest.end(), item.reach)
             items.append(item)
         return self._limited(items, items[-1].end) if items else items
+
+    def _not_surely_whole(self, item: Target, rest: str) -> bool:
+        if words.COMMENCES.match(self._masked, item.end):
+            return True  # "《B》自某日起施行" may be the new document and no item
+        return item.parts is None and nouns.unread_part(rest)
 
     def _next_item(self, items: list[Target], position: int) -> re.Match[str] | None:
         """The next item. A line that is not one does not end the list before "3.《C》", but
@@ -599,7 +604,7 @@ class _Reader:
             return match
         unsure = items[-1].start in self._strayed
         if match is None and (stray := words.STRAY.match(self._masked, position)):
-            line = stray.group("unread")
+            line = stray.group("unread") or ""
             limited = scopes.limits(line)
             if words.HEADING.search(line) and not limited:
                 return None

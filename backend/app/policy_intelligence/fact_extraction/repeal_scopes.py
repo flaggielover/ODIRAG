@@ -36,7 +36,7 @@ _EXEMPT = re.compile(
 _STAYS = re.compile(
     r"[不未](?:予|作|再)?废止|继续(?:有效|执行|适用)|仍然?(?:有效|执行|适用)|^保留$"
 )
-_LESS = re.compile(r"[仅只](?![供存])|限于|部分|除|其中|个别")
+_LESS = re.compile(r"[仅只](?!存)|限于|部分|除|其中|个别")
 # "局部废止" is not "废止": what ends is said in words that are not understood
 _ENDS = re.compile(r"废止|废除|失效|作废|停止执行|不再执行")
 _ALL_ENDS = re.compile(
@@ -127,7 +127,7 @@ def _read(said: str) -> Bounds | None:
 
 def _only_a_part(said: str, one: re.Match[str]) -> re.Match[str] | None:
     only = _ONLY_A_PART.fullmatch(said, one.start(), one.end())
-    if only is None or _NOT_SAID.search(one.group(0)):
+    if only is None:
         return None
     # "《A》" with "附件1" may say where 《A》 is found
     stated = only.group("only") or only.group("act") or only.group("ended")
