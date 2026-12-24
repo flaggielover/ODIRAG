@@ -13,6 +13,7 @@ from enum import Enum
 from itertools import pairwise
 from typing import Protocol, TypeVar
 
+from app.policy_intelligence.fact_extraction import repeal_nouns as nouns
 from app.policy_intelligence.fact_extraction import repeal_words as words
 
 _OLD = r"(?:原(?:来的)?|旧)?"
@@ -124,10 +125,10 @@ def bare_items(masked: str, position: int, items: Iterable[ItemT]) -> list[ItemT
     for item in items:
         if _LINE_LEAD.fullmatch(masked, position, item.start) is None:
             break
-        if _LINE_REST.match(masked, item.end) is None:
+        position = nouns.end_of_part(masked, item.end)
+        if _LINE_REST.match(masked, position) is None:
             break
         found.append(item)
-        position = item.end
     return found
 
 

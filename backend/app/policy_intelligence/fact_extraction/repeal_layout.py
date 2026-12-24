@@ -37,7 +37,9 @@ _BELONGS = re.compile(rf"(?:{words.PARTS}|{words.GROUP})")
 _NO_HEADING = re.compile(
     rf"(?:及其|以及|[和及与等中的]|(?:{words.PARTS})(?=$|[，,、。；;和及与]|以及|{words.WORDS}(?:{words.PREDICATE.pattern})))"
 )
-_ANNEX_END = re.compile(r"附[件表]\n\d")
+_ANNEX_END = re.compile(
+    r"附[件表]\n\d|附[件表][\d一二三四五六七八九十]{1,3}\n[\d一二三四五六七八九十]{1,3}[.．、]"
+)
 # "1." / "《A》", "原" / "《A》"
 _BEFORE_TITLE = re.compile(
     r"(?:原|旧|(?:^|[\n：:；;])(?:[（(]?[一二三四五六七八九十\d□]+[）)、.．]|[①-⑳]))(?P<mark>\n)(?=原?《)"
@@ -208,13 +210,20 @@ def _inside_tails(masked: str) -> set[int]:
         if belongs is None or (marks[0] == 0 and heading):
             continue
         # a mark is inside when text of the phrase follows it; "附件" / "2015年" is not one number
+        begin = match.start("tail")
         inside |= {
-            match.start("tail") + index
+            begin + index
             for order, index in enumerate(marks)
-            if index - order < belongs.end()
-            and not _ANNEX_END.search(tail[max(0, index - 2) : index + 2])
+            if index - order < belongs.end() and not _annex_ends(masked, begin + index)
         }
     return inside
+
+
+def _annex_ends(masked: str, mark: int) -> bool:
+    """Whether the line break stands between "附件二" and "2.《B》"."""
+
+    near = _ANNEX_END.search(masked, max(0, mark - 5), mark + 5)
+    return near is not None and near.start() < mark < near.end()
 
 
 def _before_lines_of_a_predicate(masked: str) -> set[int]:

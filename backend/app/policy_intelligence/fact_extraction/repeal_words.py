@@ -171,6 +171,8 @@ GOES_ON = re.compile(
     rf"[，,]\s*+{_THEN}{_FROM}?{_THEN}{_BY_WHOM}?{_THEN}{_FROM}?{_THEN}(?P<cue>{ENDING.pattern})(?:了)?"
     r"(?:(?:继续)?(?:执行|沿用|施行|实施|使用|适用|采用)|作为[^，。；]{1,20})?(?=\s*+(?:$|[，,。；;]))"
 )
+# an act that may be taken on a part of a document: "撤销《A》的第三条"
+REVOKED = re.compile(r"(?:撤销|撤消|取消|收回)(?!\s*+之[日前后])")
 # "《A》施行前": the title only names a moment
 MOMENT = re.compile(
     r"\s*+(?:的)?(?:施行|实施|执行|试行|生效|印发|发布|公布|颁布|出台|修订|修改)"

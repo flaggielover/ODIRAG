@@ -456,8 +456,9 @@ class PolicyKnowledgeBase:
             unresolved.append(relation.evidence)
             return None
         if relation.scope is RepealScope.PARTIAL:
+            planned = "拟" if relation.modality is EffectModality.PROPOSED else ""
             notes.append(
-                f"{name}废止本文件的部分内容（{relation.parts}），其余部分的状态按本文件自身判断"
+                f"{name}{planned}废止本文件的部分内容（{relation.parts}），其余部分的状态按本文件自身判断"
             )
             return None
         if relation.modality is EffectModality.PROPOSED:
