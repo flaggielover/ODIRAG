@@ -8,7 +8,7 @@ from app.parsers.base import ParsedArtifact
 
 
 class PdfParser:
-    version = "1"
+    version = "2"
 
     def __init__(self, *, minimum_chars_per_page: int = 20) -> None:
         self.minimum_chars_per_page = minimum_chars_per_page
@@ -24,6 +24,14 @@ class PdfParser:
             requires_ocr = bool(cleaned_pages) and total_chars < (
                 len(cleaned_pages) * self.minimum_chars_per_page
             )
+            # A dense text page can hide a scanned annex in the average.
+            # Inspect displayed images on sparse pages, without extracting pixels.
+            if not requires_ocr:
+                requires_ocr = any(
+                    document[index].get_image_info()
+                    for index, text in enumerate(cleaned_pages)
+                    if len(text) < self.minimum_chars_per_page
+                )
             return ParsedArtifact(
                 text="\n\n".join(page for page in cleaned_pages if page),
                 pages=tuple(cleaned_pages),
