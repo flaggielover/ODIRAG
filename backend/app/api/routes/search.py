@@ -4,7 +4,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends
 
-from app.dependencies import AdminUser, CurrentUser, get_application_runtime
+from app.dependencies import AdminUser, CurrentUser, DatabaseSession, get_application_runtime
 from app.errors import AppError
 from app.retrieval import RetrievalEngine, RetrievalHit, RetrievalTrace
 from app.runtime import ApplicationRuntime
@@ -21,9 +21,10 @@ router = APIRouter(prefix="/search", tags=["search"])
 
 
 def get_retrieval_engine(
+    session: DatabaseSession,
     runtime: Annotated[ApplicationRuntime, Depends(get_application_runtime)],
 ) -> RetrievalEngine:
-    return runtime.retrieval_engine()
+    return runtime.retrieval_engine(session)
 
 
 RetrievalEngineDependency = Annotated[RetrievalEngine, Depends(get_retrieval_engine)]

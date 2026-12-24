@@ -1,0 +1,74 @@
+"""Check attachment hits against the current database before fusion or reranking."""
+
+from __future__ import annotations
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models import Attachment, Chunk, Document, Source
+from app.retrieval.models import RetrievalHit
+
+
+class AttachmentEvidence:
+    """One request-scoped read for both channels, independent of cached ORM instances."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+
+    async def screen(
+        self, lexical: list[RetrievalHit], dense: list[RetrievalHit], warnings: list[str]
+    ) -> tuple[list[RetrievalHit], list[RetrievalHit]]:
+        ids = {
+            hit.chunk_id
+            for hit in (*lexical, *dense)
+            if hit.metadata.get("attachment_id") is not None
+            or hit.metadata.get("page_number") is not None
+        }
+        if not ids:
+            return lexical, dense
+        rows = await self.session.execute(
+            select(
+                Chunk.chunk_id,
+                Document.document_id,
+                Document.version,
+                Chunk.attachment_id,
+                Chunk.page_number,
+                Chunk.content,
+                Source.official_status,
+            )
+            .select_from(Chunk)
+            .join(Document, Document.id == Chunk.document_id)
+            .join(Attachment, Attachment.id == Chunk.attachment_id)
+            .outerjoin(Source, Source.id == Document.source_id)
+            .where(
+                Chunk.chunk_id.in_(ids),
+                Chunk.vector_status == "indexed",
+                Attachment.document_id == Document.id,
+                Attachment.parse_status.in_(("parsed", "completed")),
+                Attachment.ocr_status.in_(("not_required", "success")),
+                Attachment.parsed_text.is_not(None),
+                Attachment.parsed_text != "",
+                Document.final_status == "approved",
+                Document.index_status == "indexed",
+            )
+        )
+        current = {row[0]: tuple(row[1:]) for row in rows}
+
+        def eligible(hit: RetrievalHit) -> bool:
+            if hit.chunk_id not in ids:
+                return True
+            metadata = hit.metadata
+            return current.get(hit.chunk_id) == (
+                hit.document_id,
+                metadata.get("document_version"),
+                metadata.get("attachment_id"),
+                metadata.get("page_number"),
+                hit.content,
+                metadata.get("official_status"),
+            )
+
+        left = [hit for hit in lexical if eligible(hit)]
+        right = [hit for hit in dense if eligible(hit)]
+        if len(left) != len(lexical) or len(right) != len(dense):
+            warnings.append("stale_attachment_excluded")
+        return left, right
