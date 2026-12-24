@@ -87,7 +87,8 @@ NOT_CAPTURED = (
     # pins its own inputs: the frozen WP-POL set and the author's checks are scored there,
     # and capturing them would change the committed snapshot inputs
     "tests/unit/test_policy_events.py",
-    # checks the integrity of the frozen WP-POL set only; never calls the extractor
+    # check the integrity of the frozen WP-POL sets only; never call the extractor
+    "tests/unit/test_policy_commencement_contract.py",
     "tests/unit/test_policy_events_contract.py",
     "tests/unit/test_policy_extraction_structure.py",
     "tests/unit/test_policy_offline_cli.py",
