@@ -328,17 +328,19 @@
 - 高级功能默认仍为关闭。
 - 未部署、未发布、未修改仓库权限或保护设置、未改写历史。
 
-## 16. 五个工程 PR 的独立审查（2026-12-23，均未合并）
+## 16. 五个工程 PR 的独立审查与合并（2026-12-24，基线 `6e5a0ba`）
 
-| PR | 审查的 HEAD | 结论 |
-|---|---|---|
-| #36（WP-ADA 影子对照） | `7a5f3ef` | [通过](https://github.com/flaggielover/ODIRAG/pull/36#pullrequestreview-6480566438)，仅限离线工具。AC-I03 未通过，功能继续关闭 |
-| #37（WP-OCR 隔离适配器） | `bfbff64` | [通过](https://github.com/flaggielover/ODIRAG/pull/37#pullrequestreview-6482211341)，仅限隔离候选代码。AC-OCR 未通过，继续关闭。此前 `44142cb`、`5b8da18` 均暂不通过 |
-| #38（WP-0 基线脚本） | `71a6f56` | [通过](https://github.com/flaggielover/ODIRAG/pull/38#pullrequestreview-6480567153) |
-| #39（E05 缓存建连） | `af83bc9` | [通过](https://github.com/flaggielover/ODIRAG/pull/39#pullrequestreview-6482211533)。此前 `7df3082` 暂不通过，`8bf5276` 要求补一条回归测试 |
-| #40（WP-TR 补验） | `ef9469a` | [通过](https://github.com/flaggielover/ODIRAG/pull/40#pullrequestreview-6480567846) |
+| PR | 审查并合入的 HEAD | 结论 | merge commit | 合并后 master CI |
+|---|---|---|---|---|
+| #36（WP-ADA 影子对照） | `7a5f3ef` | [通过](https://github.com/flaggielover/ODIRAG/pull/36#pullrequestreview-6480566438)，仅限离线工具。AC-I03 未通过，功能继续关闭 | `6cb35fe` | [CI](https://github.com/flaggielover/ODIRAG/actions/runs/51504310775) · [卫生](https://github.com/flaggielover/ODIRAG/actions/runs/51504310802)，4/4 通过 |
+| #37（WP-OCR 隔离适配器） | `bfbff64` | [通过](https://github.com/flaggielover/ODIRAG/pull/37#pullrequestreview-6482211341)，仅限隔离候选代码。AC-OCR 未通过，继续关闭。此前 `44142cb`、`5b8da18` 均暂不通过 | `33732b2` | [CI](https://github.com/flaggielover/ODIRAG/actions/runs/51505932477) · [卫生](https://github.com/flaggielover/ODIRAG/actions/runs/51505932490)，4/4 通过 |
+| #38（WP-0 基线脚本） | `71a6f56` | [通过](https://github.com/flaggielover/ODIRAG/pull/38#pullrequestreview-6480567153) | `e36bcc7` | [CI](https://github.com/flaggielover/ODIRAG/actions/runs/51507504443) · [卫生](https://github.com/flaggielover/ODIRAG/actions/runs/51507504437)，4/4 通过 |
+| #39（E05 缓存建连） | `af83bc9` | [通过](https://github.com/flaggielover/ODIRAG/pull/39#pullrequestreview-6482211533)。此前 `7df3082` 暂不通过，`8bf5276` 要求补一条回归测试 | `ecf3ceb` | [CI](https://github.com/flaggielover/ODIRAG/actions/runs/51509666961) · [卫生](https://github.com/flaggielover/ODIRAG/actions/runs/51509667203)，4/4 通过 |
+| #40（WP-TR 补验） | `ef9469a` | [通过](https://github.com/flaggielover/ODIRAG/pull/40#pullrequestreview-6480567846) | `6e5a0ba` | [CI](https://github.com/flaggielover/ODIRAG/actions/runs/51511225746) · [卫生](https://github.com/flaggielover/ODIRAG/actions/runs/51511225688)，4/4 通过 |
 
-表中结论只对所列 HEAD 有效，之后的提交需重新审查。
+由项目所有者指示合并，合入的 HEAD 与审查的 HEAD 一致。按上表顺序逐个合并，前一个的 master CI 全部通过后才合并下一个。最终树为 `ff47ef2b2a40434637e71a0f39351eaad3f6265f`。
+
+合并不改变各项功能的状态：WP-ADA 与 WP-OCR 的质量门槛仍未通过，默认关闭。未部署、未发布。
 
 接入前必须处理：
 
