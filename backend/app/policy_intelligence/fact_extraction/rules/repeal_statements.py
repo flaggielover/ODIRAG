@@ -19,6 +19,7 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
 
 from app.policy_intelligence.fact_extraction import repeal_lines as lines
+from app.policy_intelligence.fact_extraction import repeal_nouns as nouns
 from app.policy_intelligence.fact_extraction import repeal_words as words
 from app.policy_intelligence.fact_extraction.context import ExtractionContext
 from app.policy_intelligence.fact_extraction.repeal_layout import Layout, layout
@@ -155,6 +156,7 @@ class _Reader:
         self._recent: list[Target] = []  # the documents the latest sentences named
         self._earlier: list[Target] = []  # those of the sentence before them
         self._open: list[Target] = []  # the titles just above, with nothing said of them
+        self._latest: tuple[list[Target], int] = ([], 0)  # those of the last sentence, its end
         self._listing = False  # the latest sentence was an item of a list
         self._doubtful: set[int] = set()  # the titles above a predicate that may share it
 
@@ -195,15 +197,26 @@ class _Reader:
             if not items and not understood:
                 self._doubt_subjects(predicate, inside)
                 self._doubt_objects(predicate, inside)
+                found.extend([] if inside else self._carried(predicate, start))
         found = found or self._unread_list(start, end)
         explained -= self._doubtful - _starts(item.target for item in found)
-        found.extend(
-            self._unclear(item, start, end)
-            for item in inside
-            if item.start not in explained
-            and (item.start in self._doubtful or self._may_end(item, start, end))
-        )
+        found.extend(self._unexplained(inside, explained, start, end))
         return found
+
+    def _unexplained(
+        self, inside: list[Target], explained: set[int], start: int, end: int
+    ) -> Iterator[RepealStatement]:
+        """The titles that may be meant; "废止、修改《A》、《B》" says of B what it says of A."""
+
+        latest: Target | None = None
+        for item in inside:
+            if item.start in explained:
+                continue
+            between = self._masked[latest.end : item.start] if latest else "\n"
+            shares = "\n" not in between and words.JOINER.fullmatch(between) is not None
+            if shares or item.start in self._doubtful or self._may_end(item, start, end):
+                latest = item
+                yield self._unclear(item, start, end)
 
     def _remember(self, inside: list[Target], start: int, end: int) -> None:
         """What "上述文件" may point back to: "1.《A》" and "2.《B》" are one list."""
@@ -212,6 +225,7 @@ class _Reader:
         whole = bool(inside) and named == inside
         bare = whole and _ENDS_WITH_TITLE.search(self._masked, max(start, end - 80), end)
         self._open = [*self._open, *named] if bare else []
+        self._latest = (named, end)
         if not named:
             return
         listing = lines.only_items(self._masked[start:end])
@@ -310,23 +324,54 @@ class _Reader:
         """ "《A》试行多年, 由省交通厅予以废止": the clause names nothing that ends, so it may
         be what an earlier clause names. Silence would leave 《A》 in force."""
 
-        clause = self._masked[predicate.clause : predicate.start]
-        bare = words.BARE.fullmatch(clause) or words.NO_SUBJECT.fullmatch(clause)
-        if bare is None or words.NEGATED.search(clause[-_NEAR:]) or self._has_object(predicate):
+        if not self._lacks_subject(predicate):
             return
         # what a title is doing there does not depend on the predicate: each is weighed once
         for item in inside[self._weighed :]:
             if item.end > predicate.clause:
                 break
             self._weighed += 1
-            if self._is_subject(item) or self._has_role(item):
-                continue
-            index = bisect_left(self._commas, item.end)
-            stop = self._commas[index] if index < len(self._commas) else predicate.clause
-            after = self._masked[item.end : min(stop, predicate.clause)].rstrip()
-            other = after.endswith("的") or words.MODIFIER.match(after)
-            if not other and words.IN_FORCE.search(after) is None:
+            if self._left_unsaid(item, predicate.clause):
                 self._doubtful.add(item.start)
+
+    def _lacks_subject(self, predicate: _Predicate) -> bool:
+        clause = self._masked[predicate.clause : predicate.start]
+        bare = words.BARE.fullmatch(clause) or words.NO_SUBJECT.fullmatch(clause)
+        if bare is None and not nouns.without_subject(clause):
+            return False
+        negated = words.NEGATED.search(clause[-_NEAR:])
+        return negated is None and not self._has_object(predicate)
+
+    def _left_unsaid(self, item: Target, limit: int) -> bool:
+        """Whether nothing next to a title gives it a role, or says that it stays."""
+
+        if self._is_subject(item) or self._has_role(item):
+            return False
+        index = bisect_left(self._commas, item.end)
+        stop = self._commas[index] if index < len(self._commas) else limit
+        after = self._masked[item.end : min(stop, limit)].rstrip()
+        other = after.endswith("的") or words.MODIFIER.match(after)
+        return not other and words.IN_FORCE.search(after) is None
+
+    def _carried(self, predicate: _Predicate, start: int) -> list[RepealStatement]:
+        """ "《A》已不适应实际。现予废止。": the subject is left out, and the sentence just
+        before it names a document."""
+
+        above, end = self._latest
+        between = self._masked[end:start].strip("。；;！!？? \u3000\n")
+        opening = self._masked[start : predicate.clause]
+        if not above or between or not self._lacks_subject(predicate):
+            return []
+        if not nouns.only_circumstances(opening):
+            return []
+        if lines.opening(self._masked, above[0].start) is lines.Opening.OTHER:
+            return []
+        left = [item for item in above if self._left_unsaid(item, end)]
+        return [
+            self._quoted(item, predicate, _UNCLEAR)
+            for item in left
+            if words.ABOUT.match(self._masked[item.end : end]) is None  # "《A》规定, 许可证..."
+        ]
 
     def _doubt_objects(self, predicate: _Predicate, inside: list[Target]) -> None:
         opening = words.UNREAD_OBJECT.match(self._masked, predicate.end)
@@ -390,6 +435,8 @@ class _Reader:
         reading = self._lead(predicate, start)
         if match.group("done") and reading.wording is None:
             reading = replace(reading, wording=EffectModality.REPORTED)
+        if noun := nouns.DATED.match(self._masked, chain[-1].end):
+            reading, tail = replace(reading, dated=noun), EffectModality.DEFINITE
         reading = _with_tail(reading, tail)
         anchor, finish = self._words_start(predicate), chain[-1].end
         items = [
@@ -455,7 +502,8 @@ class _Reader:
         if words.ACT_ASPECT.match(self._masked, position, end):
             return chain, EffectModality.UNCLEAR
         if words.MODIFIER.match(self._masked, position, end):
-            return chain, None
+            act = nouns.act_on(self._masked[position : min(end, position + _NEAR)])
+            return chain, EffectModality.UNCLEAR if act else None
         return chain, EffectModality.UNCLEAR
 
     # --- 已被废止的《A》 ----------------------------------------------------------------- #
@@ -540,7 +588,7 @@ class _Reader:
             if (reading := self._gap(item.end, predicate.start)) is not None:
                 chain = self._chain_before(item.end, inside)
                 return self._subjects(predicate, inside, reading, start, topic=chain)
-        for read in (self._anaphor, self._by_topic):
+        for read in (self._anaphor, self._by_topic, self._as_noun):
             if (result := read(predicate, earlier, start)) is not None:
                 return result
         return self._unread(predicate, earlier)
@@ -583,8 +631,25 @@ class _Reader:
 
     def _has_object(self, predicate: _Predicate) -> bool:
         after = self._masked[predicate.end : predicate.end + 400]
+        if nouns.ASPECT.match(after):
+            return False  # "废止时间待定"
         named = words.ANAPHOR.match(after.lstrip("了 "))
         return words.STOP.match(after) is None and (named is None or named.group("old") is not None)
+
+    def _as_noun(self, predicate: _Predicate, earlier: list[Target], start: int) -> _Result | None:
+        """ "《A》的废止时间待定": it ends, and only a date given for it says when."""
+
+        local = [item for item in earlier if item.start >= predicate.clause]
+        chain = self._chain_before(predicate.start, earlier) if local else []
+        if not chain:
+            return None
+        between = self._masked[chain[-1].end : predicate.start]
+        after = self._masked[predicate.end : predicate.end + _NEAR]
+        if not nouns.own_ending(between, after):
+            return None
+        if nouns.DATED.match(after) and nouns.dated_ending(between):
+            return self._subjects(predicate, earlier, _Reading(), start, topic=chain)
+        return [self._quoted(item, predicate, _UNCLEAR) for item in chain], _starts(local)
 
     def _unread(self, predicate: _Predicate, earlier: list[Target]) -> _Result:
         """The words between the title and the predicate are not all understood."""
@@ -674,10 +739,14 @@ class _Reader:
         position = done.end() if done else self._act_end(predicate)
         if done and reading.wording is None:
             reading = replace(reading, wording=EffectModality.REPORTED)
+        if nouns.OTHER_VERB.match(self._masked, position):
+            return _UNCLEAR
         if words.STOP.match(self._masked[position : position + 8] or "") or words.LISTED.match(
             self._masked, position
         ):
             return reading
+        if noun := nouns.DATED.match(self._masked, position):
+            return replace(reading, dated=noun) if reading.wording is None else reading
         if limited := words.RESTRICTED.match(self._masked, position):
             text = self._raw(predicate.start, limited.end())
             return replace(reading, parts=reading.parts or text)
@@ -795,7 +864,8 @@ class _Reader:
                 return _ends(after[: cue.start() - item.end], cue)
             if self._goes_on(after, stop, end):
                 return True
-        return words.MODIFIER.match(after) is None and _ended_by(lead[-_NEAR:])
+        itself = words.MODIFIER.match(after) is None or nouns.act_on(after)
+        return itself and _ended_by(lead[-_NEAR:])
 
     def _goes_on(self, after: str, stop: int, end: int) -> bool:
         """Whether a later clause ends the title: "《A》运行多年" ... "不再沿用"."""
@@ -1086,10 +1156,10 @@ def _ends(between: str, cue: re.Match[str]) -> bool:
     if cue.group(0) in _TERM_OVER and words.NOT_YET.match(cue.string, cue.end(), cue.endpos):
         return False
     rest = _beyond_aspect(between)
-    if rest.strip() == "的":  # "对《A》的替换"
-        return True
-    negated = words.NEGATED.search(between[-_NEAR:] if len(between) > _NEAR else rest)
-    return words.MODIFIER.match(rest + "止") is None and negated is None
+    if words.NEGATED.search(between[-_NEAR:] if len(between) > _NEAR else rest):
+        return False
+    after = cue.string[cue.end() : min(cue.end() + _NEAR, cue.endpos)]
+    return words.MODIFIER.match(rest + "止") is None or nouns.own_ending(rest, after)
 
 
 def _ended_by(lead: str) -> bool:

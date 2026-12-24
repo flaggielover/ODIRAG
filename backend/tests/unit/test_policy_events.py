@@ -32,9 +32,14 @@ from app.policy_intelligence.temporal import (
 
 REPO = Path(__file__).resolve().parents[3]
 DEV_SET = REPO / "data/evaluation/v2/policy_intelligence/pol1_dev_v1.jsonl"
-# Codex's sealed set A, opened after the run on b22d798 failed; from then on a regression set
-SET_A = DEV_SET.with_name("pol1_codex_a.jsonl")
-SET_A_DIGEST = "f71b6d776613c755899f20223e50730d3dbe029a4ce1409ff5b2b5945e39ab4d"
+# Codex's sealed sets, each opened after a run on it failed (A on b22d798, B on dae2e1d, C on
+# 79315d1, D on 0e3f230); from then on they are regression sets
+OPENED = {
+    "pol1_codex_a.jsonl": "f71b6d776613c755899f20223e50730d3dbe029a4ce1409ff5b2b5945e39ab4d",
+    "pol1_codex_b.jsonl": "b4cbe7049f573ef90a1590d6bfd7d021778d4b0a7cb9e9891515f271f1a14e2d",
+    "pol1_codex_c.jsonl": "f17e8b267ca2314be687b3d21b70497818eaf1324011052a66303878ca04bbc5",
+    "pol1_codex_d.jsonl": "fdfc53a2eae319efb6cee0f639334cea26010a92fb62b49f636b809b581e9210",
+}
 SOURCE = "《丙办法》\n本办法自2021年1月1日起施行。"
 TARGET = "《丁办法》（甲发〔2015〕1号）\n本办法自2015年1月1日起施行。"
 AS_OF = date(2024, 6, 1)
@@ -53,7 +58,7 @@ def _load_scorer() -> ModuleType:
 scorer = _load_scorer()
 CASES = [
     json.loads(line)
-    for path in (DEV_SET, SET_A)
+    for path in (DEV_SET, *(DEV_SET.with_name(name) for name in OPENED))
     for line in path.read_text(encoding="utf-8").split("\n")
     if line
 ]
@@ -1319,9 +1324,10 @@ def test_g6_the_time_grows_with_the_number_of_titles(unit: str) -> None:
 # --- the fourth review: the same causes in other words ------------------------------------
 
 
-def test_set_a_is_the_one_that_was_sealed() -> None:
-    raw = SET_A.read_bytes().replace(b"\r\n", b"\n")
-    assert hashlib.sha256(raw).hexdigest() == SET_A_DIGEST
+@pytest.mark.parametrize("name", OPENED)
+def test_an_opened_set_is_the_one_that_was_sealed(name: str) -> None:
+    raw = DEV_SET.with_name(name).read_bytes().replace(b"\r\n", b"\n")
+    assert hashlib.sha256(raw).hexdigest() == OPENED[name]
 
 
 @pytest.mark.parametrize("have", ["发生", "产生", "具有", "拥有", "享有", "发挥"])
@@ -2134,3 +2140,274 @@ def test_e6_the_day_a_described_document_commences_is_shared(described: str) -> 
 )
 def test_e1_an_act_is_not_a_list_of_what_it_ends(heading: str, expected: TemporalStatus) -> None:
     assert status(f"{heading}\n1.《丁办法》\n2.《戊细则》").status is expected
+
+
+# --- the seventh review: the ending said as a noun -----------------------------------------
+
+ENDINGS = ["废止", "失效", "停止执行", "作废", "终止", "撤销", "取消"]
+PENDING = [
+    "时间待定。",
+    "日期由市政府另行确定。",
+    "的具体时间另行通知。",
+    "程序正在进行。",
+    "，由市政府另行公布。",
+    "不影响已取得的许可。",
+    "时间为2027年6月1日前。",
+    "时间暂定为2023年6月1日。",
+    "时间为2023年6月1日，尚待批准。",
+]
+
+
+@pytest.mark.parametrize("pending", PENDING)
+@pytest.mark.parametrize("ending", ENDINGS)
+@pytest.mark.parametrize(
+    "tie",
+    [
+        "的",
+        "之",
+        "的正式",
+        "的最终",
+        "的具体",
+        "的修订和",
+        "的拟",
+        "等文件的",
+        "全文的",
+        "的市级",
+        "的有关",
+        "的修订、调整和",
+    ],
+)
+def test_e8_the_ending_of_a_document_said_as_a_noun(tie: str, ending: str, pending: str) -> None:
+    result = status(f"《丁办法》{tie}{ending}{pending}")
+    assert result.status is TemporalStatus.REPEAL_UNRESOLVED
+    assert any(ending in item.quote for item in result.evidence)
+    assert not any("本库未见废止或修改声明" in note for note in result.notes)
+
+
+@pytest.mark.parametrize("pending", [*PENDING, "时间为2023年6月1日。"])
+@pytest.mark.parametrize("ending", ENDINGS)
+@pytest.mark.parametrize(
+    "thing",
+    [
+        "的许可证",
+        "的许可证的",
+        "的补贴的",
+        "规定的通行证的",
+        "核发的许可证的",
+        "所涉协议的",
+        "项下合同的",
+        "的补贴",
+        "的申报",
+        "的停车泊位",
+        "的收费标准的",
+        "的优惠政策的",
+        "的试点",
+    ],
+)
+def test_e2_another_thing_that_ends_leaves_the_document(
+    thing: str, ending: str, pending: str
+) -> None:
+    assert status(f"《丁办法》{thing}{ending}{pending}").status is (
+        TemporalStatus.EFFECTIVE_NO_END_STATED
+    )
+
+
+@pytest.mark.parametrize("said", ["条款见第五条。", "规定适用于过期设备。", "情形包括以下三种。"])
+def test_e2_what_a_document_provides_on_endings_is_not_its_own_end(said: str) -> None:
+    assert status(f"《丁办法》的停用{said}").status is TemporalStatus.EFFECTIVE_NO_END_STATED
+
+
+@pytest.mark.parametrize("is_", ["为", "是", "定为", "确定为", "："])
+@pytest.mark.parametrize(
+    "said",
+    [
+        "《丁办法》的废止时间",
+        "《丁办法》废止时间",
+        "《丁办法》的正式废止日期",
+        "《丁办法》被废止的时间",
+        "废止《丁办法》的日期",
+        "《戊细则》和《丁办法》的失效日期",
+    ],
+)
+def test_e6_a_date_given_as_the_date_of_the_ending(said: str, is_: str) -> None:
+    text = f"{said}{is_}2023年6月1日。"
+    found = repeals(text)["丁办法"]
+    assert (found.modality, found.effective_from) == (EffectModality.DEFINITE, date(2023, 6, 1))
+    assert status(text).status is TemporalStatus.REPEALED_PER_STATEMENT
+    assert status(text, date(2023, 5, 31)).status is TemporalStatus.EFFECTIVE_NO_END_STATED
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "建议《丁办法》的废止时间为2023年6月1日。",
+        "拟废止《丁办法》的时间为2023年6月1日。",
+        "不予废止《丁办法》的时间为2023年6月1日。",
+        "废止《丁办法》核发的许可证的时间为2023年6月1日。",
+        "《丁办法》第三条的废止时间为2023年6月1日。",
+        "《丁办法》的拟废止时间为2023年6月1日。",
+        "《丁办法》的废止时间不是2023年6月1日。",
+        "若评估不合格，《丁办法》的废止时间为2023年6月1日。",
+        "废止时间待定的《丁办法》。",
+        "废止申请未获批准的《丁办法》。",
+    ],
+)
+def test_e4_a_date_or_a_noun_that_ends_nothing(statement: str) -> None:
+    assert status(statement).status is not TemporalStatus.REPEALED_PER_STATEMENT
+
+
+def test_e6_each_document_has_the_date_said_of_it() -> None:
+    text = "《丁办法》的废止时间待定，《戊细则》的废止时间为2023年6月1日。"
+    assert status(text).status is TemporalStatus.REPEAL_UNRESOLVED
+    assert repeals(text)["戊细则"].effective_from == date(2023, 6, 1)
+
+
+@pytest.mark.parametrize("stop", ["。", "；", "！", "。\n", "。\n二、"])
+@pytest.mark.parametrize(
+    "said",
+    [
+        "现予废止。",
+        "同时废止。",
+        "自2023年6月1日起废止。",
+        "其自2023年6月1日起废止。",
+        "废止时间待定。",
+        "具体废止时间另行通知。",
+        "经市政府同意，现予废止。",
+        "由市水务局予以废止。",
+    ],
+)
+def test_e8_the_subject_left_out_is_named_in_the_sentence_before(said: str, stop: str) -> None:
+    result = status(f"《丁办法》已不适应实际{stop}{said}")
+    assert result.status is TemporalStatus.REPEAL_UNRESOLVED
+    assert any("废止" in item.quote for item in result.evidence)
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "《丁办法》已不适应实际。不予废止。",
+        "《丁办法》已不适应实际。许可证同时废止。",
+        "《丁办法》已不适应实际。许可证已到期，现予废止。",
+        "《丁办法》已不适应实际。另行研究。现予废止。",
+        "《丁办法》继续有效。现予废止。",
+        "根据《丁办法》制定本规定。现予废止。",
+        "《丁办法》核发的许可证已到期。现予废止。",
+        "《丁办法》规定，许可证三年有效。到期作废。",
+        "《丁办法》规定，许可证三年有效。现予废止。",
+        "请遵照执行《丁办法》。现予废止。",
+        "现印发《丁办法》。现予废止。",
+    ],
+)
+def test_e2_the_sentence_before_does_not_name_what_ends(statement: str) -> None:
+    assert status(statement).status is TemporalStatus.EFFECTIVE_NO_END_STATED
+
+
+def test_nouns_of_an_ending_are_read_in_time_that_grows_with_the_text() -> None:
+    def fastest(times: int) -> float:
+        taken = []
+        for _ in range(3):
+            started = time.process_time()
+            record(SOURCE + "废止和" * times + "同时废止。", "丙办法", "c")
+            taken.append(time.process_time() - started)
+        return min(taken)
+
+    fastest(100)
+    assert fastest(4000) < 8 * max(fastest(1000), 0.0005)
+
+
+@pytest.mark.parametrize("lead", ["", "现", "在", "关于", "市政府决定"])
+@pytest.mark.parametrize("ending", ENDINGS)
+@pytest.mark.parametrize(
+    "act",
+    [
+        "基础上，制定本规定。",
+        "前提是新规定已出台。",
+        "过程中，应当做好衔接。",
+        "必要性已论证。",
+        "事项另行通知。",
+        "条件已成熟。",
+        "消息已发布。",
+        "提法有误。",
+    ],
+)
+def test_e8_the_act_that_ends_a_document_is_said_and_quoted(
+    lead: str, ending: str, act: str
+) -> None:
+    result = status(f"{lead}{ending}《丁办法》的{act}")
+    assert result.status is TemporalStatus.REPEAL_UNRESOLVED
+    assert any("《丁办法》" in item.quote for item in result.evidence)
+
+
+@pytest.mark.parametrize("ending", ENDINGS)
+@pytest.mark.parametrize(
+    "thing", ["许可证。", "通行证已注销。", "收费项目。", "停车泊位。", "优惠政策。", "申报条件。"]
+)
+def test_e2_the_object_is_another_thing_of_the_document(ending: str, thing: str) -> None:
+    assert status(f"{ending}《丁办法》的{thing}").status is TemporalStatus.EFFECTIVE_NO_END_STATED
+
+
+@pytest.mark.parametrize("between", ["", "已", "现予", "同时", "自2023年6月1日起", "一律", "将"])
+@pytest.mark.parametrize("ending", [*ENDINGS, "注销", "收回"])
+@pytest.mark.parametrize("thing", ["许可证", "补贴", "停车泊位", "审批事项", "账号"])
+def test_e2_words_of_timing_do_not_hide_the_noun(thing: str, ending: str, between: str) -> None:
+    statement = f"《丁办法》的{thing}{between}{ending}。"
+    assert status(statement).status is TemporalStatus.EFFECTIVE_NO_END_STATED
+
+
+@pytest.mark.parametrize("other", ["修改", "保留", "延期", "合并"])
+@pytest.mark.parametrize(
+    "form",
+    [
+        "《丁办法》、《戊细则》分别予以废止、{}。",
+        "《戊细则》、《丁办法》分别予以废止、{}。",
+        "对《戊细则》和《丁办法》分别作出废止、{}的决定。",
+        "废止、{}《戊细则》、《丁办法》。",
+        "《戊细则》、《丁办法》的废止、{}工作已完成。",
+    ],
+)
+def test_e1_e8_two_verbs_are_not_shared_out_between_the_titles(form: str, other: str) -> None:
+    assert status(form.format(other)).status is TemporalStatus.REPEAL_UNRESOLVED
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "《丁办法》、《戊细则》予以废止、失效。",
+        "《丁办法》废止、《戊细则》保留。",
+        "《丁办法》停止执行、废止。",
+    ],
+)
+def test_e1_a_verb_of_its_own_or_one_that_says_the_same(statement: str) -> None:
+    assert status(statement).status is TemporalStatus.REPEALED_PER_STATEMENT
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "《丁办法》执行至2023年6月1日。",
+        "《丁办法》继续执行至2023年6月1日。",
+        "《丁办法》施行到2023年6月1日，之后按本办法执行。",
+        "《丁办法》的施行截至2023年6月1日。",
+        "对《丁办法》作出的废止决定自2023年6月1日起生效。",
+        "《丁办法》规定的失效日期已过。",
+        "《丁办法》截止于2023年6月1日。",
+    ],
+)
+def test_e8_an_end_in_other_words_is_said_and_quoted(statement: str) -> None:
+    result = status(statement)
+    assert result.status is TemporalStatus.REPEAL_UNRESOLVED
+    assert any("《丁办法》" in item.quote for item in result.evidence)
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "《丁办法》沿用至今。",
+        "《丁办法》继续执行。",
+        "《丁办法》核发的许可证使用至2023年6月1日。",
+        "《丁办法》规定的补贴执行至2023年6月1日。",
+        "《丁办法》规定的停用程序适用于过期设备。",
+    ],
+)
+def test_e2_what_lasts_until_a_day_is_not_the_document(statement: str) -> None:
+    assert status(statement).status is TemporalStatus.EFFECTIVE_NO_END_STATED
