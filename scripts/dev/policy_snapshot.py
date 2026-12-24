@@ -58,7 +58,7 @@ SNAPSHOT_DIR = DATA / "snapshot"
 UNIT_TEST_INPUTS = SNAPSHOT_DIR / "inputs_unit_tests_v1.jsonl"
 CONTRACT_INPUTS = SNAPSHOT_DIR / "inputs_contract_v1.jsonl"
 REGRESSION_SET = DATA / "regression_dev_v1.jsonl"
-SNAPSHOT = SNAPSHOT_DIR / "snapshot_v5.json"
+SNAPSHOT = SNAPSHOT_DIR / "snapshot_v6.json"
 # Earlier snapshots are kept frozen for comparison. v1 had no output document_id
 # (see explain_v1()); v2 pins the behaviour before the PI-2 semantic fixes.
 SNAPSHOT_V1 = SNAPSHOT_DIR / "snapshot_v1.json"
@@ -84,6 +84,11 @@ CAPTURE_FILES = (
 )
 NOT_CAPTURED = (
     "tests/unit/test_policy_behaviour_contract.py",
+    # pins its own inputs: the frozen WP-POL set and the author's checks are scored there,
+    # and capturing them would change the committed snapshot inputs
+    "tests/unit/test_policy_events.py",
+    # checks the integrity of the frozen WP-POL set only; never calls the extractor
+    "tests/unit/test_policy_events_contract.py",
     "tests/unit/test_policy_extraction_structure.py",
     "tests/unit/test_policy_offline_cli.py",
     "tests/unit/test_policy_semantic_fixes.py",
