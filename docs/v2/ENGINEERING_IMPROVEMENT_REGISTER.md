@@ -351,3 +351,35 @@
 
 - #37：扫描 PDF 中截断的 Flate 图像仍报告成功，并静默缺少末几行，已实测确认。
 - #39：故障测试出现过两次原因不明的本地失败，双方各一次。之后连跑均通过，没有证明与改动无关。
+
+## 17. POL-1 合并与十二个工程 PR 的独立审查（2026-12-24，基线 `ee080cd`）
+
+**POL-1**：[#31](https://github.com/flaggielover/ODIRAG/pull/31) 的 `ff44e7a` 经 Codex [第十一次复审](https://github.com/flaggielover/ODIRAG/pull/31#pullrequestreview-6494157220)通过，由项目所有者指示合并，merge commit `ee080cdded4959dd4afd67eebb8fb107fad08497`，文件树与验收提交一致。[CI](https://github.com/flaggielover/ODIRAG/actions/runs/51622418692) 与[卫生](https://github.com/flaggielover/ODIRAG/actions/runs/51622418686) 4/4 通过。通过范围只限离线包，未接入问答。
+
+因此 PI-S10、S11、S12、S16、S17、S18、S19、S20、S22、S23、S24 在离线包内已修复，剩余限制见 [WP-POL 报告](WP_POL_REPORT.md) §18。**PI-S21、PI-S25、PI-S26 和 NEW-16 仍未修复，级别不变。**
+
+**工程 PR 独立审查**：均绑定精确 HEAD，未合并。
+
+| PR | 内容 | 审查的 HEAD | 结论 |
+|---|---|---|---|
+| #41 | E03 续租测试的时钟隔离 | `001272f` | [通过](https://github.com/flaggielover/ODIRAG/pull/41#pullrequestreview-6498940805) |
+| #42 | OCR 压缩图像完整性、取消回收 | `eeefbb9` | [通过，仅限离线候选](https://github.com/flaggielover/ODIRAG/pull/42#pullrequestreview-6498941099) |
+| #43 | ADA 离线连接预算 | `5c24a4a` | [通过，仅限离线工具](https://github.com/flaggielover/ODIRAG/pull/43#pullrequestreview-6498941393) |
+| #44 | OCR 文号歧义隔离 | `c3702b8` | [通过，仅限离线候选](https://github.com/flaggielover/ODIRAG/pull/44#pullrequestreview-6498941649) |
+| #45 | E03 到期先停止答题 | `8c6d074` | [通过](https://github.com/flaggielover/ODIRAG/pull/45#pullrequestreview-6498941930) |
+| #46 | E03 续租排程 | `0a45423` | [通过](https://github.com/flaggielover/ODIRAG/pull/46#pullrequestreview-6498942215) |
+| #47 | 缺页记录不得当作上游文本 | `e2ae29b` | [通过](https://github.com/flaggielover/ODIRAG/pull/47#pullrequestreview-6498942504) |
+| #48 | 发布年份过滤 | `f99c776` | [不通过，P1](https://github.com/flaggielover/ODIRAG/pull/48#pullrequestreview-6498942810) |
+| #49 | 混合 PDF 缺页 | `b789290` | [不通过，1 项阻断](https://github.com/flaggielover/ODIRAG/pull/49#pullrequestreview-6498943078) |
+| #50 | 失效附件不进入回答 | `d39fb17` | [通过，附 NEW-23](https://github.com/flaggielover/ODIRAG/pull/50#pullrequestreview-6498943366) |
+| #51 | 影子评测保留检索约束 | `ee0bf56` | [通过，仅限离线评测](https://github.com/flaggielover/ODIRAG/pull/51#pullrequestreview-6498943652) |
+| #52 | OCR 样本逐层核对 | `1e7f2ac` | [通过，仅限评测脚本](https://github.com/flaggielover/ODIRAG/pull/52#pullrequestreview-6498943931) |
+
+新登记的问题：
+
+| 编号 | 级别 | 问题 | 状态 |
+|---|---|---|---|
+| NEW-22 | **P1（基线已有，未修复）** | “2024之前发布的《甲办法》何时施行？”中的年份被当作整个检索的时间上限，较晚的改期或废止通知在两个通道都被滤掉，系统答出已失效的旧日期。`6e5a0ba` 上 8 组全部如此。不带年份的同样问题正确拒答。#48 把它扩大到带“年”字的写法，12 组全部答错，因此不通过 | 归 `retrieval/analysis.py`，由 Codex 处理 |
+| NEW-23 | P2（#50 引入，合并后才存在） | 附件核对查询开启的事务持续到写入结果，评测的每道题在等待重排和模型时都占用一个数据库连接。连接池小于并发数时，答题和续租会等待连接超时。默认配置不触发 | 建议在 #50 合并前修复 |
+
+**POL-2** 的[契约](WP_POL2_CONTRACT.md)、公开题集和评分器已冻结，尚未实现。
