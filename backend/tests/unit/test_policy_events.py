@@ -2930,3 +2930,180 @@ def test_g6_a_very_long_list_of_parts_is_read_in_time(lead: str, unit: str) -> N
     began = time.perf_counter()
     repeals(lead + (unit * 2000)[:8000] + "《乙办法》同时废止。")
     assert time.perf_counter() - began < 5
+
+
+# --- the scope that brackets or a later clause give -----------------------------------------
+NOTED_PARTS = ["第三条", "附件二", "第三条第（一）项", "第三条、第五条", "第三条至第五条"]
+NOTES_OF_SCOPE = [
+    "（仅限{part}）",
+    "（仅废止{part}）",
+    "（{part}废止）",
+    "（限于{part}）",
+    "(仅限{part})",
+    "（ 仅限{part} ）",
+    "（甲发〔2015〕1号）（仅限{part}）",
+    "（甲发〔2015〕1号，仅限{part}）",
+    "（以下简称“原办法”，仅限{part}）",
+]
+NOTES_OF_IDENTITY = [
+    "",
+    "（甲发〔2015〕1号）",
+    "（第三版）",
+    "（2015年第3号）",
+    "（第三次修订）",
+    "（含附件）",
+    "（附件：收费标准）",
+    "（见附件1）",
+    "（仅供参考）",
+    "（全文废止）",
+    "（第三条已修订）",
+    "（部分条款已于2018年废止）",
+    "（2015年1月1日印发）",
+]
+MIXED = [
+    "废止《丁办法》{note}和《甲办法》。",
+    "废止《甲办法》和《丁办法》{note}。",
+    "《丁办法》{note}和《甲办法》同时废止。",
+    "《甲办法》和《丁办法》{note}同时废止。",
+    "废止以下文件及条款：\n1.《丁办法》{note}\n2.《甲办法》。",
+    "废止以下文件及条款：\n1.《甲办法》\n2.《丁办法》{note}。",
+    "下列文件及条款予以废止：\n1.《丁办法》{note}\n2.《甲办法》。",
+    "下列文件及条款予以废止：\n1.《甲办法》\n2.《丁办法》{note}。",
+]
+
+
+@pytest.mark.parametrize("note", NOTES_OF_SCOPE)
+@pytest.mark.parametrize("part", NOTED_PARTS)
+@pytest.mark.parametrize("statement", MIXED)
+def test_e5_brackets_that_limit_the_scope(statement: str, part: str, note: str) -> None:
+    said = statement.format(note=note.format(part=part))
+    assert_partly(status(said), part)
+    whole = status(swapped(said))
+    assert whole.status is TemporalStatus.REPEALED_PER_STATEMENT
+    assert not any("部分内容" in line for line in whole.notes)
+
+
+@pytest.mark.parametrize("note", NOTES_OF_IDENTITY)
+@pytest.mark.parametrize("statement", MIXED)
+def test_e5_brackets_that_say_which_document_it_is(statement: str, note: str) -> None:
+    said = statement.format(note=note)
+    for one in (said, swapped(said)):
+        result = status(one)
+        assert result.status is TemporalStatus.REPEALED_PER_STATEMENT
+        assert not any("部分内容" in line for line in result.notes)
+
+
+@pytest.mark.parametrize(
+    "note",
+    [
+        "（仅限收费标准）",
+        "（局部废止）",
+        "（部分）",
+        "（附件二）",
+        "（仅限市区）",
+        "（仅限第叁条）",
+        "（废止范围：第三条）",
+        "（范围另行公布）",
+        "（继续有效）",
+        "（暂不废止）",
+        "（第三条除外，仅限市区）",
+    ],
+)
+@pytest.mark.parametrize("statement", MIXED[:1] + MIXED[2:3] + MIXED[4:5])
+def test_e5_a_limit_that_is_not_understood_is_never_the_whole(statement: str, note: str) -> None:
+    said = statement.format(note=note)
+    result = status(said)
+    assert result.status is TemporalStatus.REPEAL_UNRESOLVED
+    assert any("《丁办法》" in item.quote for item in result.evidence)
+    assert status(swapped(said)).status is TemporalStatus.REPEALED_PER_STATEMENT
+
+
+@pytest.mark.parametrize("note", ["第三条除外", "除第三条外", "保留第三条", "第三条继续有效"])
+@pytest.mark.parametrize("statement", MIXED)
+def test_e5_a_part_that_brackets_keep_is_an_exception(statement: str, note: str) -> None:
+    said = statement.format(note=f"（{note}）")
+    result = status(said)
+    assert result.status is TemporalStatus.REPEALED_PER_STATEMENT
+    assert note in {item.quote for item in result.evidence}
+    assert status(swapped(said)).status is TemporalStatus.REPEALED_PER_STATEMENT
+
+
+@pytest.mark.parametrize(
+    ("statement", "expected"),
+    [
+        ("废止甲，仅限第三条。", "EEE"),
+        ("废止甲，但仅限于第三条。", "EEE"),
+        ("废止甲：仅限第三条。", "EEE"),
+        ("废止甲。以上仅限第三条。", "EEE"),
+        ("甲同时废止（仅限第三条）。", "EEE"),
+        ("甲同时废止，仅废止第三条。", "EEE"),
+        ("甲和乙同时废止（均仅限第三条）。", "EEE"),
+        ("甲和乙（均仅限第三条）同时废止。", "EEE"),
+        ("废止甲、乙（均仅限第三条）。", "EEE"),
+        ("甲和乙同时废止（仅限第三条）。", "UUE"),
+        ("甲、乙（仅限第三条）同时废止。", "REE"),
+        ("废止甲（仅限第三条、第五条）和乙（仅限附件二）。", "EEE"),
+        ("废止甲（仅限第三条），同时废止乙。", "ERE"),
+        ("撤销甲（仅限第三条）。", "EEE"),
+        ("甲（仅限第三条）予以撤销。", "EEE"),
+        ("废止甲（仅限第三条）。甲同时废止。", "REE"),
+        ("废止甲。仅限本市居民申请。", "REE"),
+        ("废止甲，仅限市区。", "UEE"),
+        ("废止下列文件：\n1.甲，仅限第三条\n2.乙", "ERE"),
+        ("废止下列文件：\n1.甲\n仅限第三条\n2.乙", "ERE"),
+        ("废止下列文件：\n1.甲，仅废止第三条\n2.乙", "ERE"),
+        ("废止下列文件：\n1.甲\n2.乙\n以上均仅限第三条。", "EEE"),
+    ],
+)
+def test_e5_the_scope_given_after_the_title(statement: str, expected: str) -> None:
+    assert three(statement) == expected
+
+
+@pytest.mark.parametrize(
+    ("statement", "expected"),
+    [
+        ("1.甲\n河政〔2019〕3号\n2.乙", "RRE"),
+        ("1.甲\n河政〔2019〕3号\n2.乙\n河政〔2019〕4号\n3.丙", "RRR"),
+        ("一、甲\n河政〔2019〕3号\n二、乙", "RRE"),
+        ("1.甲\n制定机关：市政府\n2.乙\n3.丙", "RUU"),
+        ("1.甲\n废止范围：第三条\n2.乙", "UUE"),
+        ("1.甲，第三条\n2.乙", "UUE"),
+        ("1.甲\n修改下列文件：\n2.乙", "REE"),
+        ("1.甲\n以下文件继续执行：\n2.乙\n3.丙", "REE"),
+        ("1.甲\n二、需要修订的文件\n2.乙", "REE"),
+        ("1.甲\n附件：\n1.乙", "REE"),
+        ("1.甲\n联系人：张三\n2.乙规定的补贴照发", "REE"),
+    ],
+)
+def test_e1_e8_a_line_between_two_items_of_a_list(statement: str, expected: str) -> None:
+    assert three("废止下列文件：\n" + statement) == expected
+
+
+@pytest.mark.parametrize(
+    ("statement", "expected"),
+    [
+        ("甲被乙废止。", "UEE"),
+        ("甲被乙同时废止。", "UEE"),
+        ("甲于2020年被乙废止。", "UEE"),
+        ("甲经乙废止。", "UEE"),
+        ("甲、丙被乙废止。", "UEU"),
+        ("甲被乙取代。", "UEE"),
+        ("甲未被乙废止。", "EEE"),
+        ("甲未由乙废止。", "EEE"),
+        ("甲被省政府印发的乙废止。", "UUE"),
+        ("由省政府印发的甲废止。", "REE"),
+        ("废止甲。甲被乙废止。", "REE"),
+    ],
+)
+def test_e2_the_document_that_ends_another_does_not_end(statement: str, expected: str) -> None:
+    assert three(statement) == expected
+
+
+@pytest.mark.parametrize(
+    "unit", ["（仅限第三条）", "，仅限第三条", "（仅限", "《甲办法》（仅限第三条）、", "\n理由\n2."]
+)
+@pytest.mark.parametrize("lead", ["废止《丁办法》", "《丁办法》", "废止下列文件：\n1.《丁办法》"])
+def test_g6_a_very_long_run_of_limits_is_read_in_time(lead: str, unit: str) -> None:
+    began = time.perf_counter()
+    repeals(lead + (unit * 2000)[:8000] + "《乙办法》同时废止。")
+    assert time.perf_counter() - began < 5

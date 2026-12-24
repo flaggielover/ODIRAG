@@ -20,6 +20,7 @@ from dataclasses import dataclass, replace
 
 from app.policy_intelligence.fact_extraction import repeal_lines as lines
 from app.policy_intelligence.fact_extraction import repeal_nouns as nouns
+from app.policy_intelligence.fact_extraction import repeal_scopes as scopes
 from app.policy_intelligence.fact_extraction import repeal_words as words
 from app.policy_intelligence.fact_extraction.context import ExtractionContext
 from app.policy_intelligence.fact_extraction.repeal_layout import Layout, layout
@@ -71,6 +72,8 @@ class Target:
     former: bool = False
     note: str = ""
     parts: str | None = None
+    doubtful: bool = False  # whether all of it ends is not certain
+    reach: int = 0  # the end of the words that limit the scope
 
 
 @dataclass(frozen=True, slots=True)
@@ -161,6 +164,7 @@ class _Reader:
         self._listing = False  # the latest sentence was an item of a list
         self._joined_to: dict[int, set[int]] = {}  # by the first title of a list
         self._partly: set[int] = set()  # listed with words that name less than all of it
+        self._strayed: set[int] = set()  # listed below a line that is not understood
         self._doubtful: set[int] = set()  # the titles above a predicate that may share it
 
     def sentences(self) -> Iterator[tuple[int, int]]:
@@ -437,6 +441,7 @@ class _Reader:
             return None
         first = later[0]
         chain, tail = self._tail(predicate, self._objects(first, inside), end)
+        chain = self._limited(chain, chain[-1].end)
         clause = (item for item in inside if predicate.clause <= item.start < predicate.start)
         understood = _starts(clause) | _starts(chain)
         if tail is None:  # "废止《A》核发的许可证": the title only qualifies the object
@@ -464,6 +469,7 @@ class _Reader:
             if self._layout.origin[item.start] in self._layout.headed:
                 reading = _UNCLEAR
             partly = item.start in self._partly or (some and item.parts is None)
+            partly = partly or item.start in self._strayed
             yield item, _UNCLEAR if partly else reading
 
     def _lead(self, predicate: _Predicate, start: int) -> _Reading:
@@ -563,7 +569,7 @@ class _Reader:
         """The titles that follow one another as the items of a list."""
 
         items: list[Target] = []
-        while match := words.ITEM.match(self._masked, position):
+        while match := self._next_item(items, position):
             item = self._by_mark.get(match.end())
             if item is None or words.IN_FORCE.search(match.group("by") or ""):
                 break
@@ -575,13 +581,37 @@ class _Reader:
                 position = part
             rest = re.compile(r"[^\n，,；;。、《]*").match(self._masked, position)
             assert rest is not None
-            if words.IN_FORCE.search(rest.group(0)) or words.PREDICATE.search(rest.group(0)):
+            said = "" if item.reach else rest.group(0)  # "《A》, 仅废止第三条" is read already
+            if words.IN_FORCE.search(said) or words.PREDICATE.search(said):
                 break
             if item.parts is None and nouns.unread_part(rest.group(0)):
                 self._partly.add(item.start)
-            position = rest.end()
+            position = max(rest.end(), item.reach)
             items.append(item)
-        return items
+        return self._limited(items, items[-1].end) if items else items
+
+    def _next_item(self, items: list[Target], position: int) -> re.Match[str] | None:
+        """The next item. A line that is not one does not end the list before "3.《C》", but
+        unless it is a number of a document it may be the heading of something else."""
+
+        match = words.ITEM.match(self._masked, position)
+        if not items:
+            return match
+        unsure = items[-1].start in self._strayed
+        if match is None and (stray := words.STRAY.match(self._masked, position)):
+            line = stray.group("unread")
+            limited = scopes.limits(line)
+            if words.HEADING.search(line) and not limited:
+                return None
+            if limited:
+                self._partly.add(items[-1].start)
+            unsure = unsure or bool(line.strip())
+            match = words.ITEM.match(self._masked, stray.end())
+        if match and unsure and (item := self._by_mark.get(match.end())):
+            if words.STOP.match(self._masked, nouns.end_of_part(self._masked, item.end)) is None:
+                return None  # "2.《B》规定的补贴照发" is a sentence
+            self._strayed.add(item.start)
+        return match
 
     def _describes(self, match: re.Match[str], follows: bool, item: Target) -> bool:
         """Whether an item without a number is "省交通厅印发的《A》" and not a new sentence."""
@@ -722,7 +752,8 @@ class _Reader:
         if not chain:
             return [], set()
         understood = _starts(item for item in inside if item.end <= predicate.start)
-        chain = [*chain[:-1], replace(chain[-1], parts=reading.parts)]
+        chain = [*chain[:-1], replace(chain[-1], parts=reading.parts or chain[-1].parts)]
+        chain = self._limited(chain, predicate.end)
         reading = self._followed(predicate, reading)
         if reading.parts is not None and chain[-1].parts is None:
             chain = [replace(item, parts=reading.parts) for item in chain]
@@ -897,9 +928,11 @@ class _Reader:
             finish = len(text)
             known = _ended_by(lead)
             said = words.ENDING.split(lead, maxsplit=1)[0]
-        if not known or not nouns.names_part(text):
+        noted = item.parts is not None and not text.strip()
+        if not known or not (noted or nouns.names_part(text)):
             return None
-        part = replace(item, parts=self._raw(item.end, item.end + len(text)).strip())
+        said_of = self._raw(item.end, item.end + len(text)).strip()
+        part = item if noted else replace(item, parts=said_of)
         span = (clause, item.end + finish)
         return self._statement(part, span, *span, _worded(_said(said), understood=True))
 
@@ -993,13 +1026,30 @@ class _Reader:
     def _target(self, match: re.Match[str]) -> Target:
         begin, finish = match.span("t")
         title = self._raw(begin, finish)
-        return Target(
+        note = self._raw(finish + 1, match.end()).strip()
+        bounds = scopes.noted(note) or scopes.following(self._layout.written, match.end())
+        item = Target(
             self._names.get(normalize_title(title), title),
             match.start(),
             match.end(),
             match.group("former") is not None,
-            self._raw(finish + 1, match.end()).strip(),
+            note,
         )
+        return item if bounds is None else _bounded(item, bounds)
+
+    def _limited(self, chain: list[Target], position: int) -> list[Target]:
+        """The titles with the scope that is given for them behind the last object, or behind
+        the predicate at ``position``: "《A》、《B》同时废止", then "均仅限第三条"."""
+
+        bounds = scopes.following(self._layout.written, position)
+        if bounds is None:
+            bounds = scopes.noted(chain[-1].note)
+            if bounds is None or not bounds.every:
+                return chain  # brackets after one of several titles speak of that one
+            bounds = replace(bounds, end=chain[-1].end)
+        if len(chain) > 1 and not bounds.every:
+            bounds = replace(bounds, parts=None, doubtful=True)
+        return [item if item.parts else _bounded(item, bounds) for item in chain]
 
     def _is_subject(self, item: Target) -> bool:
         return normalize_title(item.title) in self._ctx.mentions and not item.former
@@ -1185,10 +1235,13 @@ class _Reader:
             wording = EffectModality.UNCLEAR
         begin = self._layout.origin[item.start]
         shared = begin in self._phrases.shared or begin in self._layout.parted
-        if shared and wording in {None, EffectModality.DEFINITE}:
+        uncertain = shared or (item.doubtful and item.parts is None)
+        if uncertain and wording in {None, EffectModality.DEFINITE}:
             wording = EffectModality.UNCLEAR
         if item.parts and span[1] == item.end:
             span = (span[0], self._end_of_parts(item))
+        if item.reach:
+            span = (span[0], max(span[1], item.reach))
         if span[1] - span[0] > _LONGEST_QUOTE and heading is not None:
             span = (item.start, item.end)
         else:
@@ -1205,6 +1258,10 @@ class _Reader:
             reading.carved,
             heading,
         )
+
+
+def _bounded(item: Target, bounds: scopes.Bounds) -> Target:
+    return replace(item, parts=bounds.parts, doubtful=bounds.doubtful, reach=bounds.end)
 
 
 def _noted_as_ended(item: Target) -> bool:

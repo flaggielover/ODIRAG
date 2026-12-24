@@ -16,6 +16,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import date
 
+from app.policy_intelligence.fact_extraction import repeal_scopes as scopes
 from app.policy_intelligence.fact_extraction.candidates import FactView
 from app.policy_intelligence.fact_extraction.context import ExtractionContext
 from app.policy_intelligence.fact_extraction.patterns import (
@@ -48,7 +49,6 @@ from app.policy_intelligence.fact_extraction.rules.repeal_statements import Repe
 from app.policy_intelligence.fact_extraction.values import match_date, normalize_title
 from app.policy_intelligence.models import EffectModality, Evidence
 
-_NOTE = re.compile(r"[（(](?P<n>[^（）()]{1,80})[）)]")
 _DAY = re.compile(written_day("q"))
 _GOVERNING = re.compile(r"\s*(?:自|从|于)?\s*")  # what may open a clause before its date
 _TITLED = re.compile(r"《(?P<t>[^《》]+)》")
@@ -322,9 +322,10 @@ def exceptions(ctx: ExtractionContext, statement: RepealStatement) -> tuple[Evid
     begin = text.at(max(statement.opens, statement.near))
     if before := _EXCEPTION_BEFORE.search(text.written, begin, text.at(statement.target.start)):
         found.append(ctx.span(*text.place(*before.span("x"))))
-    for note in _NOTE.finditer(ctx.text, statement.target.start, statement.target.end):
-        if note.group("n").endswith(("除外", "不在此限", "不受此限")):
-            found.append(ctx.span(*note.span("n")))
+    title = statement.target.start
+    for note in scopes.notes(ctx.text[title : statement.target.end]):
+        if scopes.exempts(note.group("n")):
+            found.append(ctx.span(title + note.start("n"), title + note.end("n")))
     if statement.carved is not None:
         found.append(ctx.span(*statement.carved))
     if after := _EXCEPTION_AFTER.match(text.written, text.at(statement.finish)):

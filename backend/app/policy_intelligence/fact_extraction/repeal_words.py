@@ -71,7 +71,7 @@ SWAYING = rf"(?:{_INTENT}|{_NEGATION}|{_REPORT}|{_OPEN})"
 WORDS = rf"(?>(?:{_INTENT}|{'|'.join(_FIXED)})\s*+)*+"
 LINE_WORDS = WORDS.replace(r"\s*+", "")  # the same within one line of a text without spaces
 NEGATED = re.compile(
-    rf"(?:(?:{_NEGATION})\s*+(?:(?:{_PLAIN}|{_OPEN}|{_RASH}|再|得|经)\s*+)*|(?:不得|不能|严禁|禁止)以[^，,。；的]{{1,12}})$"
+    rf"(?:(?:未被|(?:{_NEGATION})\s*+[由被经])\s*+《{FILL}+》\s*+所?|(?:{_NEGATION})\s*+(?:(?:{_PLAIN}|{_OPEN}|{_RASH}|再|得|经)\s*+)*|(?:不得|不能|严禁|禁止)以[^，,。；的]{{1,12}})$"
 )
 REPORTED = re.compile(rf"(?:{_REPORT})")
 INTENDED = re.compile(rf"(?:{_INTENT})")
@@ -189,7 +189,7 @@ OBJECT = re.compile(
 # a preposition that gives what follows another role than the one being repealed (E2)
 ROLE = re.compile(
     r"(?:根据|依据|依照|按照|参照|遵照|遵循|贯彻|落实|结合|对照|违反|符合|援引|参考|基于|以|依|据|按"
-    r"|执行|实施|通过|除|由)\s*+(?:原)?$"
+    r"|执行|实施|通过|除|由|被|经)\s*+(?:原)?$"
 )
 ROLE_INSIDE = re.compile(r"根据|依据|依照|按照|参照|依法")
 # "本细则与《A》同时废止": both end, but the other one is not named by a title
@@ -280,6 +280,13 @@ ITEM = re.compile(
     rf"[\s、，,；;。和及与]*(?:{LABEL}\s*+(?!(?<=\n){LABEL})(?P<by>[^《》。；：:！？\n]{{0,40}}?))?"
     r"(?P<described>[^《》，,。；：:！？\n]{1,40}?的\s*+)?(?:原(?:来的)?|旧)?\s*+(?=《)"
 )
+# the number of a document on a line of its own, and then the item with the next label
+STRAY = re.compile(
+    rf"\s*+(?:{NOTE})?+(?P<unread>[^《》。；;]{{0,120}}?)"
+    rf"(?=\n\s*+(?![（(]?[一1][）)、.．]|①|第[一1][条款项]|附){LABEL}\s*+(?:原(?:来的)?|旧)?\s*+《)"
+)
+# the heading of another list, or a sentence of its own
+HEADING = re.compile(rf"[：:]\s*+$|修改|修订的|保留|有效|继续|执行|适用|{ENDING.pattern}")
 POINTING = re.compile(
     rf"{POINTER}|如下|附后|见附|{_LIST_WORD}$|(?:{PREDICATE.pattern})(?:的[^《》，,。；：:\n]{{2,10}}|{_ACT})$"
 )
@@ -297,7 +304,7 @@ AGENT = (
 # "适用市水务局印发的《A》": 《A》 is what applies from now on, also with words that describe it
 USED = re.compile(
     r"(?<!停止)(?<!终止)(?<!暂停)(?<!不再)(?<!不得)(?<!不予)(?<!停止继续)(?<!不再继续)"
-    r"(?:适用于?|执行|沿用|采用|使用|启用|改用|实施|参照|遵照|遵循|按照?|依照|以)"
+    r"(?:适用于?|执行|沿用|采用|使用|启用|改用|实施|参照|遵照|遵循|按照?|依照|以|被)"
     r"(?:(?:由|经)?(?:(?:[^《》，,。；自从于的]{0,20}?(?:政府|委员会|办公[厅室]|[局厅部委署院会])(?:联合|共同)?)"
     r"|\d{4}年(?:\d{1,2}月(?:\d{1,2}日)?)?){1,3}?"
     r"(?:印发|发布|公布|颁布|下发|制定|制订|出台|编制|修订|批准|转发)的"
@@ -384,4 +391,5 @@ def mask(text: str) -> str:
 
 _TITLE = re.compile(r"《[^《》\n]{0,80}《[^《》]{1,80}》[^《》\n]{0,40}》|《[^《》]{1,80}》")
 _NICKNAME = re.compile(r"简称|统称")
-_BRACKET = re.compile(r"[（(][^（）()\n]{0,160}[）)]")
+# brackets may hold brackets: "仅限第三条第(一)项"
+_BRACKET = re.compile(r"[（(](?:[^（）()\n]|[（(][^（）()\n]{0,40}[）)]){0,160}+[）)]")
