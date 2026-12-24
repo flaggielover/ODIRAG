@@ -13,6 +13,8 @@ class OcrResult:
     version: str = "unknown"
     error_code: str | None = None
     error_message: str | None = None
+    page_confidences: tuple[float, ...] = ()
+    retryable: bool = False
 
 
 class OcrProvider(Protocol):
