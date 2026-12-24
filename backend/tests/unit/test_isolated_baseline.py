@@ -279,3 +279,26 @@ def test_replay_record_matches_executed_script_and_scores():
     original = json.loads(REFERENCE.read_text())
     for key in ("revision", "source_hash", "config_hash", "corpus_generation", "result_hash"):
         assert manifest[key] == original[key]
+
+
+@pytest.mark.parametrize("uid,env_file", [(0, None), (10001, ".env"), (10001, "backend/.env")])
+def test_inside_rejects_unexpected_environment_before_scoring(tmp_path, monkeypatch, uid, env_file):
+    import io
+    import os
+    import sys
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(os, "chdir", lambda _: None)
+    monkeypatch.setattr(os, "getuid", lambda: uid)
+    if env_file:
+        path = Path(env_file)
+        path.parent.mkdir(exist_ok=True)
+        path.touch()
+    monkeypatch.setattr(
+        sys, "stdin", io.StringIO(json.dumps({"inputs": {}, "files": {}, "suites": []}))
+    )
+    monkeypatch.setitem(
+        BASE["inside"].__globals__, "fixed_scores", lambda _: pytest.fail("ran scoring")
+    )
+    with pytest.raises(ValueError, match="unexpected baseline environment"):
+        BASE["inside"]()

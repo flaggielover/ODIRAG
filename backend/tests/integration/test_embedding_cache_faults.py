@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import os
+import time
 import uuid
 from contextlib import asynccontextmanager
 
 import pytest
 from redis.asyncio import Redis
+from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from app.cache import RedisEmbeddingCache
 from app.providers import ProviderUnavailableError
@@ -17,11 +19,15 @@ from .test_evaluation_reproducibility import _index_documents, _questions
 
 
 @asynccontextmanager
-async def broken_cache(mode):
+async def broken_cache(mode, *, commands_ready=None, peer_ready=None):
+    commands = 0
     accepted = []
 
     async def peer(reader, writer):
+        nonlocal commands
         accepted.append(writer)
+        if peer_ready is not None:
+            peer_ready.set()
         try:
             # redis-py serializes connection setup under the pool lock.
             # Acknowledge CLIENT SETINFO so *each* request reaches its
@@ -39,6 +45,10 @@ async def broken_cache(mode):
                         break
                     writer.write(b"+OK\r\n")
                     await writer.drain()
+            if commands_ready is not None:
+                commands += 1
+                if commands == 16:
+                    commands_ready.set()
             if mode == "disconnect":
                 writer.transport.abort()
             else:
@@ -63,15 +73,23 @@ async def broken_cache(mode):
 
 @pytest.mark.parametrize("stage", ["handshake", "silent"])
 async def test_silent_cache_has_a_deadline(stage):
-    async with broken_cache(stage) as (cache, accepted):
-        for operation in (
+    peer_ready = asyncio.Event()
+    async with broken_cache(stage, peer_ready=peer_ready) as (cache, accepted):
+        operations = (
             lambda: cache.get("k"),
             lambda: cache.get_many(["k"]),
             lambda: cache.set("k", [1.0]),
             lambda: cache.set_many([("k", [1.0])]),
-        ):
-            with pytest.raises(ProviderUnavailableError):
-                await asyncio.wait_for(operation(), 1.5)
+        )
+        for expected, operation in enumerate(operations, 1):
+            peer_ready.clear()
+            # Client expiry can run before the peer callback for that socket.
+            # Require both observations within the original per-call limit.
+            async with asyncio.timeout(1.5):
+                with pytest.raises(ProviderUnavailableError):
+                    await operation()
+                await peer_ready.wait()
+            assert len(accepted) == expected
         assert len(accepted) == 4
 
 
@@ -184,4 +202,151 @@ async def test_healthy_cache_burst_waits_within_existing_deadline():
         assert not pool._in_use_connections
     finally:
         await client.delete(key)
+        await cache.close()
+
+
+@pytest.mark.parametrize("method", ["get", "get_many", "set", "set_many"])
+async def test_queued_burst_does_not_reconnect_after_inflight_failure(method):
+    # The first 16 requests are already in I/O. The remaining requests start
+    # before the first socket fails but their checkout deadlines expire later.
+    ready = asyncio.Event()
+    async with broken_cache("silent", commands_ready=ready) as (cache, accepted):
+        pool = cache._client().connection_pool
+        warm = [await pool.get_connection() for _ in range(16)]
+        for connection in warm:
+            await pool.release(connection)
+        args = {
+            "get": ("k",),
+            "get_many": (["k"],),
+            "set": ("k", [1.0]),
+            "set_many": ([("k", [1.0])],),
+        }
+
+        async def request():
+            with pytest.raises(ProviderUnavailableError):
+                await getattr(cache, method)(*args[method])
+
+        async with asyncio.timeout(2):
+            active = [asyncio.create_task(request()) for _ in range(16)]
+            await ready.wait()
+            assert len(pool._in_use_connections) == 16
+            waiting = [asyncio.create_task(request()) for _ in range(32)]
+            await asyncio.sleep(0)
+            # Fail existing I/O while new calls are waiting for a slot.
+            for writer in accepted[:16]:
+                writer.transport.abort()
+            await asyncio.gather(*active, *waiting)
+        assert len(accepted) == 16
+        assert not pool._in_use_connections
+        await request()
+        assert len(accepted) == 17
+        assert not pool._in_use_connections
+
+
+async def test_cache_cancellation_releases_waiters_and_allows_new_io():
+    ready = asyncio.Event()
+    async with broken_cache("silent", commands_ready=ready) as (cache, accepted):
+        pool = cache._client().connection_pool
+        async with asyncio.timeout(2):
+            active = [asyncio.create_task(cache.get("k")) for _ in range(16)]
+            await ready.wait()
+            assert len(accepted) == len(pool._in_use_connections) == 16
+            waiting = asyncio.create_task(cache.get("k"))
+            await asyncio.sleep(0)
+            waiting.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await waiting
+            for task in active:
+                task.cancel()
+            for task in active:
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            assert not pool._in_use_connections
+            assert not cache._loop_client()._slots.locked()
+            with pytest.raises(ProviderUnavailableError):
+                await cache.get("k")
+            assert len(accepted) == 17
+
+
+@pytest.mark.skipif(not os.getenv("ODIRAG_TEST_REDIS_URL"), reason="requires disposable Redis")
+@pytest.mark.parametrize("failure", ["wrongtype", "oom", "cancel"])
+def test_queued_cache_hits_survive_unrelated_request_failure(failure):
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    # A full collection of unrelated application fixtures can exceed the
+    # entire cache deadline. Keep real Redis I/O and both production budgets.
+    subprocess.run(
+        [sys.executable, "-m", "tests.integration.cache_queue_probe", failure],
+        cwd=Path(__file__).resolve().parents[2],
+        check=True,
+        timeout=10,
+    )
+
+
+@pytest.mark.parametrize("pause_before", [6, 11, 17, 31])
+async def test_stalled_burst_does_not_reconnect_after_deadline(pause_before):
+    async with broken_cache("silent") as (cache, accepted):
+        pool = cache._client().connection_pool
+        warm = [await pool.get_connection() for _ in range(16)]
+        for connection in warm:
+            await pool.release(connection)
+
+        async def read(number):
+            with pytest.raises(ProviderUnavailableError):
+                await cache.get(str(number))
+
+        async with asyncio.timeout(2):
+            loop = asyncio.get_running_loop()
+            reads = []
+            for number in range(1, 49):
+                if number == pause_before:
+                    # Inject a blocked loop between starts. Late waiters still have
+                    # checkout time when the earlier calls hit their I/O deadline.
+                    loop.call_soon(time.sleep, 0.2)
+                reads.append(asyncio.create_task(read(number)))
+            await asyncio.gather(*reads)
+        assert len(accepted) == 16
+        assert not pool._in_use_connections
+
+
+@pytest.mark.parametrize("error", [OSError, RedisTimeoutError])
+async def test_io_fault_invalidates_waiter_but_not_next_probe(monkeypatch, error):
+    cache = RedisEmbeddingCache("redis://127.0.0.1:1")
+    entered, fail, finish = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def get(key):
+        calls.append(key)
+        if len(calls) == 16:
+            entered.set()
+        if key == "0":
+            await fail.wait()
+            raise error("injected I/O fault")
+        if key != "queued":
+            await finish.wait()
+        return "[1.0]"
+
+    monkeypatch.setattr(cache._client(), "get", get)
+    try:
+        async with asyncio.timeout(2):
+            active = [asyncio.create_task(cache.get(str(n))) for n in range(16)]
+            await entered.wait()
+            queued = asyncio.create_task(cache.get("queued"))
+            await asyncio.sleep(0)
+            fail.set()
+            with pytest.raises(ProviderUnavailableError) as cause:
+                await active[0]
+            assert isinstance(cause.value.__cause__, error)
+            with pytest.raises(ProviderUnavailableError) as blocked:
+                await queued
+            assert isinstance(blocked.value.__cause__, ConnectionError)
+            assert "queued" not in calls
+            finish.set()
+            assert await asyncio.gather(*active[1:]) == [[1.0]] * 15
+            assert await cache.get("probe") == [1.0]
+    finally:
+        finish.set()
+        await asyncio.gather(*active, return_exceptions=True)
         await cache.close()

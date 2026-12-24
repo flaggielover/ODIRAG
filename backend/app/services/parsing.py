@@ -14,7 +14,7 @@ from app.attachments import detect_attachment_type
 from app.cleaners import clean_text
 from app.errors import NotFoundError
 from app.models import Attachment
-from app.ocr import OcrProvider
+from app.ocr import OcrProvider, OcrResult
 from app.parsers import ParsedArtifact, Parser, ParserRegistry
 from app.repositories.documents import DocumentRepository
 from app.services.versioning import VersioningResult, VersioningService
@@ -393,11 +393,10 @@ class ParsingService:
             await self.repository.commit()
             raise
         attachment.ocr_latency_ms = _elapsed_ms(started_at)
-        text = (
-            "\f".join(clean_text(page) for page in result.pages)
-            if result.pages
-            else clean_text(result.text)
-        )
+        pages = tuple(clean_text(page) for page in result.pages)
+        text = "\f".join(pages) if pages else clean_text(result.text)
+        if result.status == "failed" or not text.strip():
+            text = ""
         attachment.ocr_provider = _resolved_identity(result.provider, self.ocr_provider.name)
         attachment.ocr_version = _resolved_identity(result.version, provider_version)
         attachment.ocr_status = result.status
@@ -406,27 +405,42 @@ class ParsingService:
         attachment.parsed_text = text or None
         attachment.extracted_text_length = len(text)
         attachment.page_count = len(result.pages) or attachment.page_count
-        if result.status == "failed" or not text:
+        if not text:
             self._mark_failure(
                 attachment,
                 status="failed",
                 error_code=result.error_code or "OCR_FAILED",
-                retryable=False,
+                retryable=result.retryable,
                 message=result.error_message or "OCR provider produced no text",
             )
             await self.repository.commit()
             raise ValueError("attachment OCR failed")
-        attachment.parse_status = "parsed"
-        attachment.requires_ocr = False
-        attachment.error_code = None
-        attachment.retryable = False
+        return await self._finish_ocr(attachment, result, pages, text)
+
+    async def _finish_ocr(
+        self, attachment: Attachment, result: OcrResult, pages: tuple[str, ...], text: str
+    ) -> ParsedArtifact:
+        # Preserve page positions for audit, but never publish an incomplete
+        # attachment as a complete parse or reuse it on the next explicit pass.
+        missing = [n for n, page in enumerate(pages, 1) if not page.strip()]
+        partial = result.status == "partial" or bool(missing)
+        if partial:
+            attachment.ocr_status = "partial"
+        attachment.parse_status = "partial" if partial else "parsed"
+        attachment.requires_ocr = partial
+        attachment.error_code = (result.error_code or "OCR_PARTIAL") if partial else None
+        attachment.retryable = partial and result.retryable
         attachment.error_message = result.error_message
         attachment.processed_at = datetime.now(UTC)
         await self.repository.commit()
         return ParsedArtifact(
             text=text,
             pages=result.pages,
+            requires_ocr=partial,
             metadata={
+                "ocr_status": attachment.ocr_status,
+                "ocr_error_code": attachment.error_code,
+                "ocr_missing_pages": missing,
                 "parser": "ocr",
                 "parser_version": attachment.parser_version,
                 "ocr_provider": attachment.ocr_provider,
@@ -594,6 +608,8 @@ def _parsed_cache_valid(
         return False
     if parser != "ocr":
         return True
+    if attachment.ocr_status == "partial":
+        return False
     if not attachment.ocr_provider or not attachment.ocr_version:
         return False
     if ocr_provider is None:
