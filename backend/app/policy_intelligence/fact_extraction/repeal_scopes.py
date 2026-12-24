@@ -130,8 +130,8 @@ def _only_a_part(said: str, one: re.Match[str]) -> re.Match[str] | None:
     if only is None:
         return None
     # "《A》" with "附件1" may say where 《A》 is found
-    stated = only.group("only") or only.group("act") or only.group("ended")
-    return only if stated or not one.group(0).strip().startswith("附") else None
+    where = one.group(0).strip().startswith("附") and only.group("ended") is None
+    return None if where else only
 
 
 def _leaves_doubt(segment: str) -> bool:

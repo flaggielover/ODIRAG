@@ -3074,6 +3074,7 @@ def test_e5_the_scope_given_after_the_title(statement: str, expected: str) -> No
         "《丁办法》同时废止，仅限第三条。",
         "撤销《丁办法》（仅限第三条）。",
         "废止下列文件：\n1.《丁办法》\n仅限第三条",
+        "废止《丁办法》（仅限市区）第三条。",
     ],
 )
 def test_e5_a_limit_is_quoted_and_certain(statement: str) -> None:

@@ -605,10 +605,9 @@ class _Reader:
         unsure = items[-1].start in self._strayed
         if match is None and (stray := words.STRAY.match(self._masked, position)):
             line = stray.group("unread") or ""
-            limited = scopes.limits(line)
-            if words.HEADING.search(line) and not limited:
+            if words.HEADING.search(line):
                 return None
-            if limited:
+            if scopes.limits(line):
                 self._partly.add(items[-1].start)
             unsure = unsure or bool(line.strip())
             match = words.ITEM.match(self._masked, stray.end())
