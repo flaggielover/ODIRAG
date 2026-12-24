@@ -88,7 +88,7 @@ _GROUP_HEAD = re.compile(
     rf"(?:{words.POINTER}{words.COUNT}?{_KINDS}|(?:规范性|政策性?|行政)*文件(?=[：:])){_TO_ITEMS}"
 )
 _GROUP_WORDS = re.compile(
-    rf"{words.POINTER}(?P<words>{_NO_EVENT}{_INSIDE}{{1,40}}?的)(?={_KINDS}{_TO_ITEMS})"
+    rf"{words.POINTER}(?!{words.COUNT}?{words.SOME_OF_THEM.pattern})(?P<words>{_NO_EVENT}{_INSIDE}{{1,40}}?的)(?={_KINDS}{_TO_ITEMS})"
 )
 _GROUP_MARK = re.compile(rf"[：:]\n?(?:{words.LABEL})?")
 _AND = re.compile(rf"{_CLOSED}(?:以及|[及和与暨])")

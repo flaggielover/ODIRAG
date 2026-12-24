@@ -2676,3 +2676,255 @@ def test_e8_a_revoked_whole_is_not_taken_for_a_part(statement: str) -> None:
 @pytest.mark.parametrize("statement", ["拟撤销《丁办法》的第三条。", "拟废止《丁办法》的第三条。"])
 def test_e4_e5_a_part_that_is_only_planned_is_said_to_be_so(statement: str) -> None:
     assert_partly(status(statement), "第三条", "拟废止")
+
+
+# --- the ninth review: every way to name a part, and the documents on either side of it --- #
+PARTS_WRITTEN = [
+    "第三条第一项",
+    "第三条第（一）项",
+    "第三条第(一)项",
+    "第三条之一",
+    "第三条之一第二款",
+    "第三条第一款第（二）项",
+    "第三条第二款第（一）项第2目",
+    "第三条第（一）、（二）项",
+    "第三条第（一）至（三）项",
+    "第三条至第五条",
+    "第三条到第五条",
+    "第三、五条",
+    "第三至五条",
+    "第三条、第五条至第七条",
+    "第三条以及第五条",
+    "第三条或第五条",
+    "第三条第一款但书",
+    "第三条第一款前段",
+    "第三条第二款第二句",
+    "第二章至第四章",
+    "第二章第五条",
+    "附件一至附件三",
+    "附件一、二",
+    "附件1第（二）项",
+    "附录",
+    "总则",
+    "前言部分",
+    "第三条关于补贴的规定",
+    "第三条中关于补贴的规定",
+    "有关补贴的规定",
+]
+PART_AND_WHOLE = [
+    "废止《甲办法》{part}和《丁办法》。",
+    "废止《甲办法》{part}以及《丁办法》。",
+    "废止《甲办法》{part}、《丁办法》。",
+    "废止《丁办法》和《甲办法》{part}。",
+    "《甲办法》{part}和《丁办法》同时废止。",
+    "《丁办法》和《甲办法》{part}同时废止。",
+    "废止下列文件：\n1.《甲办法》{part}\n2.《丁办法》。",
+    "废止以下文件及条款：\n1.《甲办法》{part}\n2.《丁办法》。",
+    "废止以下文件及条款：《甲办法》{part}、《丁办法》。",
+    "废止下列文件：\n（一）《丁办法》\n（二）《甲办法》{part}",
+]
+
+
+def swapped(statement: str) -> str:
+    """The same statement asked about the other document."""
+
+    return statement.translate(str.maketrans("甲丁", "丁甲"))
+
+
+@pytest.mark.parametrize("of", ["", "的"])
+@pytest.mark.parametrize("part", PARTS_WRITTEN)
+@pytest.mark.parametrize("statement", PART_AND_WHOLE)
+def test_e1_e5_a_part_of_one_document_and_the_whole_of_another(
+    statement: str, part: str, of: str
+) -> None:
+    said = statement.format(part=of + part)
+    whole = status(said)
+    assert whole.status is TemporalStatus.REPEALED_PER_STATEMENT
+    assert any("《丁办法》" in item.quote for item in whole.evidence)
+    partly = status(swapped(said))
+    assert_partly(partly, part)
+    assert any("《丁办法》" + of + part in item.quote for item in partly.evidence)
+
+
+@pytest.mark.parametrize("words", ["第叁条", "表二", "若干内容", "的收费标准", "规定的补贴"])
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "废止《甲办法》{words}和《丁办法》。",
+        "废止《甲办法》{words}、《丁办法》。",
+        "废止《甲办法》{words}、《丁办法》和《乙办法》。",
+        "废止《甲办法》{words}、《乙办法》和《丁办法》。",
+        "撤销《甲办法》{words}和《丁办法》。",
+    ],
+)
+def test_e8_the_document_after_words_that_are_not_read_is_not_passed_over(
+    statement: str, words: str
+) -> None:
+    result = status(statement.format(words=words))
+    assert result.status is TemporalStatus.REPEAL_UNRESOLVED
+    assert any("《丁办法》" in item.quote for item in result.evidence)
+
+
+@pytest.mark.parametrize("words", ["第叁条", "表二", "若干内容"])
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "《丁办法》、《甲办法》{words}和《乙办法》同时废止。",
+        "《丁办法》和《甲办法》{words}、《乙办法》{words}及《戊办法》同时废止。",
+        "《丁办法》{words}和《甲办法》同时废止。",
+    ],
+)
+def test_e8_the_document_before_words_that_are_not_read_is_not_passed_over(
+    statement: str, words: str
+) -> None:
+    assert status(statement.format(words=words)).status is TemporalStatus.REPEAL_UNRESOLVED
+
+
+@pytest.mark.parametrize("words", ["第叁条", "表二", "的收费标准", "规定的补贴"])
+def test_e5_e8_less_than_a_listed_document_is_not_the_whole_of_it(words: str) -> None:
+    listed = f"废止下列文件：\n1.《丁办法》{words}\n2.《甲办法》"
+    assert status(listed).status is TemporalStatus.REPEAL_UNRESOLVED
+    assert status(swapped(listed)).status is TemporalStatus.REPEALED_PER_STATEMENT
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "",
+        "全文",
+        "的全部内容",
+        "及其附件",
+        " 市交通局",
+        "市交通局印发",
+        "甲发〔2015〕1号",
+        " 2015年1月",
+    ],
+)
+def test_e1_what_describes_a_listed_document_takes_nothing_from_it(words: str) -> None:
+    listed = f"废止下列文件：\n1.《丁办法》{words}\n2.《甲办法》"
+    assert status(listed).status is TemporalStatus.REPEALED_PER_STATEMENT
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "撤销《甲办法》规定的补贴和《丁办法》规定的补贴。",
+        "废止《甲办法》中和《丁办法》不一致的条款。",
+        "废止《甲办法》总则和《丁办法》规定的补贴。",
+        "废止《甲办法》第叁条和《丁办法》规定的补贴。",
+        "废止《甲办法》第叁条，执行《丁办法》。",
+        "废止与《丁办法》第三条第（一）项和《甲办法》不一致的规定。",
+        "依据《丁办法》第三条之一以及《甲办法》，废止旧收费标准。",
+        "依据《丁办法》、《甲办法》第叁条和《乙办法》废止旧收费标准。",
+        "《丁办法》第三条之一和《甲办法》继续有效，旧证废止。",
+        "《丁办法》、《甲办法》规定的补贴和《乙办法》同时废止。",
+    ],
+)
+def test_e2_a_title_beside_a_part_that_is_no_object_stays_in_force(statement: str) -> None:
+    assert status(statement).status is TemporalStatus.EFFECTIVE_NO_END_STATED
+
+
+@pytest.mark.parametrize("part", ["", "第三条", "第三条第（一）项"])
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "废止《甲办法》{part}连同《丁办法》。",
+        "《甲办法》{part}连同《丁办法》同时废止。",
+        "废止《甲办法》{part}，《丁办法》全文。",
+        "废止《甲办法》{part}、《丁办法》全部条款。",
+        "废止《丁办法》全文和《甲办法》{part}。",
+        "以下文件及条款自2022年1月1日起废止：\n1.《甲办法》{part}\n2.《丁办法》",
+        "下列文件及条款予以废止：《甲办法》{part}、《丁办法》。",
+        "废止以下文件及部分条款：\n1.《甲办法》{part}\n2.《丁办法》",
+        "废止下列文件：①《甲办法》{part}②《丁办法》③《乙办法》",
+    ],
+)
+def test_e1_the_whole_of_a_document_after_a_part_of_another(statement: str, part: str) -> None:
+    assert status(statement.format(part=part)).status is TemporalStatus.REPEALED_PER_STATEMENT
+
+
+@pytest.mark.parametrize("part", ["", "第三条", "第三条第（一）项"])
+def test_e8_all_the_provisions_of_the_next_document(part: str) -> None:
+    said = f"废止《甲办法》{part}，《丁办法》的全部条款。"
+    assert status(said).status is TemporalStatus.REPEAL_UNRESOLVED
+    some = status(said.replace("全部条款", "有关内容"))
+    assert some.status is TemporalStatus.EFFECTIVE_NO_END_STATED
+    if not part:
+        assert status(swapped(said)).status is TemporalStatus.REPEALED_PER_STATEMENT
+
+
+@pytest.mark.parametrize(
+    "level", ["第三—五条", "第三条（一）、（二）项", "附录一、附录二", "总则第三条", "第三条的规定"]
+)
+def test_e5_more_ways_to_write_a_part(level: str) -> None:
+    said = f"废止《甲办法》{level}和《丁办法》。"
+    assert status(said).status is TemporalStatus.REPEALED_PER_STATEMENT
+    assert_partly(status(swapped(said)), level)
+
+
+@pytest.mark.parametrize(
+    "heading",
+    [
+        "废止下列文件的部分条款：",
+        "废止下列文件的有关规定：",
+        "下列文件的部分条款予以废止：",
+        "下列规范性文件的相关条款自2022年1月1日起停止执行：",
+    ],
+)
+def test_e5_e8_a_bare_title_below_some_provisions_is_not_all_that_ends(heading: str) -> None:
+    listed = f"{heading}\n1.《甲办法》第三条第（一）项\n2.《丁办法》"
+    assert status(listed).status is TemporalStatus.REPEAL_UNRESOLVED
+    assert_partly(status(swapped(listed)), "第三条第（一）项")
+
+
+@pytest.mark.parametrize(
+    ("statement", "expected"),
+    [
+        ("废止下列文件：1.《甲办法》附件一、2.《丁办法》。", "R"),
+        ("废止下列文件及条款\n1.《甲办法》第三条\n2.《丁办法》", "R"),
+        ("废止下列文件：\n1.《丁办法》市府令第5号\n2.《甲办法》", "R"),
+        ("废止下列文件：\n1.《丁办法》的规定\n2.《甲办法》", "U"),
+        ("撤销《甲办法》第叁条和原《丁办法》。", "U"),
+        ("废止《甲办法》第叁条和原《丁办法》。", "U"),
+        ("废止下列文件：\n1.《丁办法》第三条附则\n2.《甲办法》", "E"),
+        ("废止《丁办法》第三条规定的补贴和《甲办法》。", "E"),
+    ],
+)
+def test_e1_e8_what_stands_after_a_listed_title(statement: str, expected: str) -> None:
+    assert status(statement).status.value == SHORT[expected]
+
+
+@pytest.mark.parametrize(
+    ("statement", "part"),
+    [
+        ("废止下列文件：1.《丁办法》附件一、2.《甲办法》。", "附件一"),
+        ("废止下列文件：\n1.《丁办法》第三条规定的补贴\n2.《甲办法》", "第三条"),
+        ("废止下列文件：\n1.《丁办法》第三条附则\n2.《甲办法》", "第三条"),
+        ("下列文件的部分条款予以废止：\n1.《丁办法》第三条", "第三条"),
+    ],
+)
+def test_e5_the_part_of_a_listed_document_is_certain(statement: str, part: str) -> None:
+    notes = status(statement).notes
+    assert any(f"（{part}）" in note for note in notes)
+    assert not any("未能认定" in note for note in notes)
+    assert repeals(statement)["丁办法"].modality is EffectModality.DEFINITE
+
+
+def test_e1_some_provisions_named_earlier_are_not_the_heading() -> None:
+    said = "下列文件的有关规定由市交通局解释。废止《丁办法》。"
+    assert status(said).status is TemporalStatus.REPEALED_PER_STATEMENT
+
+
+def test_e5_the_note_names_the_part_without_the_conjunction() -> None:
+    notes = status("废止《丁办法》中的收费标准和《甲办法》。").notes
+    assert any("（中的收费标准）" in note for note in notes)
+
+
+@pytest.mark.parametrize(
+    "unit", ["第三条、", "第（一）项、", "《甲办法》总则和", "《甲办法》第叁条和"]
+)
+@pytest.mark.parametrize("lead", ["废止《丁办法》", "撤销《丁办法》", "《丁办法》"])
+def test_g6_a_very_long_list_of_parts_is_read_in_time(lead: str, unit: str) -> None:
+    began = time.perf_counter()
+    repeals(lead + (unit * 2000)[:8000] + "《乙办法》同时废止。")
+    assert time.perf_counter() - began < 5

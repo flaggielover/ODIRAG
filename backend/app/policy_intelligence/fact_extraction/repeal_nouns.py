@@ -183,22 +183,27 @@ def another_field(clause: str, after: str) -> bool:
     return _beside("的" + clause[: field.start()])
 
 
-_ARTICLE = r"第\s*+[一二三四五六七八九十百零〇\d]++\s*+[条款项章节编目]\s*+"
-_ON = r"(?:有关|关于)[^，,。；《》、\n]{1,20}?的(?:规定|条款|条文|内容)\s*+"  # "有关补贴的规定"
-_UNIT = rf"(?:(?:{_ARTICLE})++|{words.PARTS}\s*+|{_ON})"
+_UNIT = rf"{words.PARTS}\s*+"
 PARTS = re.compile(rf"\s*+的?\s*+{_UNIT}(?:[、和与及]\s*+{_UNIT})*+")
 _LINE_PARTS = re.compile(PARTS.pattern.replace(r"\s", r"[^\S\n]"))  # an item of a list
 # "中关于补贴的规定", "的有关条款"
 _PROVISIONS = re.compile(
-    r"\s*+的?\s*+(?:中|部分|个别|有关|相关|下列|以下|第\s*+[一二三四五六七八九十百零〇\d]++\s*+[条款项章节编目])"
+    rf"\s*+的?\s*+(?:中|部分|个别|有关|相关|下列|以下|{words.PIECES})"
     r"[^，,。；《》]{0,40}?(?:规定|条款|条文|内容)\s*+"
 )
 _AFTER_LIST = re.compile(
     rf"(?P<part>{PARTS.pattern})"
     rf"(?:(?:以及|[、和与及])\s*+《[^《》]*+》(?:{PARTS.pattern}|\s*+))++"
 )
-_LISTED = re.compile(rf"《[^《》]*+》(?:{PARTS.pattern}|\s*+)(?:以及|[、和与及])\s*+(?=《)")
+_FORMER = r"(?:(?:原(?:来的)?|旧)\s*+)?"
+_LISTED = re.compile(
+    rf"{_FORMER}《[^《》]*+》[^，,。；;：:！!？?《》\n]{{0,60}}?(?:以及|及其|连同|[、和与及暨])\s*+(?={_FORMER}《)"
+)
 _LONGEST_LIST = 2000
+_NOT_ALL = re.compile(
+    rf"(?!{words.GROUP}|的?(?:全文|全部|整体|正文及附件)|[^\n]*?(?:\d{{4}}|号)"
+    r"|\S*(?:[局厅部委署院府会处]|印发|发布|公布|制定|颁布)(?:\s|$))\S*[一-龥A-Za-z]"
+)
 
 
 def names_part(text: str) -> bool:
@@ -212,6 +217,13 @@ def end_of_part(text: str, position: int) -> int:
 
     part = _LINE_PARTS.match(text, position)
     return position + len(part.group(0).rstrip()) if part else position
+
+
+def unread_part(rest: str) -> bool:
+    """Whether the words right after a listed title name less than the whole document:
+    "1.《A》的收费标准". A number, a date or a body in a column of its own does not."""
+
+    return _NOT_ALL.match(rest) is not None
 
 
 def listed_after(text: str, first: int) -> set[int]:

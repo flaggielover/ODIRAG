@@ -160,6 +160,7 @@ class _Reader:
         self._latest: tuple[list[Target], int] = ([], 0)  # those of the last sentence, its end
         self._listing = False  # the latest sentence was an item of a list
         self._joined_to: dict[int, set[int]] = {}  # by the first title of a list
+        self._partly: set[int] = set()  # listed with words that name less than all of it
         self._doubtful: set[int] = set()  # the titles above a predicate that may share it
 
     def sentences(self) -> Iterator[tuple[int, int]]:
@@ -449,17 +450,21 @@ class _Reader:
         anchor, finish = self._words_start(predicate), chain[-1].end
         items = [
             self._statement(item, (anchor, item.end), anchor, finish, read)
-            for item, read in self._below(chain, reading)
+            for item, read in self._below(chain, reading, predicate.end)
         ]
         return items, understood
 
-    def _below(self, chain: list[Target], reading: _Reading) -> Iterator[tuple[Target, _Reading]]:
+    def _below(
+        self, chain: list[Target], reading: _Reading, heading: int
+    ) -> Iterator[tuple[Target, _Reading]]:
         """The objects after "废止"; what stands below a possible heading may not be one."""
 
+        some = words.SOME_OF_THEM.search(self._masked, heading, chain[0].start)
         for item in chain:
             if self._layout.origin[item.start] in self._layout.headed:
                 reading = _UNCLEAR
-            yield item, reading
+            partly = item.start in self._partly or (some and item.parts is None)
+            yield item, _UNCLEAR if partly else reading
 
     def _lead(self, predicate: _Predicate, start: int) -> _Reading:
         """How the words before "废止《A》" say it is meant."""
@@ -495,7 +500,7 @@ class _Reader:
         elif words.PARTIAL_START.match(self._masked, position, end):
             stop = _TO_MARK.match(self._masked, position, end)
             assert stop is not None
-            parts = self._raw(position, stop.end()).strip()
+            parts = nouns.part_after(self._raw(position, stop.end())).strip()
             if words.LISTED_THERE.fullmatch(parts):
                 return chain, None
             return [*chain[:-1], replace(last, parts=parts)], EffectModality.DEFINITE
@@ -551,7 +556,7 @@ class _Reader:
             self._statement(
                 item, (anchor, item.end), anchor, predicate.end, read, (anchor, predicate.end)
             )
-            for item, read in self._below(items, reading)
+            for item, read in self._below(items, reading, predicate.clause)
         ]
 
     def _items(self, position: int) -> list[Target]:
@@ -572,6 +577,8 @@ class _Reader:
             assert rest is not None
             if words.IN_FORCE.search(rest.group(0)) or words.PREDICATE.search(rest.group(0)):
                 break
+            if item.parts is None and nouns.unread_part(rest.group(0)):
+                self._partly.add(item.start)
             position = rest.end()
             items.append(item)
         return items
@@ -1043,14 +1050,41 @@ class _Reader:
     def _objects(self, first: Target, inside: list[Target]) -> list[Target]:
         """The coordination after "废止", without a line that has words of its own."""
 
-        chain, doubtful = lines.objects(
-            self._following(first, inside, exempt=False), self._masked, self._has_own_words
-        )
+        followed = self._following(first, inside, exempt=False)
+        chain, doubtful = lines.objects(followed, self._masked, self._has_own_words)
         self._doubtful |= _starts(doubtful)
+        if words.ALL_OF_ONE.match(self._masked, followed[-1].end):
+            self._doubtful |= _starts(followed[len(chain) :])  # "废止《A》, 《B》的全部条款"
         exempt = (
             index for index, item in enumerate(chain) if words.EXEMPT.match(self._masked, item.end)
         )
         return chain[: next((index for index in exempt if index), len(chain))]
+
+    def _doubt_before(self, following: Target, earlier: list[Target]) -> None:
+        """ "《A》、《B》总则和《C》同时废止": 《A》 ends as well, and something of 《B》."""
+
+        while earlier:
+            begin = earlier[-1].end
+            if words.UNREAD_JOIN.fullmatch(self._masked, begin, following.start) is None:
+                return
+            if words.MODIFIER.match(self._masked, begin, following.start):
+                return
+            chain = self._linked(earlier)
+            if self._has_role(chain[0]):
+                return
+            self._doubtful |= _starts(chain)
+            following, earlier = chain[0], earlier[: len(earlier) - len(chain)]
+
+    def _linked(self, earlier: list[Target]) -> list[Target]:
+        """The titles at the end of ``earlier`` that only conjunctions separate."""
+
+        chain = [earlier[-1]]
+        for item in reversed(earlier[:-1]):
+            joined = self._joined(item, chain[0])
+            if joined is None:
+                break
+            chain.insert(0, joined)
+        return chain
 
     def _has_own_words(self, item: Target) -> bool:
         position = nouns.end_of_part(self._masked, item.end)
@@ -1068,13 +1102,10 @@ class _Reader:
         earlier = [item for item in inside if same_clause <= item.start and item.end <= position]
         if not earlier:
             return []
-        chain = [earlier[-1]]
-        for item in reversed(earlier[:-1]):
-            joined = self._joined(item, chain[0])
-            if joined is None:
-                self._doubt_neighbour(item, chain[0])
-                break
-            chain.insert(0, joined)
+        chain = self._linked(earlier)
+        if above := earlier[: len(earlier) - len(chain)]:
+            self._doubt_neighbour(above[-1], chain[0])
+            self._doubt_before(chain[0], above)
         chain, doubtful = lines.subjects(chain, self._masked, self._is_subject)
         self._doubtful |= _starts(doubtful)
         if chain and self._has_role(chain[0]):
@@ -1113,13 +1144,16 @@ class _Reader:
         if match.group("event"):
             begin, end = match.span("event")
             event = self._layout.written[offset + begin : offset + end]
-        parts = groups.get("parts")
+        parts = None
+        if groups.get("parts"):
+            begin, end = match.span("parts")
+            parts = self._raw(offset + begin, offset + end).strip()
         return replace(
             reading,
             dated=match if match.group("dated") else None,
             event=event,
             carved=match.span("carved") if groups.get("carved") else None,
-            parts=parts.strip() if parts else None,
+            parts=parts,
         )
 
     def _quoted(self, item: Target, predicate: _Predicate, reading: _Reading) -> RepealStatement:

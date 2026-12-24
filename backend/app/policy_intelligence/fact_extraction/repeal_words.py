@@ -93,17 +93,25 @@ DOCUMENTS = (
 )
 _NOUN = r"(?:规范性|政策性?|行政)?(?:文件|政策|文)"
 GROUP = (
-    r"(?:及其[^，,。；《》]{1,12}?(?:文件|细则|规定|办法|政策|附件|通知|公告|意见)|一文"
+    r"(?:及其[^，,。；《》]{1,12}?(?:文件|细则|规定|办法|政策|附件|通知|公告|意见)|一文|的?全文|全部(?:条款|条文|内容|规定)(?!的)"
     r"|(?:以及|[及和与])其?(?:全部|所有|相关|有关)?附[件表](?![^\S\n]*[\d一二三四五六七八九十所中列]|[^，,。；《》]{0,20}的\s*《)"
     r"|(?:和|及|以及)其他[^，,。；《》]{1,25}?(?:文件|规定|政策|通知|办法)"
     rf"|等\s*+(?:有关|相关|配套|系列)?\s*+{COUNT}?\s*+{_NOUN}?|{COUNT}\s*+{_NOUN}|{_NOUN}(?![法字]))"
 )
-COLLECTIVE = re.compile(rf"(?:{POINTER}|附件所列的?|附件中的?|附件)\s*+{COUNT}?\s*+{DOCUMENTS}")
+# "以下文件及条款", but not "下列文件的部分条款": there a bare title is not all that ends
+_AND_PARTS = (
+    rf"(?:(?:以及|[及和与、])\s*+(?:其|的)?(?:部分|个别|有关|相关)?(?:条款|条文|内容|{DOCUMENTS}))*"
+)
+COLLECTIVE = re.compile(
+    rf"(?:{POINTER}|附件所列的?|附件中的?|附件)\s*+{COUNT}?\s*+{DOCUMENTS}{_AND_PARTS}"
+)
+# "下列文件的部分条款": a bare title below it does not say what of the document ends
+SOME_OF_THEM = re.compile(rf"{DOCUMENTS}\s*+的\s*+(?:部分|个别|有关|相关)(?:条款|条文|内容|规定)")
 ANAPHOR = re.compile(
     rf"(?P<all>上述|前述|以上|上列|前列)\s*+{COUNT}?\s*+(?:规范性|政策)*{KIND}"
     rf"|(?P<one>该|此)\s*+{COUNT}?\s*+{KIND}|(?P<old>原|旧)\s*+{KIND}"
 )
-JOINER = re.compile(rf"\s*+(?:{GROUP}\s*+)?(?:(?:以及|及其|包括|[、，,和及与暨含])\s*+)*")
+JOINER = re.compile(rf"\s*+(?:{GROUP}\s*+)?(?:(?:以及|及其|包括|连同|[、，,和及与暨含])\s*+)*")
 ANNEX = re.compile(r"\s*+(?:的\s*+)?附[件表]\s*+[\d一二三四五六七八九十]*\s*+")
 # "《A》后印发的《B》": neither is certain; "《A》等文件的《决定》" is an act that names 《A》
 OTHERWISE_TIED = re.compile(
@@ -118,17 +126,55 @@ LISTED_THERE = re.compile(
 )
 EXEMPT = re.compile(r"\s*+(?:除外|不在此[列限]|继续有效|仍然?有效)")
 PARTIAL_START = re.compile(
-    r"[^\S\n]*+(?:的)?(?:除?第\s*+[一二三四五六七八九十百零〇\d]|中|所附|附件|附表|部分|个别|有关|相关"
+    r"[^\S\n]*+(?:的)?(?:除?第\s*+[一二三四五六七八九十百零〇\d]|中|所附|附[件表录]|部分|个别|有关|相关"
+    r"|前言|序言|总则|分则|附则"
     r"|(?:下列|以下)(?:规定|条款|内容|条文))"
 )
+# The articles of a document, as every reader takes them: "第三条第一款第二项",
+# "第三条之一", "第三至五条", "附件一第三项". A number may stand in brackets.
+_GAP = r"[^\S\n]*+"
+_DIGIT = r"[一二三四五六七八九十百千零〇\d]"
+_NUMBER = rf"(?:[（(]{_GAP}(?:{_DIGIT}|{FILL}){{1,6}}+{_GAP}[）)]|{_DIGIT}++)"
+_JOINS = rf"(?:以及|或者?|[、和及与至到]|[—–\-－~～]{{1,2}}){_GAP}"
+_LEVELS = "编章节条款项目"
+
+
+def _level(unit: str) -> str:
+    numbers = rf"{_NUMBER}{_GAP}(?:{_JOINS}第?{_GAP}{_NUMBER}{_GAP})*+"
+    later = rf"(?:{_GAP}之{_GAP}{_DIGIT}++)?" if unit in "章节条" else ""
+    return rf"(?:第{_GAP}|(?=[（(])){numbers}{unit}{later}{_GAP}"
+
+
+_ARTICLE = (
+    rf"(?={_level(f'[{_LEVELS}]')})"
+    + "".join(f"(?:{_level(unit)})?" for unit in _LEVELS)
+    + r"(?:的?(?:但书|[前中后]段|第[一二三四五六七八九十\d]+句))?"
+)
+_ANNEXED = (
+    rf"附[件表录](?:{_GAP}{_NUMBER}(?:{_JOINS}{_NUMBER}(?!{_GAP}[.．]))*)?"
+    rf"(?:{_GAP}{_ARTICLE})?"
+)
+_HEADED = rf"(?:前言|序言|总则|分则|附则)(?:部分)?(?:{_GAP}{_ARTICLE})?"
+PIECE = rf"(?>{_ARTICLE}|{_ANNEXED}|{_HEADED})"
+# "第三条中关于补贴的规定", "第三条的规定", but not "第三条规定的补贴"
+_ABOUT_IT = (
+    r"(?:的?中?的?(?:有关|关于|涉及)[^，,。；《》、\n]{1,20}?(?:规定|条款|条文|内容)(?!的)"
+    r"|的?(?:规定|条文|内容)(?!的))"
+)
+PIECES = rf"(?:{PIECE}(?:{_GAP}{_JOINS}{PIECE})*+{_ABOUT_IT}?+)"
 PARTS = (
-    rf"(?:{_PARTS}|第[一二三四五六七八九十百零〇\d]+[章节编]|附[件表](?:[^\S\n]*+[\d一二三四五六七八九十]+)?"
+    rf"(?>{PIECES}|{_PARTS}|(?:有关|关于)[^，,。；《》、\n]{{1,20}}?的(?:规定|条款|条文|内容)(?!的)"
     r"|(?:的)?(?:部分|个别)[^，,。；《》]{0,20}?(?:规定|条款|内容|条文))"
+)
+
+# "《A》总则和《B》": words that are not read stand between two titles that are joined
+UNREAD_JOIN = re.compile(
+    r"\s*+[^\s，,。；;：:！!？?《》][^，,。；;：:！!？?《》\n]{0,60}?(?:以及|及其|连同|[、和与及暨])\s*+"
 )
 
 # "《A》" ... predicate
 GAP = re.compile(
-    rf"\s*+{GROUP}?\s*+(?P<parts>{PARTS})?\s*+(?P<carved>除[^《》。；！？，,\n]{{1,60}}?外\s*+[，,]?\s*+)?"
+    rf"\s*+{GROUP}?\s*+(?P<parts>(?:的\s*+)?{PARTS})?\s*+(?P<carved>除[^《》。；！？，,\n]{{1,60}}?外\s*+[，,]?\s*+)?"
     rf"(?:的?(?:法律)?效力\s*+)?(?P<first>{WORDS})"
     rf"(?:(?P<dated>(?:自|从|于)?\s*+{written_day('r')}\s*+起?)\s*+[，,]?\s*+|(?P<event>{_REPEAL_EVENT})\s*+)?"
     rf"(?P<second>{WORDS})(?:的?(?:法律)?效力\s*+)?"
@@ -190,6 +236,7 @@ RESTRICTED = re.compile(r"(?:于|对|到)[^，,。；]{1,40}")
 _ITS_WORDS = r"(?:(?:全部|所有|各项|有关|相关)?(?:内容|条款|条文|规定)(?!的))"
 _ALL_OF_IT = rf"\s*+(?:所?(?:规定|载明|列明|明确|确定|设定|作出?|包含))?的\s*+{_ITS_WORDS}"
 ALL_OF_IT = re.compile(rf"{_ALL_OF_IT}$")
+ALL_OF_ONE = re.compile(rf"(?!\s*+的\s*+[有相]关){_ALL_OF_IT}(?={STOP.pattern})")
 MODIFIER = re.compile(
     rf"(?!{_ALL_OF_IT})[^，,。；《》]{{0,30}}?的\s*+(?!《)[^，,。；《》]"
     rf"|\s*+(?:所(?!有)(?:[涉称定设指及列载]|规定|涉及|确定|设定)|项下)(?!{_ITS_WORDS})[^，,。；《》的]{{2}}"
@@ -213,9 +260,9 @@ _NAMED = (
 )
 _LIST_WORD = r"(?:目录|清单|名单)"
 LISTED = re.compile(
-    rf"\s*+(?:{_NAMED}{DOCUMENTS}|(?:的)?\s*+{POINTER}?\s*+{COUNT}?)"
+    rf"\s*+(?:{_NAMED}{DOCUMENTS}{_AND_PARTS}|(?:的)?\s*+{POINTER}?\s*+{COUNT}?)"
     rf"\s*+(?:[，,]\s*+(?=具体|分别|包括|如下|{_LIST_WORD}))?(?:具体|分别|如下|包括|有|为|是|{_LIST_WORD})*\s*+[：:]\s*+"
-    rf"|\s*+{_NAMED}{DOCUMENTS}{_LIST_WORD}?[^\S\n]*+[。]?[^\S\n]*+\n\s*+"
+    rf"|\s*+{_NAMED}{DOCUMENTS}{_AND_PARTS}{_LIST_WORD}?[^\S\n]*+[。]?[^\S\n]*+\n\s*+"
 )
 LABEL = (
     r"(?:第[一二三四五六七八九十百零〇\d]+[条款项]|[（(]?[一二三四五六七八九十\d□]+[）)、.．]"
