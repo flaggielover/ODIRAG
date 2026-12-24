@@ -130,3 +130,64 @@ async def test_invalid_rerank_response_is_rejected() -> None:
     )
     with pytest.raises(ProviderResponseError, match="invalid_result_index"):
         await engine.search("软件研发", mode=RetrievalMode.HYBRID_RERANK)
+
+
+@pytest.mark.parametrize(
+    ("boundary", "expected"),
+    [
+        ("2024年之后发布的", {"publish_date_gte": "2025-01-01"}),
+        ("2024 年 以后 发布的", {"publish_date_gte": "2025-01-01"}),
+        ("2024年之前发布的", {"publish_date_lte": "2023-12-31"}),
+        ("2024 年 以前 发布的", {"publish_date_lte": "2023-12-31"}),
+        ("2024年以后施行的", {}),
+        ("2024年之前申请的", {}),
+        ("2024年以后发布会的", {}),
+        ("2024年6月之后发布的", {}),
+        ("12024年以后发布的", {}),
+        ("2024年以来发布的", {}),
+    ],
+)
+def test_publication_boundary_preserves_query_and_explicit_filters(boundary, expected):
+    query = f"四川{boundary}渔船补助政策"
+    supplied = {"publish_date_gte": "2020-06-01"}
+    analysis = RetrievalQueryAnalyzer().analyze(query, supplied)
+    assert analysis.original_query == analysis.normalized_query == query
+    assert analysis.inferred_filters == {"region": "四川省", **expected}
+    assert analysis.applied_filters == {**analysis.inferred_filters, **supplied}
+    assert supplied == {"publish_date_gte": "2020-06-01"}
+
+
+@pytest.mark.asyncio
+async def test_publication_window_filters_both_channels_before_fusion() -> None:
+    embedding = DeterministicEmbeddingProvider(dimensions=8)
+    store = InMemoryVectorStore()
+    await store.ensure_collection(8)
+    bm25 = BM25Index()
+    docs = []
+    points = []
+    text = "渔船更新补助政策"
+    url = "https://example.gov/policy"
+    for key, published in [
+        ("old", "2024-12-31"),
+        ("start", "2025-01-01"),
+        ("end", "2025-12-31"),
+        ("new", "2026-01-01"),
+        ("unknown", None),
+    ]:
+        metadata = {"publish_date": published}
+        docs.append(BM25Document(key, key, text, text, url, metadata))
+        vector = await embedding.embed_query(text)
+        points.append(VectorPoint(key, vector, key, text, text, url, metadata))
+    bm25.rebuild(docs)
+    await store.upsert(points)
+    engine = RetrievalEngine(
+        bm25_index=bm25,
+        embedding_provider=embedding,
+        vector_store=store,
+        rerank_provider=NoRerankProvider(),
+    )
+    trace = await engine.search(
+        f"2024年以后发布的{text}，限2026年之前发布的文件", mode=RetrievalMode.HYBRID
+    )
+    for hits in (trace.bm25_results, trace.vector_results, trace.final_results):
+        assert {hit.chunk_id for hit in hits} == {"start", "end"}

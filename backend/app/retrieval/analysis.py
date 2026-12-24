@@ -16,6 +16,11 @@ class RetrievalQueryAnalysis:
 
 
 class RetrievalQueryAnalyzer:
+    # Only interpret the additional 年 form as a metadata bound when the
+    # question qualifies publication, not application or effective dates.
+    _publication_year = re.compile(
+        r"(?<![\d.])(20\d{2})\s*年(?=\s*(?:之后|以后|之前|以前)\s*发布的)"
+    )
     _after_year = re.compile(
         r"(?:(?:after|since|晚于)\s*(20\d{2})|(20\d{2})\s*(?:之后|以来|以后))",
         re.I,
@@ -53,10 +58,11 @@ class RetrievalQueryAnalyzer:
 
     def _infer_filters(self, query: str) -> dict[str, Any]:
         filters: dict[str, Any] = {}
-        if match := self._after_year.search(query):
+        year_query = self._publication_year.sub(r"\1", query)
+        if match := self._after_year.search(year_query):
             year = next(group for group in match.groups() if group is not None)
             filters["publish_date_gte"] = date(int(year) + 1, 1, 1).isoformat()
-        if match := self._before_year.search(query):
+        if match := self._before_year.search(year_query):
             year = next(group for group in match.groups() if group is not None)
             filters["publish_date_lte"] = date(int(year) - 1, 12, 31).isoformat()
         lowered = query.lower()
