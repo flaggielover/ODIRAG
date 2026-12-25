@@ -120,7 +120,7 @@ class Predicate:
             return
         kind = self._kind(clause, verb)
         touches = _touches(whole)
-        if self.asks_day and w.ELSEWHERE.match(clause):
+        if self.asks_day and w.ELSEWHERE.match(clause) and not w.BY_THIS.search(clause):
             self.unread = True
         elif kind == "part" or self.only_part:
             self._part_of_it(whole, touches, named=kind == "part")
@@ -142,6 +142,9 @@ class Predicate:
             if self.past and self.days:  # 此前误为D, 现予更正
                 self.former, self.past = self.days[-1], False
                 self.days.clear()
+            self.moved = True
+            return True
+        if w.UNREADY.match(clause):
             self.moved = True
             return True
         if w.ANNOUNCES.match(clause):
@@ -233,6 +236,8 @@ class Predicate:
         """现将该日期调整为D, or 时间为D, where only the day of the policy can be meant."""
 
         if self.carried and self.previous is not None and w.THAT_DAY.match(clause):
+            return True
+        if self.asks_day and w.BY_THIS.search(clause):
             return True
         before = self.previous.says if self.carried and self.previous is not None else None
         stated = (self.moved or before is Says.MOVED) and not self.days and not self.elsewhere
@@ -417,7 +422,7 @@ def concerns(clause: str) -> str:
     clause = w.OWN_CLAUSE.sub("", clause)
     first = w.CUE.search(clause)
     lead = clause[: first.start()] if first else clause
-    if w.PART.search(lead):
+    if _is_part(lead, clause):
         return "part"
     lead = without_adverbs(w.WHOLE_AREA.sub("", lead))
     lead = w.CAUSE.sub("", lead)
@@ -435,6 +440,10 @@ def concerns(clause: str) -> str:
     # 《A》…的施行日期推迟至D is unknown when nothing else is named that it could be of
     ours = lead.endswith("的") and not _is_thing(lead[:-1]) and changes(clause)
     return _lead_kind(lead, named) if not ours else "unknown"
+
+
+def _is_part(lead: str, clause: str) -> bool:
+    return bool(w.PART.search(lead) or w.PART_NAMED.match(clause))
 
 
 def _lead_kind(lead: str, named: bool) -> str:

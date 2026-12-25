@@ -31,6 +31,7 @@ _DATE = re.compile(_WRITTEN_DATE)
 _OPEN, _CLOSE = "《〈<", "》〉>"
 _SHORT = re.compile(r"以下(?:简称|统称|称)(?:为)?[《“\"]?([^》”\"，,）)]{2,20})")
 _SELF = re.compile(rf"本(?:实施)?(?P<genre>{GENRE})")
+_MOVING = re.compile(r"延期|延迟|延后|推迟|推后|顺延|暂缓|提前|调整")
 _PRONOUN = re.compile(rf"(?:该|此|这一|上述|前述|以上|两[个份部项]?)(?P<genre>{GENRE}|文件)")
 _ATTACHED = re.compile(rf"(?:所附|印发)的?{GENRE}")  # 甲发2024年3号文件所附细则
 _NAMED_NEXT = re.compile(r"[^。；\n]*[：:（(]\s*《")  # 上述两个文件(《A》《B》)
@@ -212,6 +213,7 @@ class _Names:
         self.subject = Mention(title_key(ctx.subject), is_self=True)
         self.short: dict[str, Mention] = {}
         self.recent: list[Mention] = []  # the policies of the last unit that named any
+        self.moving = False  # whether that unit puts them off
         self.listed = False  # whether that unit was a line of a list
 
     def read(self, start: int, end: int) -> Unit:
@@ -254,7 +256,8 @@ class _Names:
             attached = _ATTACHED.match(raw, stop)
             return attached.end() if attached else stop
         if (word := _SELF.match(raw, at)) and self._own(word.group("genre")):
-            shape.append(_mark(unit.mentions, self.subject, FIRST_MENTION))
+            name = self._put_off(raw, at, word.group("genre")) or self.subject
+            shape.append(_mark(unit.mentions, name, FIRST_MENTION))
             return word.end()
         if word := _PRONOUN.match(raw, at):
             named = _NAMED_NEXT.match(raw, word.end())
@@ -265,6 +268,15 @@ class _Names:
 
     def _own(self, genre: str) -> bool:
         return genre in self.subject.title[-6:] or not re.search(GENRE, self.subject.title[-6:])
+
+    def _put_off(self, raw: str, at: int, genre: str) -> Mention | None:
+        """《A》延期施行。延期后, 本办法自D起施行: in a notice, 本办法 is the one put off."""
+
+        quoted = raw[:at].rstrip()[-1:] in {"“", '"', "：", ":"}
+        if quoted or genre in self.subject.title[-6:] or not self.moving:
+            return None
+        meant = [name for name in self.recent if name.title.endswith(genre) and not name.act]
+        return meant[0] if len(meant) == 1 else None
 
     def _quoted(self, raw: str, at: int, stop: int, unit: Unit, shape: list[str]) -> int:
         title = title_key(raw[at + 1 : stop])
@@ -325,6 +337,7 @@ class _Names:
             rf"(?:[\d一二三四五六七八九十]+[.．、]|[（(].{{1,3}}[）)])?{M}[；;。，,、]?", unit.shape
         )
         self.recent = [*self.recent, *names] if line and self.listed else names
+        self.moving = _MOVING.search(unit.shape) is not None
         self.listed = line is not None
 
 

@@ -203,7 +203,10 @@ class Sentence:
             if found:
                 found[-1].clauses.append(STOP)
         elif found:
-            found[-1].clauses.append(clause)
+            clauses = found[-1].clauses
+            if STOP in clauses and w.RESUMES.match(clause):
+                del clauses[clauses.index(STOP) :]
+            clauses.append(clause)
         elif self.basis and w.ITS.search(clause):  # 为保证《A》施行, 将其施行日期推迟
             found.append(Subject(self.basis, "", [clause.replace("其", "", 1)]))
         elif topic and not self.unit.mentions:
@@ -318,7 +321,7 @@ class Sentence:
             return False
         return item.says is Says.PART or any(
             pattern.search(self.shape)
-            for pattern in (re.compile(D), w.LEFT_OPEN, w.NOT_YET, w.LIST_AHEAD)
+            for pattern in (re.compile(D), w.LEFT_OPEN, w.NOT_YET, w.LIST_AHEAD, w.DAY_DROPPED)
         )
 
     def _of_its_own(self, item: Statement) -> bool:

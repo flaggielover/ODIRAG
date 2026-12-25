@@ -198,7 +198,7 @@ def _date_of(record: PolicyRecord) -> date | None:
 
 
 _REGION = re.compile(
-    r"(?P<r>(?:[一-鿿]{2,8}?|[^\W\d省市县区州全本各我该])(?:自治区|自治州|特别行政区|省|市|县|区|州|盟|旗))"
+    r"(?!城市(?:管理|综合|建设|规划|更新|运行|公用|发展|执法))(?P<r>(?:[一-鿿]{2,8}?|[^\W\d省市县区州全本各我该])(?:自治区|自治州|特别行政区|省|市|县|区|州|盟|旗))"
 )
 
 
@@ -219,7 +219,8 @@ def region_in(name: str | None) -> str | None:
 
 
 _LABELLED_NUMBER = re.compile(
-    rf"(?:(?:文号|发文字号)[:：\s]*|^\s*)(?P<n>{DOCUMENT_NUMBER.pattern})(?=\s|$)", re.M
+    rf"(?:(?:文号|发文字号)[:：\s]*|^\s*[（(]?)(?P<n>{DOCUMENT_NUMBER.pattern})(?=[）)]?\s*$|\s)",
+    re.M,
 )
 
 
