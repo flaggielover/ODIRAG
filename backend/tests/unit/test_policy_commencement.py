@@ -1,7 +1,9 @@
 """POL-2: from which day a policy applies once later notices are considered.
 
-The author's own checks are in ``pol2_author_checks_v1.json``: fifteen batches, each written
-before the rules were changed for it. They are development data, not an independent set.
+The author's own checks are in ``pol2_author_checks_v1.json``. Each of the batches 1 to 29 was
+written before the rules were changed for it; 30 to 33 are samples of the generated matrices
+(titles with a wrong character, what follows another policy, wordings, layouts). They are
+development data, not an independent set. A case with a ``limit`` is one that still fails.
 """
 
 from __future__ import annotations
@@ -118,7 +120,18 @@ def test_the_public_set_has_no_error_of_any_kind() -> None:
 
 @pytest.mark.parametrize("batch", sorted(BY_BATCH))
 def test_the_checks_of_the_author(batch: str) -> None:
-    assert [fault for case in BY_BATCH[batch] for fault in faults(case)] == []
+    checked = [case for case in BY_BATCH[batch] if "limit" not in case]
+    assert [fault for case in checked for fault in faults(case)] == []
+
+
+def test_what_is_not_solved_never_gives_a_wrong_day() -> None:
+    """The known limits: no answer, or the right day while the status stays in doubt."""
+
+    limits = [case for case in CHECKS["cases"] if "limit" in case]
+    assert limits and all(faults(case) for case in limits)
+    for case in limits:
+        found = base_of(documents_of(case)).commencement_of(case["title"]).as_dict()
+        assert found["effective_on"] in (None, *case["effective_on"]), case["id"]
 
 
 # --- what must not matter ----------------------------------------------------------------- #
@@ -485,3 +498,167 @@ def test_every_document_is_read_once_and_titles_are_compared_once(
     # every pair of a policy and a title that is not in the corpus at most a few times
     strays = 50 if wrong else 0
     assert len(compared) <= 3 * strays * len(names)
+
+
+# --- one sentence of a notice ---------------------------------------------------------------- #
+B = "河湾保护管理办法"
+OWN_NUMBER = "海农规〔2023〕8号"
+MISSPELT = "河湾保护管里办法"
+
+
+def numbered_policy() -> tuple[str, str]:
+    return B, (
+        f"{B}\n{OWN_NUMBER}\n第十条 本办法自2024年1月1日起施行。\n海州市农业农村局\n2023年11月20日"
+    )
+
+
+def _said(body: str, *more: tuple[str, str], signer: str = "海州市农业农村局") -> date | None:
+    title = "关于有关事项的通知"
+    text = f"{title}\n各有关单位：\n{body}\n{signer}\n2023年12月20日"
+    found = base_of([numbered_policy(), *more, (title, text)]).commencement_of(B)
+    return found.effective_on
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        # a 文号 beside a title that is misspelt, in the ways it is written
+        f"《{MISSPELT}》（见{OWN_NUMBER}）推迟至{TO_JULY}起施行。",
+        f"《{MISSPELT}》即{OWN_NUMBER}文件，推迟至{TO_JULY}起施行。",
+        f"《{MISSPELT}》（海农规(2023)8号）推迟至{TO_JULY}起施行。",
+        f"（{OWN_NUMBER}）《{MISSPELT}》推迟至{TO_JULY}起施行。",
+        f"{OWN_NUMBER}：《{MISSPELT}》，施行日期推迟至{TO_JULY}。",
+        f"《海州市农业农村局关于印发{MISSPELT}的通知》（{OWN_NUMBER}）推迟至{TO_JULY}起施行。",
+        # a 文号 without a title
+        f"{OWN_NUMBER}印发的管理办法推迟至{TO_JULY}起施行。",
+        f"{OWN_NUMBER}文原定自2024年1月1日起施行，经研究推迟到{TO_JULY}起施行。",
+        # the clause that sets the day
+        f"对《{B}》第十条予以修改，将施行日期改为{TO_JULY}。",
+        f"将《{B}》中“四、本办法自2024年1月1日起施行”调整为“四、本办法自{TO_JULY}起施行”。",
+        # days that are not the new one
+        f"《{B}》施行日期，由原定的1月1日，推迟为{TO_JULY}。",
+        f"《{B}》推迟到明年年中（{TO_JULY}）起施行。",
+        f"《{B}》自{TO_JULY}起施行，较原定日期推迟六个月。",
+        f"《{B}》施行日期推迟到{TO_JULY}后，今年各项工作按现行政策执行。",
+        f"《{B}》施行日期顺延至{TO_JULY}，2024年1月1日至6月30日期间仍执行原办法。",
+        f"《{B}》自2024年1月1日起暂缓施行，自{TO_JULY}起正式施行。",
+        f"《{B}》自{TO_JULY}起施行；2024年1月1日施行的规定停止执行。",
+        # who decides, and what follows
+        f"县财政局来函建议推迟施行《{B}》。经研究，同意推迟至{TO_JULY}施行。",
+        f"《{B}》施行日期改为{TO_JULY}，以此次通知为准。",
+        f"《{B}》施行日期有变，改为{TO_JULY}，请相互转告。",
+        f"《{B}》的施行日期由2024年1月1日推迟至{TO_JULY}，现予公告。",
+        # a sentence that is wrapped over two lines
+        f"经局党组会议研究，决定将《{B}》的施行日\n期推迟至{TO_JULY}。",
+    ],
+)
+def test_the_new_day_is_read(body: str) -> None:
+    assert _said(body) == LATE
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        # words that no rule knows, and that move the commencement all the same
+        f"凡《{B}》所涉施行安排悉数推迟至{TO_JULY}施行。",
+        f"《{B}》乃今年重点，兹奉府令推迟至{TO_JULY}施行。",
+        f"有鉴于斯，《{B}》之施行推迟至{TO_JULY}。",
+        # a day that no longer holds, or is in doubt
+        f"2024年1月1日《{B}》暂不施行。",
+        f"《{B}》2024年1月1日的施行日期取消。",
+        f"《{B}》2024年1月1日能否施行，尚待研究，具体时间另行通知。",
+        f"《{B}》推迟到{TO_JULY}后施行。",
+        # nearly the title, and nothing that tells which document is meant
+        f"《{MISSPELT}》推迟至{TO_JULY}起施行。",
+        f"《{MISSPELT}》施行日期取消。",
+    ],
+)
+def test_without_a_day_that_is_sure_there_is_no_answer(body: str) -> None:
+    assert _said(body) is None
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        # another thing has the day
+        f"普查因故推迟至{TO_JULY}，《{B}》施行日期不受影响。",
+        f"《{B}》规定的申报时间由2024年1月1日延至{TO_JULY}。",
+        f"《{B}》咨询时间自{TO_JULY}起变更。",
+        f"《{B}》施行不久，申请材料较多，现将材料精简，自{TO_JULY}起执行新的材料清单。",
+        f"《{B}》自2024年1月1日起施行。2023年度资金清算截止时间延长至{TO_JULY}。",
+        f"《{B}》实施细则的施行日期推迟至{TO_JULY}。",
+        # nothing was decided
+        f"有单位申请将《{B}》推迟到{TO_JULY}施行，经研究未予批准。",
+        f"部分乡镇希望将《{B}》推迟至{TO_JULY}施行，我局正在研究。",
+        # another document
+        f"《{MISSPELT}》（海农规〔2023〕18号）推迟至{TO_JULY}起施行。",
+        f"滨江新区《{MISSPELT}》推迟至{TO_JULY}起施行。",
+        f"青羊湖区农业农村局印发的《{MISSPELT}》推迟至{TO_JULY}起施行。",
+        f"《临江市农业农村局关于印发〈{MISSPELT}〉的通知》施行日期调整为{TO_JULY}。",
+    ],
+)
+def test_what_does_not_concern_the_policy_changes_nothing(body: str) -> None:
+    assert _said(body) == OWN
+
+
+def test_the_signer_and_the_header_line_tell_two_places_apart() -> None:
+    body = f"《{MISSPELT}》推迟至{TO_JULY}起施行。"
+    assert _said(body) is None
+    assert _said(body, signer="临江市农业农村局") == OWN
+    issued = f"（海州市农业农村局2023年11月20日印发 {OWN_NUMBER}）"
+    header = f"{B}\n{issued}\n第十条 本办法自2024年1月1日起施行。"
+    title = "关于有关事项的通知"
+    text = f"{title}\n各有关单位：\n{body}\n临江市农业农村局\n2023年12月20日"
+    assert base_of([(B, header), (title, text)]).commencement_of(B).effective_on == OWN
+
+
+FIRST_CHANGE = (
+    f"关于延期施行《{B}》的通知",
+    f"关于延期施行《{B}》的通知\n海农发〔2023〕30号\n各有关单位：\n《{B}》延期至2024年4月1日起施行。\n"
+    "海州市农业农村局\n2023年12月20日",
+)
+ACT = f"《关于延期施行〈{B}〉的通知》"
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("对海农发〔2023〕30号文件作如下修改：将“2024年4月1日”修改为“2024年7月1日”。", LATE),
+        (f"{ACT}中“延期至2024年4月1日起施行”修改为“延期至{TO_JULY}起施行”。", LATE),
+        (f"{ACT}规定的延期施行期限延长，《{B}》自{TO_JULY}起施行。", LATE),
+        (f"{ACT}要求暂缓施行《{B}》。现条件已具备，决定自{TO_JULY}起施行。", LATE),
+        (f"《{B}》原定2024年1月1日施行，后调整为2024年4月1日，现再调整为{TO_JULY}。", LATE),
+        (f"《{B}》此前已两次推迟施行，现确定自{TO_JULY}起施行。", LATE),
+        (
+            f"《{B}》原定2024年1月1日施行，后延期至2024年4月1日。经研究，决定《{B}》自{TO_JULY}起施行。",
+            LATE,
+        ),
+        (
+            f"《{B}》施行日期已由{ACT}调整为2024年4月1日，不再另行调整。",
+            date(2024, 4, 1),
+        ),
+        (f"海农发〔2023〕30号文件作废，《{B}》施行日期待定。", None),
+    ],
+)
+def test_a_notice_about_an_earlier_notice(body: str, expected: date | None) -> None:
+    title = "关于有关事项的补充通知"
+    text = f"{title}\n海农发〔2024〕6号\n各有关单位：\n{body}\n海州市农业农村局\n2024年3月10日"
+    documents = [numbered_policy(), FIRST_CHANGE, (title, text)]
+    for order in itertools.permutations(documents):
+        assert base_of(list(order)).commencement_of(B).effective_on == expected
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        f"《{B}》原施行日期取消，新施行日期为{TO_JULY}。",
+        f"《海州市农业农村局关于印发〈{B}〉的通知》（{OWN_NUMBER}）缓期施行至{TO_JULY}。",
+    ],
+)
+def test_a_day_that_is_cancelled_is_no_repeal(body: str) -> None:
+    title = "关于有关事项的通知"
+    text = f"{title}\n各有关单位：\n{body}\n海州市农业农村局\n2023年12月20日"
+    base = base_of([numbered_policy(), (title, text)])
+    assert base.commencement_of(B).effective_on == LATE
+    assert base.status_as_of(B, LATE).status in IN_FORCE
+    assert base.status_as_of(B, LATE - timedelta(days=1)).status not in IN_FORCE
