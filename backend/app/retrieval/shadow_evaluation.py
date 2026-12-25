@@ -25,7 +25,8 @@ LIMITS = (5, 10, 15)
 
 
 class _BudgetedChannels(EngineSearchBackend):
-    def __init__(self, engine: RetrievalEngine, fanout: int):
+    def __init__(self, engine: RetrievalEngine, fanout: int, deadline: float | None = None):
+        self.deadline = deadline
         # search() takes max(configured depth, requested k). Narrow an isolated
         # engine rather than slicing after the provider has already done the work.
         self.depth = POOL // fanout
@@ -39,9 +40,16 @@ class _BudgetedChannels(EngineSearchBackend):
         isolated.recorder = None
         super().__init__(isolated)
 
+    def check_deadline(self) -> None:
+        # Synchronous analysis and fusion can finish after expiry without
+        # yielding to the event loop's scheduled cancellation.
+        if self.deadline is not None and asyncio.get_running_loop().time() >= self.deadline:
+            raise TimeoutError
+
     async def search(
         self, query: str, *, top_k: int, filters: dict[str, Any] | None = None
     ) -> dict[str, list[RetrievalHit]]:
+        self.check_deadline()
         if (self.calls + 1) * self.depth > POOL:
             raise ValueError("candidate budget exhausted")
         self.calls += 1
@@ -119,8 +127,9 @@ async def measure(
     """One shadow sample. Failures remain visible and cannot count as successful trials."""
     if not required or final_k not in LIMITS or not 1 <= budget_ms <= 400:
         raise ValueError("need evidence ids, supported k and 1..400 ms")
-    plan = engine.analyzer.analyze(query, filters)
-    channels = _BudgetedChannels(engine, 3 if adaptive else 1)
+    started = perf_counter()
+    deadline = asyncio.get_running_loop().time() + budget_ms / 1000
+    channels = _BudgetedChannels(engine, 3 if adaptive else 1, deadline)
     strategy = _policy(channels, adaptive, budget_ms)
     hits: list[RetrievalHit] = []
     pool: list[RetrievalHit] = []
@@ -128,15 +137,18 @@ async def measure(
     degraded = True
     scored = False
     reranked = 0
-    started = perf_counter()
     try:
-        async with asyncio.timeout(budget_ms / 1000):
+        async with asyncio.timeout_at(deadline):
+            channels.check_deadline()
+            plan = engine.analyzer.analyze(query, filters)
+            channels.check_deadline()
             result = await strategy.retrieve(plan.normalized_query, filters=plan.applied_filters)
             termination = result.trace["termination"]
             reason = termination["reason"]
             pool = list(result.hits)
             usable = _usable(termination)
             if pool and usable:
+                channels.check_deadline()
                 reranked = len(pool)
                 hits, cost = await _rerank(engine, plan.normalized_query, pool, final_k)
             degraded = termination["degraded"]
