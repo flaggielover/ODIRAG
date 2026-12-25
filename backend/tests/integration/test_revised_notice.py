@@ -125,6 +125,9 @@ async def test_amount_evidence_diff(app, client, auth_headers, change):
         "规定的申报期限延后至2024年9月30日。",
         "的申请截止日期为2024年9月30日。",
         "申请截止时间现为2024年9月30日。",
+        "规定的申请截止日期，现延长至2024年9月30日。",
+        "第五条申报期限，由2024年3月31日延至2024年9月30日。",
+        "申请截止时间，经研究决定，调整为2024年9月30日。",
     ],
 )
 async def test_deadline_evidence_diff(app, client, auth_headers, change):
@@ -172,6 +175,8 @@ async def test_execution_evidence_diff(app, client, auth_headers):
         (date(2022, 1, 1), "的补助标准由3万元调整为5万元。"),
         (date(2024, 2, 1), "的补助标准调整为8万元的说法不属实。"),
         (date(2024, 2, 1), "的补助标准拟调整为8万元。"),
+        (date(2024, 2, 1), "第三条补助标准调整至8万元，该说法不属实。"),
+        (date(2024, 2, 1), "的补助标准提高到8万元，系谣言。"),
         (date(2024, 2, 1), "的申请截止日期延长至2024年9月30日。"),
     ],
 )

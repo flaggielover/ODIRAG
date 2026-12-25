@@ -28,6 +28,13 @@ _OTHER_TOPIC = re.compile(r"申请|受理|申报|培训|项目|对象|范围|条
 _HISTORY = re.compile(r"(?:调整|变更|修订|修改)前")
 
 
+# Only a stand-alone denial can retract the immediately preceding claim.
+# "Other terms remain unchanged" and denials about other topics must not.
+_RETRACTION = re.compile(
+    r"(?:(?:该|此|这一|上述)?(?:说法|消息|传言|表述|信息))?(?:并)?(?:不属实|失实|不实|(?:系|是|纯属)谣言)"
+)
+
+
 def _published(hit: RetrievalHit) -> date | None:
     try:
         return date.fromisoformat(str(hit.metadata.get("publish_date"))[:10])
@@ -41,6 +48,39 @@ def _relevant(fact: RetrievalHit, notice: RetrievalHit) -> bool:
     old, new = _published(fact), _published(notice)
     # Tied or unknown publication order cannot justify ignoring a conflict.
     return old is None or new is None or old <= new
+
+
+# Only a predicate without its own subject may borrow the preceding field.
+_CONNECTIVE = re.compile(r"(?:经(?:研究|审议|讨论)(?:决定|同意)?|决定|现决定)")
+_ADVERBIAL = re.compile(r"(?:现|后|再|已|将|决定|统一|一律|现决定|现将|由|从|自)?")
+
+
+def _continuation(clause: str) -> bool:
+    change = _CHANGE.search(clause)
+    if not change:
+        return False
+    prefix = _DATE.sub("", clause[: change.start()], count=1)
+    return bool(_ADVERBIAL.fullmatch(prefix))
+
+
+def _claims(body: str) -> Iterator[str]:
+    """Keep an application subject across commas, never across a new topic."""
+    clauses = [part for part in re.split("[，,]", body) if part]
+    subject = ""
+    for i, clause in enumerate(clauses):
+        following = clauses[i + 1] if i + 1 < len(clauses) else ""
+        if _UNASSERTED.search(clause) or _RETRACTION.fullmatch(following):
+            subject = ""
+            continue
+        application = _APPLICATION.search(clause)
+        if application:
+            subject = application[0]
+        elif subject and not _CONNECTIVE.fullmatch(clause):
+            # Carry only the field name, never an earlier date or amount.
+            if _continuation(clause):
+                clause = subject + clause
+            subject = ""
+        yield clause
 
 
 def _statements(content: str, title: str) -> Iterator[str]:
@@ -57,9 +97,7 @@ def _statements(content: str, title: str) -> Iterator[str]:
         if before.endswith("《") and not rest.startswith("》"):
             continue
         body = rest.removeprefix("》").partition("《")[0]
-        for clause in re.split("[，,]", body):
-            if clause and not _UNASSERTED.search(clause):
-                yield clause
+        yield from _claims(body)
 
 
 def _money(text: str) -> list[Decimal]:

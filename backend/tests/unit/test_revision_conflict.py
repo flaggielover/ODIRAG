@@ -78,3 +78,26 @@ def test_other_values_in_source_cannot_justify_the_old_answer(body, update):
     assert revised_fact(
         TITLE + ("申请截止日期是哪天" if "截止" in update else "补助金额是多少"), [fact], [notice]
     )
+
+
+@pytest.mark.parametrize(
+    "update,expected",
+    [
+        ("申请截止时间，经研究决定，延长至2024年9月30日。", True),
+        ("申报期限为2024年3月31日，后延长至2024年9月30日。", True),
+        ("申请截止日，调整到2024年9月30日，这一消息不属实。", False),
+        ("申请截止日不变，培训时间延长至2024年9月30日。", False),
+        ("申请截止日期为2024年3月31日，培训延期到2024年9月30日。", False),
+        ("申请截止时间，培训安排，延长至2024年9月30日。", False),
+        ("申请截止日期为2024年3月31日，交付日期延长至2024年9月30日。", False),
+        ("申请截止时间，交付日期，延长至2024年9月30日。", False),
+        ("申请截止日期，拟延至2024年9月30日。", False),
+        ("申请截止日期由3月调整至9月，补助提高的消息不属实。", True),
+        ("申请截止日期，延长至2024年9月30日，其他要求不变。", True),
+        ("申请截止日期，《乙市办法》延长至2024年9月30日。", False),
+    ],
+)
+def test_deadline_scope_across_clauses(update, expected):
+    fact = RetrievalHit("c", "d", "申请截止日期为2024年3月31日。", TITLE, "", 1.0)
+    notice = RetrievalHit("n", "u", f"《{TITLE}》{update}", "新通知", "", 1.0)
+    assert revised_fact(TITLE + "申请截止日期是哪天", [fact], [notice]) is expected
