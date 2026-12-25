@@ -29,6 +29,14 @@ class RetrievalQueryAnalyzer:
         r"(?:(?:before|截至|早于)\s*(20\d{2})|(20\d{2})\s*(?:之前|以前))",
         re.I,
     )
+    # A date identifying a policy does not constrain its later notices.
+    # Preserve explicit metadata supplied by the caller in analyze().
+    _unsafe_window = re.compile(
+        r"[《》〈〉]|施行|生效|实施|有效|失效|废止|废除|延期|改期|撤销|推迟|暂缓|"
+        r"不|别列|排除|剔除|除了|以外|除去|无须|无需|"
+        r"\b(?:not|except|exclude|repeal|effective)\b",
+        re.I,
+    )
     _regions = (
         ("四川", "四川省"),
         ("北京", "北京"),
@@ -57,20 +65,33 @@ class RetrievalQueryAnalyzer:
         return RetrievalQueryAnalysis(query, normalized, terms, inferred, applied)
 
     def _infer_filters(self, query: str) -> dict[str, Any]:
-        filters: dict[str, Any] = {}
-        year_query = self._publication_year.sub(r"\1", query)
-        if match := self._after_year.search(year_query):
-            year = next(group for group in match.groups() if group is not None)
-            filters["publish_date_gte"] = date(int(year) + 1, 1, 1).isoformat()
-        if match := self._before_year.search(year_query):
-            year = next(group for group in match.groups() if group is not None)
-            filters["publish_date_lte"] = date(int(year) - 1, 12, 31).isoformat()
+        filters = self._publication_filters(query)
         lowered = query.lower()
         for alias, canonical in self._regions:
             if alias in lowered:
                 filters["region"] = canonical
                 break
         return filters
+
+    def _publication_filters(self, query: str) -> dict[str, Any]:
+        if self._unsafe_window.search(query):
+            return {}
+        text = self._publication_year.sub(r"\1", query)
+        lower = self._after_year.findall(text)
+        upper = self._before_year.findall(text)
+        if len(lower) > 1 or len(upper) > 1:
+            return {}
+        start = int("".join(lower[0])) + 1 if lower else None
+        end = int("".join(upper[0])) - 1 if upper else None
+        # Only combine two bounds when the user explicitly limits one list.
+        if start and end and (start > end or not re.search(r"[,，]\s*限\s*20\d{2}", text)):
+            return {}
+        bounds = {}
+        if start:
+            bounds["publish_date_gte"] = date(start, 1, 1).isoformat()
+        if end:
+            bounds["publish_date_lte"] = date(end, 12, 31).isoformat()
+        return bounds
 
 
 def _terms(text: str) -> list[str]:

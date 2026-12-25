@@ -1,0 +1,106 @@
+"""Publication metadata must not hide notices affecting the named policy."""
+
+from datetime import date
+
+import pytest
+
+from app.models import Document, Source
+from app.retrieval.analysis import RetrievalQueryAnalyzer
+
+TITLE = "甲市老旧渔船更新补助办法"
+OLD = "2024年1月1日"
+
+
+@pytest.mark.parametrize("year", ["2024", "2024年"])
+@pytest.mark.parametrize(
+    "question",
+    [
+        "之前发布的《{}》自什么时候起施行？",
+        "以前发布的《{}》施行日期是哪天？",
+        "之前发布的《{}》何时施行？",
+    ],
+)
+@pytest.mark.parametrize(
+    "change",
+    [
+        "延期至2024年7月1日施行",
+        "推迟至2024年7月1日施行",
+        "的施行日期调整为2024年7月1日",
+        "自即日起废止",
+    ],
+)
+async def test_later_notice_prevents_obsolete_answer(
+    app, client, auth_headers, year, question, change
+):
+    async with app.state.database.session_factory() as session:
+        source = Source(
+            source_key="notices",
+            name="市政府",
+            domain="example.gov",
+            homepage_url="https://example.gov",
+        )
+        for i, (name, when, body) in enumerate(
+            [
+                (TITLE, date(2023, 12, 1), f"本办法自{OLD}起施行。"),
+                ("关于调整有关工作的通知", date(2024, 3, 1), f"《{TITLE}》{change}。"),
+            ]
+        ):
+            doc = Document(
+                document_id=f"record-{i}",
+                title=name,
+                source=source,
+                content=body,
+                source_url=f"https://example.gov/{i}",
+                publish_date=when,
+                final_status="approved",
+            )
+            session.add(doc)
+            await session.commit()
+            response = await client.post(f"/api/documents/{doc.id}/reindex", headers=auth_headers)
+            response.raise_for_status()
+    query = year + question.format(TITLE)
+    response = await client.post("/api/chat", headers=auth_headers, json={"query": query})
+    response.raise_for_status()
+    result = response.json()
+    assert result["refusal"] and OLD not in result["answer"] and not result["citations"], result[
+        "answer"
+    ]
+    assert "conflicting_evidence" in result["refusal_reasons"]
+    trace = (
+        await client.get("/api/chat/traces/" + result["trace_id"], headers=auth_headers)
+    ).json()
+    for channel in ("bm25_results_json", "vector_results_json"):
+        assert {h["document_id"] for h in trace[channel]} == {"record-0", "record-1"}
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "不要2024年以后发布的文件",
+        "排除2024之前发布的办法",
+        "《2020年之前发布的文件清理目录》",
+        "2020年之前发布的《甲办法》有没有被2024年以后发布的公告废止",
+        "2020年之前发布的政策和2024年以后发布的通知",
+        "2022年之前发布的政策还有效吗",
+        "2022年前发布的政策是否失效",
+        "2020年之前发布的文件在2026年以后发布的公告中是否被撤销",
+    ],
+)
+def test_no_inferred_year_restriction_on_ambiguous_queries(query):
+    explicit = {"publish_date_gte": "2018-05-01"}
+    result = RetrievalQueryAnalyzer().analyze(query, explicit)
+    assert result.inferred_filters == {}
+    assert result.applied_filters == explicit
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "2021年以后发布的政策和2024年之前发布的通知",
+        "2021年以后发布的限额和2024年之前发布的通知",
+        "2021年之前发布的政策，限2024年以后发布的文件",
+        "2021年之后发布的和2023年之后发布的文件",
+    ],
+)
+def test_distinct_or_impossible_windows_are_not_combined(query):
+    assert not RetrievalQueryAnalyzer().analyze(query).inferred_filters
