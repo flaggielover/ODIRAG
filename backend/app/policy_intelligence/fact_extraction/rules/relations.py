@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 from app.policy_intelligence.fact_extraction.candidates import Candidate, FactView
 from app.policy_intelligence.fact_extraction.context import ExtractionContext
@@ -12,10 +12,13 @@ from app.policy_intelligence.fact_extraction.patterns import (
     _BASED_ON,
     _BASIS,
     _NUMBER,
-    _REPEAL,
     _REVISES,
     _TRANSITION,
     _VERSION,
+)
+from app.policy_intelligence.fact_extraction.rules.repeal_statements import (
+    RepealStatement,
+    repeal_statements,
 )
 from app.policy_intelligence.fact_extraction.rules.repeals import exceptions, repeal_timing
 from app.policy_intelligence.fact_extraction.values import normalize_title
@@ -28,7 +31,6 @@ from app.policy_intelligence.models import (
 )
 
 _PATTERNS = (
-    (RelationKind.REPEALS, _REPEAL),
     (RelationKind.BASED_ON, _BASED_ON),
     (RelationKind.REVISES, _REVISES),
     (RelationKind.LEGAL_BASIS, _BASIS),
@@ -66,7 +68,7 @@ def revised_version(ctx: ExtractionContext, facts: FactView) -> list[Candidate]:
 
     own = _own_number(facts)
     for match in _REVISES.finditer(ctx.text):
-        if _target_identity(ctx, RelationKind.REVISES, match, own) is None:
+        if _target_identity(ctx, RelationKind.REVISES, _named(match), own) is None:
             return [
                 Candidate(
                     "revised_version",
@@ -92,11 +94,10 @@ def relations(ctx: ExtractionContext, facts: FactView) -> list[PolicyRelation]:
 
     issuers = facts.get("issuers")
     names = () if issuers is None else tuple(issuers.value)
-    kept: dict[tuple[object, ...], PolicyRelation] = {}
+    same: dict[tuple[object, ...], list[PolicyRelation]] = {}
     for relation in _statements(ctx, facts):
-        key = relation_key(relation)
-        kept[key] = _merge(kept[key], relation) if key in kept else relation
-    return [replace(relation, issuers=names) for relation in kept.values()]
+        same.setdefault(relation_key(relation), []).append(relation)
+    return [replace(_merged(statements), issuers=names) for statements in same.values()]
 
 
 def _own_number(facts: FactView) -> str | None:
@@ -106,44 +107,63 @@ def _own_number(facts: FactView) -> str | None:
 
 def _statements(ctx: ExtractionContext, facts: FactView) -> Iterator[PolicyRelation]:
     own_number = _own_number(facts)
+    for statement in repeal_statements(ctx):
+        target = statement.target
+        named = _Named(target.title, _number_in(target.note), target.former)
+        identity = _target_identity(ctx, RelationKind.REPEALS, named, own_number)
+        if identity is not None:  # a policy does not repeal or rest on itself
+            yield _repeal(ctx, facts, statement, named, identity)
     for kind, pattern in _PATTERNS:
         for match in pattern.finditer(ctx.text):
-            identity = _target_identity(ctx, kind, match, own_number)
-            if identity is None:
-                continue  # a policy does not repeal or rest on itself
-            if kind is RelationKind.REPEALS:
-                yield _repeal(ctx, facts, match, identity)
-            else:
+            named = _named(match)
+            identity = _target_identity(ctx, kind, named, own_number)
+            if identity is not None:
                 yield PolicyRelation(
                     kind,
                     ctx.subject,
-                    match.group("t"),
-                    _target_number(match),
+                    named.title,
+                    named.number,
                     ctx.evidence(match),
                     target_identity=identity,
                 )
 
 
-def _merge(first: PolicyRelation, repeated: PolicyRelation) -> PolicyRelation:
-    corroborating = first.corroborating
-    if repeated.evidence not in {first.evidence, *corroborating}:
-        corroborating = (*corroborating, repeated.evidence)
+def _merged(statements: list[PolicyRelation]) -> PolicyRelation:
+    """The first of the statements that say the same, with what the others add."""
+
+    first = statements[0]
+    if len(statements) == 1:
+        return first
+    evidence = dict.fromkeys(item.evidence for item in statements)
     # the repeated statement's transition clauses and exceptions are kept as well
     return replace(
         first,
-        corroborating=corroborating,
-        transition=tuple(dict.fromkeys((*first.transition, *repeated.transition))),
-        exceptions=tuple(dict.fromkeys((*first.exceptions, *repeated.exceptions))),
+        corroborating=tuple(item for item in evidence if item != first.evidence),
+        transition=tuple(dict.fromkeys(x for item in statements for x in item.transition)),
+        exceptions=tuple(dict.fromkeys(x for item in statements for x in item.exceptions)),
     )
 
 
-def _target_number(match: re.Match[str]) -> str | None:
-    found = _NUMBER.search(match.groupdict().get("paren") or "")
+@dataclass(frozen=True, slots=True)
+class _Named:
+    """A document as a statement names it."""
+
+    title: str
+    number: str | None
+    former: bool = False  # "原《T》"
+
+
+def _number_in(note: str) -> str | None:
+    found = _NUMBER.search(note)
     return found.group(0) if found else None
 
 
+def _named(match: re.Match[str]) -> _Named:
+    return _Named(match.group("t"), _number_in(match.groupdict().get("paren") or ""))
+
+
 def _target_identity(
-    ctx: ExtractionContext, kind: RelationKind, match: re.Match[str], own_number: str | None
+    ctx: ExtractionContext, kind: RelationKind, named: _Named, own_number: str | None
 ) -> TargetIdentity | None:
     """How the target relates to the subject; None when it *is* the subject.
 
@@ -153,46 +173,49 @@ def _target_identity(
     applied to either by guess.
     """
 
-    if normalize_title(match.group("t")) not in ctx.mentions:
+    if normalize_title(named.title) not in ctx.mentions:
         return TargetIdentity.NAMED
-    target_key = document_number_key(_target_number(match))
+    target_key = document_number_key(named.number)
     if own_number is not None and target_key is not None:
         return TargetIdentity.DISTINCT_VERSION if target_key != own_number else None
     # "原《T》" names a former version explicitly, but not which one
-    if kind is RelationKind.REPEALS and (
-        own_number or target_key or match.group(0).startswith("原")
-    ):
+    if kind is RelationKind.REPEALS and (own_number or target_key or named.former):
         return TargetIdentity.UNRESOLVED
     return None
 
 
 def _repeal(
-    ctx: ExtractionContext, facts: FactView, match: re.Match[str], identity: TargetIdentity
+    ctx: ExtractionContext,
+    facts: FactView,
+    statement: RepealStatement,
+    named: _Named,
+    identity: TargetIdentity,
 ) -> PolicyRelation:
-    begin, finish = ctx.sentence_start(match.start()), ctx.sentence_end(match.end())
-    timing = repeal_timing(ctx, facts, match)
+    begin, finish = ctx.sentence_start(statement.anchor), ctx.sentence_end(statement.finish)
+    timing = repeal_timing(ctx, facts, statement)
     # transition clauses: the repeal sentence and the one after it
     transition = tuple(
         ctx.evidence(found)
         for found in _TRANSITION.finditer(ctx.text, begin, ctx.sentence_end(finish))
     )
-    parts = match.group("parts")
-    version = _VERSION.search(match.group("t"))
+    parts = statement.target.parts
+    version = _VERSION.search(named.title)
+    heading = () if statement.heading is None else (ctx.span(*statement.heading),)
     return PolicyRelation(
         RelationKind.REPEALS,
         ctx.subject,
-        match.group("t"),
-        _target_number(match),
-        ctx.evidence(match),
+        named.title,
+        named.number,
+        ctx.span(statement.start, statement.end),
         modality=timing.modality,
         scope=RepealScope.PARTIAL if parts else RepealScope.WHOLE,
-        parts=parts.strip() if parts else None,
+        parts=parts,
         effective_from=timing.day,
         condition=timing.condition,
         transition=transition,
         target_version=(version.group("v") or version.group("w")) if version else None,
         target_identity=identity,
-        exceptions=exceptions(ctx, match),
+        exceptions=exceptions(ctx, statement),
         effective_event=timing.event,
-        effective_evidence=timing.evidence,
+        effective_evidence=(*heading, *timing.evidence),
     )

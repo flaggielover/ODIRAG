@@ -90,6 +90,8 @@ STAGES: tuple[Stage, ...] = (
                 "expires_on_conflict",
                 "validity_window",
                 "validity_inconsistent",
+                "validity_unattributed",
+                "validity_extended",
             }
         ),
     ),

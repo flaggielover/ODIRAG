@@ -33,6 +33,7 @@ from enum import StrEnum
 from typing import Any
 
 from app.policy_intelligence.extraction import DOCUMENT_NUMBER, jurisdiction, normalize_title
+from app.policy_intelligence.fact_extraction.rules.validity import TERM_NOT_UNDERSTOOD
 from app.policy_intelligence.fact_extraction.values import (
     VALIDITY_MARGIN_DAYS,
     add_period_minus_one_day,
@@ -63,6 +64,8 @@ CORPUS_CAVEAT = f"本库未见废止或修改声明；{_INCOMPLETE}"
 # PI-2 (S6): the corpus does hold such statements; the notes before this one name them
 UNRESOLVED_CAVEAT = f"另有未能认定的废止声明，见上；{_INCOMPLETE}"
 DECLARED_CAVEAT = f"另有涉及本文件的废止或修改声明，见上；{_INCOMPLETE}"
+_WHOSE_TERM_NOTE = "文中载有一项期限，但无法确定属于本文件还是其他事物，未据此判断"
+_UNREAD_TERM_NOTE = "文中载有本文件的期限，但无法确认具体时长，未据此判断"
 _STILL_IN_FORCE = {"within_stated_validity", "effective_no_end_stated", "unknown"}
 
 
@@ -393,6 +396,7 @@ class PolicyKnowledgeBase:
                 )
 
         own = _own_status(record, as_of, notes, _caveat(incoming, unresolved))
+        own = _unless_extended(record, own)
         if unresolved and own.status.value in _STILL_IN_FORCE:
             return StatusAssessment(
                 record.subject,
@@ -426,9 +430,10 @@ class PolicyKnowledgeBase:
             outcome = self._repeal(record, source, relation, as_of, notes, unresolved)
             if outcome is not None:
                 return replace(outcome, evidence=(*outcome.evidence, *carved))
+            carved.append(relation.evidence)
             if relation.exceptions:
                 notes.append(_exception_note(_source_name(source, relation), relation))
-                carved.extend((relation.evidence, *relation.exceptions))
+                carved.extend(relation.exceptions)
         return None
 
     def _repeal(
@@ -451,8 +456,9 @@ class PolicyKnowledgeBase:
             unresolved.append(relation.evidence)
             return None
         if relation.scope is RepealScope.PARTIAL:
+            planned = "拟" if relation.modality is EffectModality.PROPOSED else ""
             notes.append(
-                f"{name}废止本文件的部分内容（{relation.parts}），其余部分的状态按本文件自身判断"
+                f"{name}{planned}废止本文件的部分内容（{relation.parts}），其余部分的状态按本文件自身判断"
             )
             return None
         if relation.modality is EffectModality.PROPOSED:
@@ -469,7 +475,7 @@ class PolicyKnowledgeBase:
         when, premises, basis = _repeal_date(relation, source_record)
         if when is None:
             notes.append(f"{name}{_unresolved_reason(relation)}")
-            unresolved.append(relation.evidence)
+            unresolved.extend((relation.evidence, *relation.effective_evidence))
             return None
         if as_of < when:
             notes.append(f"{name}声明废止本文件，自{when.isoformat()}起生效，晚于查询日期")
@@ -568,7 +574,7 @@ def _repeal_date(
     """The day a repeal takes effect, its premises and basis; None when it is not known."""
 
     undecided: tuple[None, tuple[Evidence, ...], FactStatus] = (None, (), FactStatus.UNKNOWN)
-    if relation.modality is EffectModality.REPORTED:
+    if relation.modality in {EffectModality.REPORTED, EffectModality.UNCLEAR}:
         return undecided
     # with the source's own 印发/发布/公布, possibly dated by another of its documents
     event = None if relation.effective_event is None else source.get(relation.effective_event)
@@ -587,6 +593,8 @@ def _repeal_date(
 def _unresolved_reason(relation: PolicyRelation) -> str:
     if relation.modality is EffectModality.REPORTED:
         return "转述本文件已被废止；转述不是废止文件本身，未据此认定"
+    if relation.modality is EffectModality.UNCLEAR:
+        return "有语句提到本文件不再有效，但对象、时间或语气无法确认，未据此认定"
     if relation.modality is EffectModality.CONDITIONAL:
         return f"声明在条件满足后废止本文件（{relation.condition}），条件是否满足未知"
     return "声明废止本文件，但未载明废止或施行日期，无法判断截至该日是否已废止"
@@ -661,8 +669,33 @@ def _own_status(
             effective.evidence + expires.evidence,
             tuple(notes) if expired else (*notes, caveat),
         )
+    return _without_stated_end(record, effective, as_of, notes, caveat)
+
+
+def _unless_extended(record: PolicyRecord, own: StatusAssessment) -> StatusAssessment:
+    """WP-POL (V2): a policy whose term was extended has not ended with its first term."""
+
+    extended = record.get("validity_extended")
+    if extended is None or own.status is not TemporalStatus.EXPIRED_PER_VALIDITY:
+        return own
+    return replace(
+        own,
+        status=TemporalStatus.UNKNOWN,
+        basis=FactStatus.UNKNOWN,
+        evidence=own.evidence + extended.evidence,
+        notes=(*own.notes, "原文另载明期限延长，延长后的届满日无法确认，未据此判断已到期"),
+    )
+
+
+def _without_stated_end(
+    record: PolicyRecord, effective: PolicyFact, as_of: date, notes: list[str], caveat: str
+) -> StatusAssessment:
+    """In effect, and no date is written on which the policy ends."""
+
     if (window := record.get("validity_window")) is not None:
         return _within_nominal_window(record.subject, window, as_of, notes, caveat)
+    if (term := record.get("validity_unattributed")) is not None:
+        return _term_of_unknown_holder(record.subject, effective, term, as_of, notes)
     return StatusAssessment(
         record.subject,
         as_of,
@@ -670,6 +703,21 @@ def _own_status(
         effective.status,
         effective.evidence,
         (*notes, "原文未载明有效期", caveat),
+    )
+
+
+def _term_of_unknown_holder(
+    subject: str, effective: PolicyFact, term: PolicyFact, as_of: date, notes: list[str]
+) -> StatusAssessment:
+    """WP-POL (V2-V4): a term is stated, but whose it is, or how long, cannot be told."""
+
+    return StatusAssessment(
+        subject,
+        as_of,
+        TemporalStatus.UNKNOWN,
+        FactStatus.UNKNOWN,
+        effective.evidence + term.evidence,
+        (*notes, _UNREAD_TERM_NOTE if term.rule == TERM_NOT_UNDERSTOOD else _WHOSE_TERM_NOTE),
     )
 
 

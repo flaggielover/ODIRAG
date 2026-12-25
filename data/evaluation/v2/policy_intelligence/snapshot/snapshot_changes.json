@@ -71,5 +71,32 @@
     "reason": "“自2021年2月30日起施行”的日期不存在，仍不得到施行日，但新增 effective_on_written 保留原文，不再当作未载明；其余字段不变"
    }
   ]
+ },
+ {
+  "from": "snapshot_v5.json",
+  "to": "snapshot_v6.json",
+  "work_package": "WP-POL POL-1",
+  "changes": [
+   {
+    "source": "regression",
+    "id": "p9-02-future-repeal/new",
+    "change": "output_changed",
+    "fields": [
+     "relations"
+    ],
+    "fix": "POL-1 E6",
+    "reason": "“自2026年1月1日起，《旧办法》废止”的废止日期不变，新增载有日期的原文“2026年1月1日”作为 effective_evidence；其余字段不变"
+   },
+   {
+    "source": "unit-tests",
+    "id": "ut-d52300652cd2bd1b",
+    "change": "output_changed",
+    "fields": [
+     "relations"
+    ],
+    "fix": "POL-1 E6",
+    "reason": "“自2026年1月1日起，《旧办法》废止”的废止日期不变，新增载有日期的原文“2026年1月1日”作为 effective_evidence；其余字段不变"
+   }
+  ]
  }
 ]
