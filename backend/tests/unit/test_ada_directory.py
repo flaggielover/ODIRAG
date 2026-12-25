@@ -47,9 +47,7 @@ async def test_multiple_identifiers_keep_full_pool_scores(directory):
             return [], [np.array([[1.0, 0.0]])]
 
     docs = ["a", "b", "c"]
-    pool = script.MaxSim(
-        Encoder(), docs, [np.array([[s, 0.0]]) for s in (0.9, 0.8, 0.7)]
-    )
+    pool = script.MaxSim(Encoder(), docs, [np.array([[s, 0.0]]) for s in (0.9, 0.8, 0.7)])
     query = "甲办〔２０２４〕 53号和乙局〔2025〕13号"
     baseline = await pool.rerank(query, docs, 3)
     pool.numbers = {"b": "乙局〔2025〕13号", "c": "甲办〔2024〕53号"}
@@ -125,7 +123,4 @@ def test_issuer_suffix_is_not_a_second_reference(directory):
     ids = {"a": "财办〔2024〕5号", "b": "海财办〔2024〕5号"}
     hits = [RerankResult(0, 0.9), RerankResult(1, 0.8)]
     assert directory.promote("海财办〔2024〕5号", ["a", "b"], hits, ids) == hits[::-1]
-    assert (
-        directory.promote("海财办〔2024〕5号和财办〔2024〕5号", ["a", "b"], hits, ids)
-        == hits
-    )
+    assert directory.promote("海财办〔2024〕5号和财办〔2024〕5号", ["a", "b"], hits, ids) == hits
