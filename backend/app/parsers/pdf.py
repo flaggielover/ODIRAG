@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import re
 from collections import Counter
 from importlib import import_module
-from itertools import pairwise
+from itertools import combinations
 from math import isfinite
 from typing import Any
 
@@ -10,7 +11,7 @@ from app.parsers.base import ParsedArtifact
 
 
 class PdfParser:
-    version = "3"
+    version = "4"
 
     def __init__(self, *, minimum_chars_per_page: int = 20) -> None:
         self.minimum_chars_per_page = minimum_chars_per_page
@@ -67,20 +68,55 @@ def _remove_repeated_headers_and_footers(pages: list[str]) -> list[str]:
 _Box = tuple[float, float, float, float]
 
 
-def _height(spans: list[tuple[float, float]]) -> float:
-    end = float("-inf")
-    length = 0.0
-    for low, high in sorted(spans):
-        length += max(0.0, high - max(low, end))
-        end = max(end, high)
-    return length
+_DATE = re.compile(
+    r"(?:[12]\d{3}[年./-]\d{1,2}[月./-]\d{1,2}日?|[〇零一二三四五六七八九]{4}年[一二三四五六七八九十]{1,3}月[一二三四五六七八九十]{1,3}日)$"
+)
+_PAGE = re.compile(r"[-—]?\d{1,4}[-—]?")
+_POINTS_PER_MM = 72 / 25.4
 
 
-def _covered_area(boxes: list[_Box]) -> float:
-    edges = sorted({edge for left, _, right, _ in boxes for edge in (left, right)})
-    return sum(
-        (b - a) * _height([(y, v) for x, y, u, v in boxes if x < b and u > a])
-        for a, b in pairwise(edges)
+def _separate(a: _Box, b: _Box) -> bool:
+    # Touching tiles can be a single scanned page. Duplicate placements
+    # of the exact same box are collapsed before this test.
+    x, y, u, v = a
+    left, top, right, bottom = b
+    return right < x or bottom < y or left > u or top > v
+
+
+def _decorations(boxes: list[_Box], text: str, area: float) -> bool:
+    label = "".join(text.split())
+    if not label or not boxes:
+        return False
+    shapes = [(u - x, v - y) for x, y, u, v in boxes]
+    if sum(w * h for w, h in shapes) >= area / 2 or any(
+        not _separate(a, b) for a, b in combinations(boxes, 2)
+    ):
+        return False
+    return _marked_images(shapes, label, area)
+
+
+def _marked_images(shapes: list[tuple[float, float]], label: str, area: float) -> bool:
+    letters = any(c.isalpha() for c in label)
+    if all(max(w, h) <= 6 * _POINTS_PER_MM for w, h in shapes):
+        return len(shapes) == 1 and bool(_PAGE.fullmatch(label) or letters)
+    if any(abs(w - h) > max(w, h) * 0.05 for w, h in shapes):
+        return False
+    if len(shapes) == 1 and max(shapes[0]) <= 22 * _POINTS_PER_MM and letters:
+        return shapes[0][0] * shapes[0][1] < area * 0.03
+    return _signature(shapes, label, area)
+
+
+def _signature(shapes: list[tuple[float, float]], label: str, area: float) -> bool:
+    if not (
+        _DATE.search(label)
+        or label.endswith(("政府", "委员会", "办公室", "局", "厅", "部", "署", "院"))
+    ):
+        return False
+    # An ordinary small stamp tolerates modest distortion. A larger stamp
+    # needs both a signature context and a square outline within one mm.
+    return all(
+        max(w, h) <= 60 * _POINTS_PER_MM and (w * h < area * 0.03 or abs(w - h) <= _POINTS_PER_MM)
+        for w, h in shapes
     )
 
 
@@ -88,7 +124,7 @@ def _needs_page_ocr(page: Any, text: str) -> bool:
     images = page.get_image_info()
     if not images:
         return False
-    if len(images) > 256 or not any(c.isalpha() for c in text):
+    if len(images) > 256 or not text:
         return True
     bounds = page.rect * page.derotation_matrix
     area = float(bounds.width * bounds.height)
@@ -106,4 +142,4 @@ def _needs_page_ocr(page: Any, text: str) -> bool:
         right, bottom = min(u, bounds.x1), min(v, bounds.y1)
         if left < right and top < bottom:
             boxes.append((left, top, right, bottom))
-    return _covered_area(boxes) >= area * 0.03
+    return not _decorations(list(dict.fromkeys(boxes)), text, area)

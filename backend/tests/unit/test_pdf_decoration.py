@@ -6,7 +6,9 @@ import pytest
 from app.parsers.pdf import PdfParser
 
 
-def signed_pdf(rectangles, *, label="海南省农业农村厅\n2025年3月1日", rotation=0, cover=False):
+def signed_pdf(
+    rectangles, *, label="海南省农业农村厅\n2025年3月1日", rotation=0, cover=False, size=(595, 842)
+):
     with pymupdf.open() as doc:
         for i in (1, 2):
             page = doc.new_page(width=595, height=842)
@@ -16,8 +18,8 @@ def signed_pdf(rectangles, *, label="海南省农业农村厅\n2025年3月1日",
                 fontname="china-s",
                 fontsize=12,
             )
-        page = doc.new_page(width=595, height=842, pno=0 if cover else -1)
-        page.insert_text((350, 100), label, fontname="china-s", fontsize=12)
+        page = doc.new_page(width=size[0], height=size[1], pno=0 if cover else -1)
+        page.insert_text((min(350, size[0] - 140), 100), label, fontname="china-s", fontsize=12)
         pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 100, 100), False)
         pix.set_rect(pix.irect, (200, 0, 0))
         for rect in rectangles:
