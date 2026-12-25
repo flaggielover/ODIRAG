@@ -53,7 +53,8 @@ _AMENDED = re.compile(
 _KNOWN_BY = re.compile(rf"{D}起?[^，{D[1:-1]}]{{0,8}}的(?={M})")
 # 将D修改为D, and nothing said of what the first one is
 _PUT = re.compile(
-    rf"(?:^|，|：|{M}(?=中))(?:[将把由从原自中的]|其中)*{D}(?:{w.MOVE})(?:[为至到成]|自)*{D}[，。；]?$"
+    rf"(?:^|，|：|{M}(?=中))(?:[将把由从原自中的]|其中)*{D}(?:{w.MOVE})(?:[为至到成]|自)*{D}"
+    r"(?:，(?:现予以?|特此)[^，]{2,4})?[，。；]?$"
 )
 _ENDS_IN_NAME = re.compile(rf"{M}(?:须|应)?$")
 _LISTED = re.compile(rf"：(?={M}(?:[、，]?(?:和|与|及)?{M})*$)")

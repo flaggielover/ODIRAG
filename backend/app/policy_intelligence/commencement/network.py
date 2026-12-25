@@ -551,14 +551,13 @@ class Library:
     def _of_notice(self, item: Statement, text: _Text) -> Iterator[Statement]:
         """A notice is changed or withdrawn: so is every commencement that it changed."""
 
-        found = list(self._through(item, text))
-        if not found and not item.withdraws:
-            found = [replace(item, about=name) for name in policies_in(item.about.title)]
-        yield from found
-
-    def _through(self, item: Statement, text: _Text) -> Iterator[Statement]:
-        for _, said in self._changed_by(item.about, text):
-            yield replace(item, about=said.about, if_notice=False)
+        changed = [said for _, said in self._changed_by(item.about, text)]
+        if not changed and not item.withdraws:
+            yield from (replace(item, about=name) for name in policies_in(item.about.title))
+        for said in changed:
+            # 通知中的D修改为D may concern another day than the one of the commencement
+            if None in {item.day, item.former} or said.day in {None, item.former}:
+                yield replace(item, about=said.about, if_notice=False)
 
     def _as_given(self, item: Statement, text: _Text) -> Statement:
         """施行日期以《通知》为准: the day is the one in that notice, if the corpus has it."""
