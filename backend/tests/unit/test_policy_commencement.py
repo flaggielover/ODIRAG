@@ -1,0 +1,487 @@
+"""POL-2: from which day a policy applies once later notices are considered.
+
+The author's own checks are in ``pol2_author_checks_v1.json``: fifteen batches, each written
+before the rules were changed for it. They are development data, not an independent set.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import itertools
+import json
+import random
+import re
+from collections.abc import Callable
+from dataclasses import replace
+from datetime import date, timedelta
+from functools import cache
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from app.policy_intelligence.commencement import network, reading
+from app.policy_intelligence.commencement.network import nearly
+from app.policy_intelligence.extraction import PolicyFactExtractor
+from app.policy_intelligence.models import PolicyRecord
+from app.policy_intelligence.temporal import PolicyKnowledgeBase, TemporalStatus
+
+REPO = Path(__file__).resolve().parents[3]
+DATA = REPO / "data/evaluation/v2/policy_intelligence"
+DEV_SET = DATA / "pol2_dev_v1.jsonl"
+CHECKS = json.loads((DATA / "pol2_author_checks_v1.json").read_text("utf-8"))
+IN_FORCE = {TemporalStatus.EFFECTIVE_NO_END_STATED, TemporalStatus.WITHIN_STATED_VALIDITY}
+NEVER_SAID = ("未改期", "没有改期", "未曾改期", "未延期", "没有延期")
+BY_BATCH = {
+    batch: list(cases)
+    for batch, cases in itertools.groupby(CHECKS["cases"], key=lambda case: case["id"][:3])
+}
+Documents = list[tuple[str, str]]
+
+
+@cache
+def extracted(document_id: str, title: str, text: str) -> PolicyRecord:
+    return PolicyFactExtractor().extract(document_id, text, title=title)
+
+
+def base_of(documents: Documents) -> PolicyKnowledgeBase:
+    return PolicyKnowledgeBase(
+        [extracted(f"d{index}", title, text) for index, (title, text) in enumerate(documents)]
+    )
+
+
+def documents_of(case: dict[str, Any]) -> Documents:
+    return [(title, text) for title, text in map(CHECKS["documents"].get, case["documents"])]
+
+
+def own_day(case: dict[str, Any]) -> date | None:
+    """The day the text of the policy itself gives."""
+
+    for title, text in documents_of(case):
+        if title == case["title"]:
+            found = extracted("own", title, text).value("effective_on")
+            return found if isinstance(found, date) else None
+    return None
+
+
+def faults(case: dict[str, Any]) -> list[str]:
+    documents = documents_of(case)
+    base = base_of(documents)
+    found = base.commencement_of(case["title"]).as_dict()
+    day = found["effective_on"]
+    wrong = [] if day in case["effective_on"] else [f"got {day}, not {case['effective_on']}"]
+    orders = list(itertools.permutations(base.records))
+    for order in random.Random(0).sample(orders, min(len(orders), 5)):
+        if PolicyKnowledgeBase(list(order)).commencement_of(case["title"]).as_dict() != found:
+            wrong.append("depends on the order of the documents")
+    for quote in found["evidence"]:
+        text = documents[int(quote["document_id"][1:])][1]
+        if not quote["quote"] or text[quote["start"] : quote["end"]] != quote["quote"]:
+            wrong.append(f"evidence is not in the text: {quote}")
+    if day is not None and not found["evidence"]:
+        wrong.append("a day without evidence")
+    wrong.extend(status_faults(case, base, day))
+    notes = "".join(found["notes"])
+    if not notes or any(phrase in notes for phrase in NEVER_SAID):
+        wrong.append(f"notes: {notes}")
+    return [f"{case['id']}: {item}" for item in wrong]
+
+
+def status_faults(case: dict[str, Any], base: PolicyKnowledgeBase, day: str | None) -> list[str]:
+    """``status_as_of`` has to agree with the day, or with there being none."""
+
+    if day is None:
+        first = own_day(case)
+        asked = [] if first is None else [first, first + timedelta(days=400)]
+        found = [base.status_as_of(case["title"], as_of).status for as_of in asked]
+        return [f"in force without a day: {item}" for item in found if item in IN_FORCE]
+    start = date.fromisoformat(day)
+    before = base.status_as_of(case["title"], start - timedelta(days=1)).status
+    after = base.status_as_of(case["title"], start).status
+    return [
+        *([f"in force the day before: {before}"] if before in IN_FORCE else []),
+        *([f"not in force on the day: {after}"] if after not in IN_FORCE else []),
+    ]
+
+
+# --- the frozen public set and the author's checks ------------------------------------ #
+def test_the_public_set_has_no_error_of_any_kind() -> None:
+    path = REPO / "scripts/eval/policy_commencement_score.py"
+    spec = importlib.util.spec_from_file_location("policy_commencement_score", path)
+    assert spec is not None and spec.loader is not None
+    scorer = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(scorer)
+    results = [scorer.score_case(case) for case in scorer.load_cases(DEV_SET)]
+    assert [item for item in results if not item["pass"]] == []
+    assert len(results) == 145
+
+
+@pytest.mark.parametrize("batch", sorted(BY_BATCH))
+def test_the_checks_of_the_author(batch: str) -> None:
+    assert [fault for case in BY_BATCH[batch] for fault in faults(case)] == []
+
+
+# --- what must not matter ----------------------------------------------------------------- #
+def _notice(text: str) -> bool:
+    return re.search(r"\n第[一二三四五六七八九十]+[条章]", text) is None
+
+
+def _body(change: Callable[[list[str]], list[str]]) -> Callable[[str], str]:
+    def apply(text: str) -> str:
+        lines = text.split("\n")
+        first = next((i for i, x in enumerate(lines[:4]) if x.endswith("：")), 0) + 1
+        return "\n".join([*lines[:first], *change(lines[first:-2]), *lines[-2:]])
+
+    return apply
+
+
+def _words(*pairs: tuple[str, str]) -> Callable[[str], str]:
+    """Replace words outside of titles."""
+
+    def plain(part: str) -> str:
+        for old, new in pairs:
+            part = part.replace(old, new)
+        return part
+
+    def line(text: str) -> str:
+        parts = re.split(r"(《[^》]*(?:〈[^〉]*〉[^》]*)?》)", text)
+        return "".join(x if x.startswith("《") else plain(x) for x in parts)
+
+    return _body(lambda lines: [line(item) for item in lines])
+
+
+SAME_MEANING = {
+    "a request after it": _body(lambda x: [*x, "请各单位结合实际，认真做好相关工作。"]),
+    "another policy after it": _body(lambda x: [*x, "《砂石码头规定》推迟至2030年1月1日起施行。"]),
+    "another deadline after it": _body(lambda x: [*x, "申报截止时间延长至2030年1月1日。"]),
+    "an introduction": _body(lambda x: ["经局长办公会研究同意，现将有关事项通知如下。", *x]),
+    "another policy before it": _body(lambda x: ["《砂石码头规定》施行日期不变。", *x]),
+    "to be applied": _words(("施行", "实施")),
+    "to be in force": _words(("起施行", "起生效")),
+    "postponed": _words(("推迟", "延期")),
+    "put off": _words(("推迟", "延后"), ("延期", "延后")),
+    "narrow punctuation": _words(("，", ","), ("：", ":"), ("；", ";")),
+    "semicolons": _words(("。", "；")),
+    "formally": _words(("起施行", "起正式施行")),
+}
+
+
+@pytest.mark.parametrize("name", sorted(SAME_MEANING))
+def test_a_change_that_keeps_the_meaning_keeps_the_answer(name: str) -> None:
+    changed = []
+    # batches 4 to 14 share one layout, which the changes rely on
+    for case in CHECKS["cases"][:: 2 if name.startswith(("a", "to")) else 1]:
+        if not "b04" <= case["id"] < "b15":
+            continue
+        documents = [
+            (title, SAME_MEANING[name](text) if _notice(text) else text)
+            for title, text in documents_of(case)
+        ]
+        found = base_of(documents).commencement_of(case["title"]).as_dict()["effective_on"]
+        if found not in case["effective_on"]:
+            changed.append((case["id"], found, case["effective_on"]))
+    assert changed == []
+
+
+# --- the rest of the knowledge base --------------------------------------------------------- #
+def policy(title: str, day: str = "2024年1月1日", extra: str = "") -> tuple[str, str]:
+    signed = "市水务局\n2023年11月1日"
+    return title, f"《{title}》\n第一条 制定本办法。\n第十条 本办法自{day}起施行。{extra}\n{signed}"
+
+
+def notice(
+    body: str, day: str = "2023年12月1日", title: str = "关于施行日期的通知"
+) -> tuple[str, str]:
+    return title, f"{title}\n各有关单位：\n{body}\n市水务局\n{day}"
+
+
+A, B = "青禾灌溉办法", "碧湖水价办法"
+MOVED = notice(f"《{A}》延期至2024年7月1日起施行。")
+
+
+def test_the_day_is_quoted_from_the_notice_and_the_reason_is_given() -> None:
+    found = base_of([policy(A), MOVED]).commencement_of(A)
+    assert found.effective_on == date(2024, 7, 1)
+    assert [item.document_id for item in found.evidence] == ["d1"]
+    assert "2024年7月1日" in found.evidence[0].quote
+
+
+def test_without_a_notice_the_answer_says_what_the_corpus_cannot_show() -> None:
+    found = base_of([policy(A)]).commencement_of(A)
+    assert found.effective_on == date(2024, 1, 1)
+    assert any("本库未见改期声明" in note and "语料并不完整" in note for note in found.notes)
+
+
+def test_a_policy_that_is_not_in_the_corpus_has_no_day() -> None:
+    found = base_of([policy(A)]).commencement_of("云岭林权规定")
+    assert found.effective_on is None
+    assert found.evidence == ()
+
+
+def test_a_comparison_uses_the_day_that_applies() -> None:
+    base = base_of([policy(A), policy(B, "2024年3月1日"), MOVED])
+    result = base.compare([A, B], "effective_on")
+    values = {row.subject: row.fact.value for row in result.rows if row.fact is not None}
+    assert values == {A: date(2024, 7, 1), B: date(2024, 3, 1)}
+    suspended = base_of([policy(A), policy(B), notice(f"《{A}》暂缓施行。")])
+    rows = {row.subject: row for row in suspended.compare([A, B], "effective_on").rows}
+    assert rows[A].fact is None and rows[A].conflict is not None
+
+
+def test_a_repeal_waits_for_the_policy_that_declares_it() -> None:
+    repeals = f"\n第十一条 《{B}》自本办法施行之日起废止。"
+    documents = [policy(A, extra=repeals), policy(B, "2020年1月1日")]
+    in_march = date(2024, 3, 1)
+    assert (
+        base_of(documents).status_as_of(B, in_march).status is TemporalStatus.REPEALED_PER_STATEMENT
+    )
+    moved = base_of([*documents, MOVED])
+    assert moved.status_as_of(B, in_march).status is not TemporalStatus.REPEALED_PER_STATEMENT
+    assert moved.status_as_of(B, date(2024, 7, 1)).status is TemporalStatus.REPEALED_PER_STATEMENT
+
+
+def test_a_validity_counted_from_the_commencement_moves_with_it() -> None:
+    text = policy(A, extra="有效期两年。")
+    base = base_of([text, MOVED])
+    assert base.status_as_of(A, date(2026, 3, 1)).status in IN_FORCE
+    assert base_of([text]).status_as_of(A, date(2026, 3, 1)).status not in IN_FORCE
+
+
+def test_a_document_added_later_is_read() -> None:
+    base = base_of([policy(A)])
+    assert base.commencement_of(A).effective_on == date(2024, 1, 1)
+    base.add(extracted("later", *MOVED))
+    assert base.commencement_of(A).effective_on == date(2024, 7, 1)
+
+
+def test_reading_commencements_does_not_change_a_record() -> None:
+    record = PolicyFactExtractor().extract("a", policy(A)[1], title=A)
+    before = json.dumps(record.as_dict(), ensure_ascii=False, default=str)
+    PolicyKnowledgeBase([record]).commencement_of(A)
+    assert json.dumps(record.as_dict(), ensure_ascii=False, default=str) == before
+    assert record == PolicyFactExtractor().extract("a", policy(A)[1], title=A)
+
+
+TO_JULY = "2024年7月1日"
+LATE = date(2024, 7, 1)
+OWN = date(2024, 1, 1)
+CITING = notice(
+    f"按照《关于调整〈{A}〉施行日期的通知》要求，开展准备工作。",
+    "2023年12月5日",
+    "关于准备工作的通知",
+)
+
+
+def restating(day: str) -> tuple[str, str]:
+    return notice(f"《{A}》自2024年1月1日起施行。", day, "关于学习的通知")
+
+
+@pytest.mark.parametrize(
+    ("documents", "expected", "said"),
+    [
+        # why there is no day is told apart
+        (
+            [notice(f"《关于延期施行〈{A}〉的通知》予以撤销。", title="通报")],
+            None,
+            "《通报》撤销了有关本文件施行日期的通知",
+        ),
+        ([CITING], None, "该通知不在本库中"),
+        ([notice(f"据报道，《{A}》已推迟至{TO_JULY}起施行。")], None, "（2024-07-01），但本库没有"),
+        ([notice(f"《{A}》暂缓施行。")], None, "未给出可用的新日期"),
+        ([notice(f"《{A}》施行日期已改，原自2024年1月1日起施行。")], None, "未据此判断"),
+        # a notice that is only cited may be the last one, unless a later one is known
+        ([CITING, notice(f"《{A}》延期至{TO_JULY}起施行。", "2023年12月20日")], LATE, "为准"),
+        ([CITING, notice(f"《{A}》延期至{TO_JULY}起施行。", "2023年12月2日")], None, "已被后来的"),
+        # the only day that is mentioned beside a change is the one that was changed
+        (
+            [notice(f"《{A}》的施行日期已作调整。《{A}》自2024年1月1日起施行。")],
+            None,
+            "未给出可用的新日期",
+        ),
+        # the original day once more: after a change it contradicts, otherwise it is older news
+        ([MOVED, restating("2023年12月9日")], None, "无法确认以哪一份为准"),
+        ([MOVED, restating("2023年12月1日")], LATE, "为准"),
+        ([MOVED, restating("")], LATE, "为准"),
+        # another policy that mentions a day does not change it
+        (
+            [policy(B, extra=f"\n第十一条 《{A}》自{TO_JULY}起施行。")],
+            OWN,
+            "并未说明日期有变更，未采用",
+        ),
+    ],
+)
+def test_what_is_said_about_each_kind_of_notice(
+    documents: Documents, expected: date | None, said: str
+) -> None:
+    found = base_of([policy(A), *documents]).commencement_of(A)
+    assert found.effective_on == expected
+    assert said in "".join(found.notes)
+
+
+def test_a_document_that_only_cites_a_notice_is_not_called_superseded() -> None:
+    later = notice(f"《{A}》延期至{TO_JULY}起施行。", "2023年12月20日")
+    notes = "".join(base_of([policy(A), CITING, later]).commencement_of(A).notes)
+    assert "关于准备工作的通知" not in notes
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        (f"《{A}》按照调整后的施行日期执行。", None),
+        (f"《{A}》推迟至{TO_JULY}起施行，其他河段自2024年9月1日起施行。", None),
+        (f"东城区自{TO_JULY}起施行《{A}》。", None),
+        (f"《{A}》原则上推迟至{TO_JULY}起施行。", None),
+        (f"《{A}》推迟至{TO_JULY}起施行，《关于培训工作的通知》自2024年9月1日起废止。", LATE),
+        (f"《{A}》自2024年1月1日起施行。\n青水发〔2023〕8号\n延期至{TO_JULY}。", LATE),
+        (f"《{A}》、《{B}》已经印发。上述办法延期至{TO_JULY}起施行。", LATE),
+    ],
+)
+def test_the_limits_of_a_change_are_read(body: str, expected: date | None) -> None:
+    assert base_of([policy(A), notice(body)]).commencement_of(A).effective_on == expected
+
+
+def test_a_later_sentence_about_a_part_is_mentioned() -> None:
+    said = notice(f"《{A}》自2024年1月1日起施行。\n第八条延期至{TO_JULY}起施行。")
+    found = base_of([policy(A), said]).commencement_of(A)
+    assert found.effective_on == OWN
+    assert "部分内容" in "".join(found.notes)
+
+
+def test_notices_without_a_title_are_still_notices() -> None:
+    untitled = [("", MOVED[1]), ("", MOVED[1].replace("各有关单位", "各相关单位"))]
+    assert base_of([policy(A), *untitled]).commencement_of(A).effective_on == LATE
+
+
+def test_a_policy_that_follows_another_one() -> None:
+    text = f"《{A}》\n第一条 制定本办法。\n第十条 本办法自《{B}》施行之日起施行。\n市水务局"
+    follows = (A, f"{text}\n2023年11月1日")
+    without_day = (B, f"《{B}》\n第一条 制定本办法。\n市水务局\n2023年11月1日")
+    unchanged = base_of([follows, policy(B)]).commencement_of(A)
+    assert unchanged.effective_on == OWN
+    assert "本库未见改期声明" in "".join(unchanged.notes)
+    third = "云岭林权规定"
+    tied = notice(f"《{A}》与《{third}》同步施行。", "2023年11月9日", "关于衔接的通知")
+    found = base_of([follows, without_day, policy(third), tied]).commencement_of(A)
+    assert found.effective_on is None
+
+
+def test_a_day_changed_in_an_article_needs_that_article() -> None:
+    changed = notice(f"将《{A}》第十条中的“2024年1月1日”改为“{TO_JULY}”。")
+    assert base_of([policy(A), changed]).commencement_of(A).effective_on == LATE
+    title, text = policy(A)
+    unnumbered = (title, text.replace("第十条 ", "").replace("第一条 ", ""))
+    assert base_of([unnumbered, changed]).commencement_of(A).effective_on is None
+
+
+def test_an_explanation_does_not_give_the_original_day_of_a_policy() -> None:
+    explains = (
+        f"《{A}》解读",
+        f"《{A}》解读\n一、出台背景\n为规范灌溉管理，市水务局制定了《{A}》。\n"
+        f"二、施行时间\n《{A}》自{TO_JULY}起施行。\n2023年12月5日",
+    )
+    restored = notice(f"《{A}》恢复按原定日期施行。", "2023年12月20日")
+    base = base_of([policy(A), MOVED, explains, restored])
+    assert base.commencement_of(A).effective_on == OWN
+
+
+def test_a_notice_that_issues_a_policy_gives_its_original_day() -> None:
+    title = f"关于印发《{A}》的通知"
+    text = f"{title}\n各有关单位：\n现将《{A}》印发给你们，本通知自2024年1月1日起施行。"
+    issued = (title, f"{text}\n市水务局\n2023年11月1日")
+    assert base_of([issued]).commencement_of(A).effective_on == OWN
+    assert base_of([issued, MOVED]).commencement_of(A).effective_on == LATE
+
+
+def test_a_number_of_another_policy_is_not_ignored() -> None:
+    title, text = policy(B)
+    numbered = (title, text.replace("》\n", "》\n（青水发〔2023〕9号）\n", 1))
+    moved = notice(f"《{A}》（青水发〔2023〕9号）延期至{TO_JULY}起施行。")
+    assert base_of([policy(A), numbered, moved]).commencement_of(A).effective_on == OWN
+
+
+@pytest.mark.parametrize("before", ["海州市", "我市", "新版"])
+def test_a_title_without_marks_is_found_behind_other_words(before: str) -> None:
+    moved = notice(f"{before}{A}延期至{TO_JULY}起施行。")
+    assert base_of([policy(A), moved]).commencement_of(A).effective_on == LATE
+    tied = notice(f"{before}{A}与{before}{B}同步施行。", "2023年11月9日", "关于衔接的通知")
+    other = notice(f"《{B}》延期至{TO_JULY}起施行。")
+    assert base_of([policy(A), policy(B), tied, other]).commencement_of(A).effective_on is None
+
+
+def test_a_record_without_its_text_answers_from_its_facts() -> None:
+    record = replace(extracted("a", *policy(A)), context=None, commencements=None)
+    assert PolicyKnowledgeBase([record]).commencement_of(A).effective_on == OWN
+    read_too = PolicyKnowledgeBase([record, extracted("b", *MOVED)])
+    assert read_too.commencement_of(A).effective_on == LATE
+
+
+@pytest.mark.parametrize(
+    ("other", "expected"),
+    [
+        ("青禾灌慨办法", True),  # a wrong character
+        ("青禾灌办法", True),  # one missing
+        ("青禾灌溉溉办法", True),  # one repeated
+        ("禾青灌溉办法", True),  # two exchanged
+        ("青禾灌溉管理办法", True),
+        ("青禾灌溉办法", False),  # the same
+        ("碧湖水价办法", False),
+        ("青禾灌溉细则", False),  # another kind of document
+        ("", False),
+    ],
+)
+def test_titles_that_are_nearly_the_same(other: str, expected: bool) -> None:
+    assert nearly(A, other) is expected
+    assert nearly(other, A) is expected
+
+
+def test_an_exchange_and_a_wrong_character_are_two_mistakes() -> None:
+    assert nearly("青禾片区农田灌溉办法", "青禾片区农田溉灌方法")
+    assert nearly("青禾片区灌溉办法", "青禾片区溉灌办法")
+    assert not nearly("青禾片区灌溉办法", "碧禾湖区排溉办法")
+
+
+# --- G6: what grows with the corpus -------------------------------------------------------- #
+def _corpus(notices: int, policies: int, wrong: str = "") -> tuple[Documents, list[str]]:
+    signs = "甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳午未申酉"
+    names = [f"{signs[i // 20]}{signs[i % 20]}片区水务设施办法" for i in range(policies)]
+    documents = [
+        policy(name, extra=f"\n第十一条 本办法与《{names[i - 1]}》同步施行。" if i else "")
+        for i, name in enumerate(names)
+    ]
+    for i in range(notices):
+        name = names[i % policies].replace("设施", f"设{wrong}") if wrong else names[i % policies]
+        body = f"《{name}》延期至2025年{i % 12 + 1}月1日起施行。"
+        documents.append(notice(body, f"2024年{i % 12 + 1}月{i % 28 + 1}日", f"通知{i}"))
+    return documents, names
+
+
+@pytest.mark.parametrize("wrong", ["", "旋"])
+def test_every_document_is_read_once_and_titles_are_compared_once(
+    monkeypatch: pytest.MonkeyPatch, wrong: str
+) -> None:
+    documents, names = _corpus(100, 50, wrong)
+    read: list[str] = []
+    compared: list[tuple[str, str]] = []
+    reads, compares = reading.read, network.nearly
+
+    def counted_read(context: Any) -> Any:
+        read.append(context.document_id)
+        return reads(context)
+
+    def counted_nearly(left: str, right: str) -> bool:
+        compared.append((left, right))
+        return compares(left, right)
+
+    monkeypatch.setattr(network, "read", counted_read)
+    monkeypatch.setattr(network, "nearly", counted_nearly)
+    extractor = PolicyFactExtractor()
+    base = PolicyKnowledgeBase(
+        [extractor.extract(f"d{i}", x, title=t) for i, (t, x) in enumerate(documents)]
+    )
+    for name in names:
+        base.commencement_of(name)
+        base.status_as_of(name, date(2024, 6, 1))
+    assert len(read) == len(set(read)) == len(documents)
+    # every pair of a policy and a title that is not in the corpus at most a few times
+    strays = 50 if wrong else 0
+    assert len(compared) <= 3 * strays * len(names)
