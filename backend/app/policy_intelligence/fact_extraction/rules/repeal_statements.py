@@ -155,6 +155,7 @@ class _Reader:
         self._by_mark = {self._masked.index("《", item.start): item for item in self._targets}
         self._commas = [edge.start() for edge in _CLAUSE_EDGE.finditer(self._masked)]
         self._cues: dict[tuple[re.Pattern[str], int], tuple[int, list[re.Match[str]]]] = {}
+        self._lists = nouns.ListsAfter(self._masked)
         self._until = 0  # the end of the sentence being read
         self._listed = 0  # the text up to here was read as the items of a list
         self._recent: list[Target] = []  # the documents the latest sentences named
@@ -920,7 +921,7 @@ class _Reader:
         clause = self._clause_start(item.start, start)
         lead = self._before_list(item, clause)[-_NEAR:]
         whole = self._clause_after(item, end)
-        after = nouns.past_the_list(whole)
+        after = self._lists.without(item.end, item.end + len(whole))
         if words.ROLE.search(lead):
             return None
         if act := words.REVOKED.search(after.split("《", 1)[0]):

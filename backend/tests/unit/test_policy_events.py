@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import random
 import re
 import sys
 import time
@@ -22,6 +23,7 @@ from typing import Any
 import pytest
 
 from app.policy_intelligence.extraction import PolicyFactExtractor
+from app.policy_intelligence.fact_extraction import repeal_nouns as nouns
 from app.policy_intelligence.fact_extraction.rules import relations as relation_rules
 from app.policy_intelligence.fact_extraction.rules import repeals as repeal_rules
 from app.policy_intelligence.merge import merge_records
@@ -1322,6 +1324,68 @@ def test_g6_the_time_grows_with_the_number_of_titles(unit: str) -> None:
 
     fastest(50)
     assert fastest(200) < 9 * max(fastest(50), 0.0005)
+
+
+def _past_the_list(after: str) -> str:
+    """How each title read the rest of its list before the titles shared it."""
+
+    listed = re.match(
+        rf"(?P<part>{nouns.PARTS.pattern})"
+        rf"(?:(?:以及|[、和与及])\s*+《[^《》]*+》(?:{nouns.PARTS.pattern}|\s*+))++",
+        after[:2000],
+    )
+    return after if listed is None else listed.group("part") + after[listed.end() :]
+
+
+def test_g6_a_list_that_is_read_once_ends_where_it_did() -> None:
+    choose = random.Random(3)
+    parts = (
+        "第三条",
+        "的第三条",
+        "附件",
+        "",
+        " ",
+        "部分条款",
+        "的收费标准",
+        "第三条的",
+        "\n",
+        "乱",
+    )
+    joined = ("和", "、", "以及", " 与 ", "，", "")
+    for _ in range(600):
+        clause = "".join(
+            f"《{'甲' * choose.choice((1, 3, 40, 200))}》{choose.choice(parts)}"
+            f"{choose.choice(joined[:4] if choose.random() < 0.93 else joined)}"
+            for _ in range(choose.choice((2, 5, 20, 90)))
+        ) + choose.choice(("予以撤销", "第三条予以撤销", "", "同时废止"))
+        lists, stop = nouns.ListsAfter(clause), len(clause) - choose.choice((0, 0, 1, 3))
+        starts = [mark.end() for mark in re.finditer("》", clause) if mark.end() <= stop]
+        choose.shuffle(starts)
+        for start in starts[:12]:
+            assert lists.without(start, stop) == _past_the_list(clause[start:stop])
+
+
+def test_g6_the_rest_of_a_list_is_not_read_again_for_each_title(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """800 titles: 1,429,665 characters when each title read the list, 23,541 now."""
+
+    read = [0]
+
+    class Counted:
+        def __init__(self, pattern: re.Pattern[str]) -> None:
+            self._pattern = pattern
+
+        def match(self, *arguments: Any) -> re.Match[str] | None:
+            found = self._pattern.match(*arguments)
+            read[0] += found.end() - found.start() if found else 0
+            return found
+
+    for name in ("_FIRST_LISTED", "_NEXT_LISTED"):
+        monkeypatch.setattr(nouns, name, Counted(getattr(nouns, name)))
+    text = "".join(f"《{number}号办法》第三条和" for number in range(100, 900)) + "同时废止。"
+    record(text, "丙办法", "c")
+    assert 0 < read[0] < 4 * len(text)
 
 
 # --- the fourth review: the same causes in other words ------------------------------------
