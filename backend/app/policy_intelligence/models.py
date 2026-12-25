@@ -87,6 +87,7 @@ class EffectModality(StrEnum):
     PROPOSED = "proposed"  # 拟自… / 征求意见稿 / 草案
     CONDITIONAL = "conditional"  # 经…批准后 / 待…后 / 如…
     REPORTED = "reported"  # an interpretation or report says it happened; not the act itself
+    UNCLEAR = "unclear"  # it speaks of an ending, but not in a way that is understood (WP-POL)
 
 
 class RepealScope(StrEnum):

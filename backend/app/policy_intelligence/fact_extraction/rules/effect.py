@@ -22,9 +22,12 @@ from app.policy_intelligence.fact_extraction.patterns import (
     _EFFECTIVE_ON_ISSUE,
     _EVENT_FIELD,
 )
+from app.policy_intelligence.fact_extraction.repeal_words import PREDICATE
 from app.policy_intelligence.fact_extraction.resolution import settle_effective_on
 from app.policy_intelligence.fact_extraction.values import match_date
 from app.policy_intelligence.models import EffectModality, FactStatus
+
+_OF_A_TITLE = re.compile(r"\s*的\s*《")
 
 _Explicit = dict[EffectModality, list[DatedStatement]]
 
@@ -69,6 +72,8 @@ def _explicit_statements(ctx: ExtractionContext, binder: SubjectBinder) -> _Expl
 
     explicit: _Explicit = {}
     for match in _EFFECTIVE.finditer(ctx.text):
+        if _dates_repealed_document(ctx, match):
+            continue
         if not binder.is_subject(match.start()) or (effective := match_date(match)) is None:
             continue
         verb = match.group("verb") or match.group("label")
@@ -80,6 +85,15 @@ def _explicit_statements(ctx: ExtractionContext, binder: SubjectBinder) -> _Expl
             DatedStatement(effective, ctx.evidence(match), f"effective_{verb}", attributes)
         )
     return explicit
+
+
+def _dates_repealed_document(ctx: ExtractionContext, match: re.Match[str]) -> bool:
+    """ "废止2015年1月1日起施行的《乙办法》": the date tells which document is repealed."""
+
+    if _OF_A_TITLE.match(ctx.text, match.end()) is None:
+        return False
+    clause = ctx.text[ctx.sentence_start(match.start()) : match.start()]
+    return PREDICATE.search(re.split(r"[，,：:]", clause)[-1]) is not None
 
 
 def _tentative_date(explicit: _Explicit) -> list[Candidate]:

@@ -272,3 +272,82 @@
 - NEW-16 仍为 P1，未修复，不因 PI-2 改变。
 - 新登记 NEW-21（P2，基线已有，归 Claude，批量抽取或接入问答前必须修复）：`_ORG_LIST` 正则在机关名以空格、换行分隔或连写时指数级回溯。20 个部门的联合落款全文抽取约 10 秒，每多两个机关约增至 4 倍；用顿号分隔时正常。`rag/timing.py` 按句调用，同一输入实测无影响。
 - 未部署、未发布、未修改仓库权限或保护设置、未改写历史。
+
+## 13. PI-2 与四个工程 PR 合并，WP-POL 启动（第六版，2026-12-23，基线 `fab6325`）
+
+| PR | 合入 HEAD | 独立验收 | merge commit | 合并后 master CI |
+|---|---|---|---|---|
+| #25（PI-2，S1–S6） | `059d7fc` | [Codex 整体 PASS](https://github.com/flaggielover/ODIRAG/pull/25#pullrequestreview-6466045247)，公开 396/396，封存卷 C 72/72 | `34c9e2f` | [CI](https://github.com/flaggielover/ODIRAG/actions/runs/51229973605) · [卫生](https://github.com/flaggielover/ODIRAG/actions/runs/51229973651)，4/4 通过 |
+| #28（NEW-17） | `7c4b639` | [Claude 技术通过](https://github.com/flaggielover/ODIRAG/pull/28#pullrequestreview-6465582696) | `cee080d` | [CI](https://github.com/flaggielover/ODIRAG/actions/runs/51232338529) · [卫生](https://github.com/flaggielover/ODIRAG/actions/runs/51232338590)，4/4 通过 |
+| #29（NEW-18 ①） | `f693414` | [Claude 技术通过](https://github.com/flaggielover/ODIRAG/pull/29#pullrequestreview-6465629915) | `151afeb` | [CI](https://github.com/flaggielover/ODIRAG/actions/runs/51234770097) · [卫生](https://github.com/flaggielover/ODIRAG/actions/runs/51234770173)，4/4 通过 |
+| #30（WP-AP） | `dfc4612` | [Claude 技术通过](https://github.com/flaggielover/ODIRAG/pull/30#pullrequestreview-6465630234) | `fab6325` | [CI](https://github.com/flaggielover/ODIRAG/actions/runs/51236655387) · [卫生](https://github.com/flaggielover/ODIRAG/actions/runs/51236655294)，4/4 通过 |
+
+- 四个 PR 由项目所有者指示合并，按上表顺序逐个合并，前一个的 master CI 全部通过后才合并下一个。每次合并树都与本地预演一致，最终树为 `0cea62504d46299c0c98a4e8303ac0bca7d9f294`。#23、#26、#27 此前已合并。
+- 上表更新 §12 中 PI-2 “待复验”的状态。§12 保留为当时的记录。
+- PI-2 通过只覆盖冻结契约的 S1–S6，不代表真实语料上的准确率。
+- NEW-17 已按其验收矩阵修复。标题不含“补助资金”时，部分混合问题只答日期而不说明漏答，这一历史问题未解决，见[验收记录](NEW_17_ACCEPTANCE.md)。NEW-18 只修复①，②仍按证据规则拒答。
+- WP-POL 分两包，判据见 [WP-POL 契约](WP_POL_CONTRACT.md)。第一包处理 PI-S10、S11、S12、S16，契约和公开题集已冻结，尚未实现。第二包处理 NEW-16、NEW-12、NEW-19，尚未开始。
+- 新登记 PI-S17、S18、S19（均为 P1，基线已有，接入前必须修复）：文件自身的试行期或执行期限读不出；被引用为依据的文件判为已废止；提到本文件终止但读不懂的句子仍判为在效。复现见契约 §5。
+- **NEW-16 仍为 P1，未修复。**
+- 未部署、未发布、未修改仓库权限或保护设置、未改写历史。
+
+## 14. POL-1 实现送验（第七版，2026-12-23）
+
+- PI-S10、S11、S12、S16、S17、S18、S19 已在 #31 实现，**待 Codex 用封存卷独立验收，未合并，级别不变**。结果和差分见[实现报告](WP_POL_REPORT.md)。
+- 新登记 PI-S20（P1，基线已有，在 #31 一并修复，待验收）：标题为“关于废止《甲》的决定”，或正文写“原《甲》（以下简称原办法）”时，声明文件的主题被认成《甲》，废止声明因此丢失。《甲》在决定没有日期时仍判为在效，其余情况为 `unknown`。
+- Codex 复审 `5a93336` 暂不通过（分行名单漏判、时间标志误拒答）。已修正，见报告 §9。
+- Codex 复审 `a8802d6` 暂不通过（“《甲》附件所列的《乙》”角色颠倒、标题后连续空格二次增长）。已修正，见报告 §10。
+- Codex 复审 `ce880ed` 暂不通过（说明语内部换行或长空白改变对象、说明语修饰清单时漏掉全部对象，均为 P1）。已修正，见报告 §11。
+- Codex 复审 `b22d798` 暂不通过，封存 A 卷 124/133（“不再发生效力”判为在效、时间标志和所涉事项误拒答、引文缺失、名单中单独成行的“附件”被略过）。已修正并待复审，见报告 §12。A 卷公开转为回归，B 卷已封存。自查另发现并修复一处 P1：应当适用的文件被判为已废止。
+- 新登记 PI-S21（P1，基线已有，**未修复**）：发文机关规则 `_ISSUER_VERB` 指数级回溯。离线抽取“20 个部门逐行落款”约需 10 秒，22 个约 27 秒。线上 `rag/timing.py` 逐句调用且先去掉空白，已测的部门名单不触发。抽取器直接用于整篇文档之前必须修复，应单独提交。
+- 测试进程的完整 GC 停顿已从 #31 撤出，另行处理。两次 CI 超时与停顿相符，没有证明都由它引起。
+- Codex 复审 `dae2e1d` 暂不通过，封存 B 卷 100/104（“执行期限共六年”判为未载明有效期，属 P1；“作废止决定”“同日予以废止”被拒判）。已修正，见报告 §13。
+- Codex 复审 `79315d1` 暂不通过，封存 C 卷 101/104（带说明语的标题、“以下规章”名单判为在效，均属 P1）。已修正，见报告 §14。
+- Codex 复审 `0e3f230` 暂不通过，封存 D 卷 103/104（“《甲》的废止时间待定”判为在效，P1，基线已有）。已修正并待复审，见报告 §15。B、C、D 卷已公开转为回归，E 卷已封存。
+- Codex 复审 `6de897f`：封存 E 卷 104/104，G1 首次通过，但仍暂不通过。两处阻断分别是“《甲》的修改日期及废止时间待定”判为在效（E8，P1，基线已有），以及“撤销《甲》的第三条”由可答退为拒判（E5，由 #31 引入）。均已修正并待复审，见报告 §16。
+- 自查另发现并修复三处 P1。一处由 #31 引入：名单里写“《甲》的第三条”时整份甲被判为已废止。另两处是漏判：“废止《乙》的第三条和《甲》”中的甲（基线已有），以及名单上一行以“附件二”结尾时下一行的文件。
+- Codex 复审 `25e3951` 暂不通过，封存 E 卷 104/104：“废止《甲》第三条第（一）项和《乙》”中的乙判为在效（P1，基线已有），“第三条至第五条”由可答退为拒判（由 #31 引入）。已修正并待复审，见报告 §17。自查另修复四类 P1：两类误判为已废止由 #31 引入（名单里写“1.《甲》的收费标准”，以及“下列文件的部分条款予以废止”后只列标题），两类漏判基线已有。
+- Codex 复审 `c6a72c8` 暂不通过，封存 E 卷 104/104，G1 通过：“废止《甲》（仅限第三条）和《乙》”中的甲判为整份废止（P1，由 #31 引入）。已修正并待复审，见报告 §18。自查另修复四类 P1：范围写在后面分句里的误判，以及名单下一行“《乙》自某日起施行”的误判，由 #31 引入；“《甲》被《乙》废止”对象颠倒，以及名单中文号单独成行时漏掉后续各项，基线已有。
+- 新登记 PI-S26（P1，基线已有，**未修复**）：别的文件写明“《甲》有效期至某日”，该日已过，甲仍判为在效。契约没有规定，需另行冻结判据。
+- 自查另发现并修复两处误判为已废止（均为 P1）：“废止时间待定的《甲》”，“《甲》、《乙》分别予以废止、修改”中的乙。
+- 自查另发现一处由 #31 引入的 P1：“根据某局印发的《甲》，《乙》同时废止”把依据甲判为已废止。前六次送验均未发现，已修复。
+- 新登记 PI-S25（P1，基线已有，**未修复**）：文件自己的标题带“（已废止）”时仍判为在效。契约没有规定，需另行确定判据。
+- 新登记以下三项（均为 P1，基线已有，在 #31 一并修复，待验收）：
+  - PI-S22：“《乙》自某日起废止，《甲》同时废止”中，甲没有共用该日期，在该日之前就被判为已废止。
+  - PI-S23：“有效期三年，期满后延长两年”在首个期限届满后判为已到期。
+  - PI-S24：期限写法读不懂时（“有效期延长至某日”“有效期不超过六年”），说明为“未载明有效期”并判为在效。
+- 归属查找在同一句含大量期限时耗时二次增长，由 #31 引入，前五次送验均未发现，已修复。
+- **NEW-16 仍为 P1，未修复**，归 POL-2。
+
+## 15. 四个工程 PR 合并（第八版，2026-12-23，基线 `e23cfd7`）
+
+| PR | 合入 HEAD | 独立验收 | merge commit | 合并后 master CI |
+|---|---|---|---|---|
+| #32（WP-CFG） | `aa4f6c6` | [Claude PASS](https://github.com/flaggielover/ODIRAG/pull/32#pullrequestreview-6475338790) | `125a473` | [CI](https://github.com/flaggielover/ODIRAG/actions/runs/51335743645) · [卫生](https://github.com/flaggielover/ODIRAG/actions/runs/51335743594)，4/4 通过 |
+| #33（WP-0） | `7a78fe0` | [Claude PASS](https://github.com/flaggielover/ODIRAG/pull/33#pullrequestreview-6475339039) | `f65360a` | [CI](https://github.com/flaggielover/ODIRAG/actions/runs/51337856655) · [卫生](https://github.com/flaggielover/ODIRAG/actions/runs/51337856586)，4/4 通过 |
+| #34（CX-3） | `24e7a7f` | [Claude PASS](https://github.com/flaggielover/ODIRAG/pull/34#pullrequestreview-6474120921) | `bdc1b96` | [CI](https://github.com/flaggielover/ODIRAG/actions/runs/51339916995) · [卫生](https://github.com/flaggielover/ODIRAG/actions/runs/51339916891)，4/4 通过 |
+| #35（WP-TR） | `38dd9ee` | [Claude PASS](https://github.com/flaggielover/ODIRAG/pull/35#pullrequestreview-6475339269) | `e23cfd7` | [CI](https://github.com/flaggielover/ODIRAG/actions/runs/51342905463) · [卫生](https://github.com/flaggielover/ODIRAG/actions/runs/51342905562)，4/4 通过 |
+
+- 由项目所有者指示合并，按上表顺序逐个合并，前一个的 master CI 全部通过后才合并下一个。#35 原以 #32 的分支为目标，合并前改为 master，内容不变。最终树 `8490018362771ce24cdf2243c9fe03fe04a61b51` 与合并前本地预演一致。
+- 预演树的本地全量首次有 1 项失败：`test_heartbeat_database_fault_is_bounded_by_lease[once]`，心跳续约超过测试设定的 1 秒租约。在预演树和 `fab6325` 上各单独重跑 8 次均通过，整套重跑 6,637 项通过。该测试来自已合并的 WP-ENG，四个 PR 没有修改它。判断为对机器负载敏感，没有证明。
+- 高级功能默认仍为关闭。
+- 未部署、未发布、未修改仓库权限或保护设置、未改写历史。
+
+## 16. 五个工程 PR 的独立审查与合并（2026-12-24，基线 `6e5a0ba`）
+
+| PR | 审查并合入的 HEAD | 结论 | merge commit | 合并后 master CI |
+|---|---|---|---|---|
+| #36（WP-ADA 影子对照） | `7a5f3ef` | [通过](https://github.com/flaggielover/ODIRAG/pull/36#pullrequestreview-6480566438)，仅限离线工具。AC-I03 未通过，功能继续关闭 | `6cb35fe` | [CI](https://github.com/flaggielover/ODIRAG/actions/runs/51504310775) · [卫生](https://github.com/flaggielover/ODIRAG/actions/runs/51504310802)，4/4 通过 |
+| #37（WP-OCR 隔离适配器） | `bfbff64` | [通过](https://github.com/flaggielover/ODIRAG/pull/37#pullrequestreview-6482211341)，仅限隔离候选代码。AC-OCR 未通过，继续关闭。此前 `44142cb`、`5b8da18` 均暂不通过 | `33732b2` | [CI](https://github.com/flaggielover/ODIRAG/actions/runs/51505932477) · [卫生](https://github.com/flaggielover/ODIRAG/actions/runs/51505932490)，4/4 通过 |
+| #38（WP-0 基线脚本） | `71a6f56` | [通过](https://github.com/flaggielover/ODIRAG/pull/38#pullrequestreview-6480567153) | `e36bcc7` | [CI](https://github.com/flaggielover/ODIRAG/actions/runs/51507504443) · [卫生](https://github.com/flaggielover/ODIRAG/actions/runs/51507504437)，4/4 通过 |
+| #39（E05 缓存建连） | `af83bc9` | [通过](https://github.com/flaggielover/ODIRAG/pull/39#pullrequestreview-6482211533)。此前 `7df3082` 暂不通过，`8bf5276` 要求补一条回归测试 | `ecf3ceb` | [CI](https://github.com/flaggielover/ODIRAG/actions/runs/51509666961) · [卫生](https://github.com/flaggielover/ODIRAG/actions/runs/51509667203)，4/4 通过 |
+| #40（WP-TR 补验） | `ef9469a` | [通过](https://github.com/flaggielover/ODIRAG/pull/40#pullrequestreview-6480567846) | `6e5a0ba` | [CI](https://github.com/flaggielover/ODIRAG/actions/runs/51511225746) · [卫生](https://github.com/flaggielover/ODIRAG/actions/runs/51511225688)，4/4 通过 |
+
+由项目所有者指示合并，合入的 HEAD 与审查的 HEAD 一致。按上表顺序逐个合并，前一个的 master CI 全部通过后才合并下一个。最终树为 `ff47ef2b2a40434637e71a0f39351eaad3f6265f`。
+
+合并不改变各项功能的状态：WP-ADA 与 WP-OCR 的质量门槛仍未通过，默认关闭。未部署、未发布。
+
+接入前必须处理：
+
+- #37：扫描 PDF 中截断的 Flate 图像仍报告成功，并静默缺少末几行，已实测确认。
+- #39：故障测试出现过两次原因不明的本地失败，双方各一次。之后连跑均通过，没有证明与改动无关。

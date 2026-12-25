@@ -2,6 +2,8 @@
 
 起点 master `866e9f5`。判据见预先冻结的 [PI-2 契约](PI2_SEMANTIC_CONTRACT.md)（提交 `3f61532`，早于任何修复）。本报告是实现方自测，不构成独立验收。
 
+独立验收结论：第五轮 [Codex 整体 PASS](https://github.com/flaggielover/ODIRAG/pull/25#pullrequestreview-6466045247)，绑定 `059d7fc`，已合并为 `34c9e2f`。以下正文保留送验时的记录。
+
 ## 1. 结果
 
 六套公开题集，每例对所有文档顺序求值：

@@ -33,6 +33,9 @@ from app.policy_intelligence.fact_extraction.patterns import (
 from app.policy_intelligence.fact_extraction.values import normalize_title
 from app.policy_intelligence.identity import document_number_key
 
+# a title or brackets opened here may still be open: marks inside them end no clause
+_MAY_BE_INSIDE = re.compile(r"[《（(]")
+
 
 class SubjectBinding(Enum):
     SELF = auto()
@@ -52,6 +55,7 @@ class SubjectBinder:
     def __init__(self, ctx: ExtractionContext, own_number: str | None) -> None:
         self._ctx = ctx
         self._own_key = document_number_key(own_number)
+        self._referred: dict[int, tuple[int, SubjectBinding]] = {}
 
     @classmethod
     def of(cls, ctx: ExtractionContext, facts: FactView) -> SubjectBinder:
@@ -117,12 +121,19 @@ class SubjectBinder:
         """Look for an antecedent in this sentence or the preceding one."""
 
         start = self._ctx.hard_sentence_start(position)
-        floor = self._ctx.hard_sentence_start(start - 1) if start > 0 else 0
+        # what stands before an earlier reference in the sentence has been looked through
+        floor, found = self._referred.get(start, (position + 1, SubjectBinding.UNKNOWN))
+        if floor > position:
+            floor = self._ctx.hard_sentence_start(start - 1) if start > 0 else 0
+            found = SubjectBinding.UNKNOWN
         for _, segment in reversed(self._clauses(floor, position)):
             topic = self._topic(segment)
             if isinstance(topic, SubjectBinding):
-                return topic
-        return SubjectBinding.UNKNOWN
+                found = topic
+                break
+        if not _MAY_BE_INSIDE.search(self._ctx.text, max(0, position - 82), position):
+            self._referred[start] = (position, found)
+        return found
 
     def _topic(self, segment: str) -> SubjectBinding | Literal["anaphor"] | None:
         """Return the named topic, an anaphor, or None for no topic."""
