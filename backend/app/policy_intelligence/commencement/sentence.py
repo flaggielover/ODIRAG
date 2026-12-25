@@ -46,7 +46,7 @@ _REWORDED = re.compile(
 # 施行日期D调整为D, D修改为D
 _AMENDED = re.compile(
     r"(?:[作做]出?了?(?:如下|以下)?(?:修改|调整|变更|更正)[，：]?[将把]?)?"
-    rf"(?:原)?(?:{w.FIELD}|{D}).*(?:{w.MOVE}|{w.HALT}|{D}|不再|取消|作废|另行|待定)"
+    rf"(?:原)?(?:{w.FIELD}|(?:{w.MOVE}[至到为]?)?{D}).*(?:{w.MOVE}|{w.HALT}|{D}|不再|取消|作废|另行|待定)"
 )
 # 原定D施行的《A》: the day only tells which policy is meant
 _KNOWN_BY = re.compile(rf"{D}起?[^，{D[1:-1]}]{{0,8}}的(?={M})")
@@ -246,6 +246,8 @@ class Sentence:
         right, named, _ = right.partition(next(iter(re.findall(M, right)), STOP))
         if named and w.BEFORE_NAME.search(right):
             return  # 《关于…的通知》要求暂缓施行《A》
+        if _says_the_day(names, self._mentions(behind), behind):
+            return  # 《关于…〈A〉的通知》规定的期限延长, 《A》自D起施行
         said = _about_the_act(right)
         turned = (
             (changes(said) and concerns(said) not in {"other", "part"})
@@ -459,6 +461,13 @@ def _tie(pattern: re.Pattern[str], rest: str, behind: str) -> Tie:
         return Tie.TOGETHER
     exact = pattern is w.FROM_DAY_OF and not w.PERIOD.search(rest)
     return Tie.FROM_DAY_OF if exact else Tie.FOLLOWS
+
+
+def _says_the_day(acts: Sequence[Mention], names: Sequence[Mention], text: str) -> bool:
+    """Whether what a changed notice means for its policy is said in the same sentence."""
+
+    ours = [name for name in names if name.title and any(name.title in act.title for act in acts)]
+    return bool(ours) and re.search(rf"{M}[^，]{{0,8}}{D}[^，]{{0,4}}{w.TAKE}", text) is not None
 
 
 def _leaves(clause: str) -> bool:

@@ -361,7 +361,8 @@ class Predicate:
         return self._undated(found)
 
     def _turned(self) -> bool:
-        return self.moved or self.stays or self.taken_back
+        compared = w.COMPARED.search(self.unit.shape) is not None
+        return self.moved or self.stays or self.taken_back or compared
 
     def _undated(self, found: Statement) -> Statement | None:
         says = self._without_days()

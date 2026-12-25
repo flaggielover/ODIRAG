@@ -376,7 +376,7 @@ def own_number(number: str) -> str:
 
 # 甲发2024年3号《A》, 以甲发2024年3号印发的《A》; 《A》[甲发2024年3号], 《A》, 文号甲发2024年3号
 _AHEAD = re.compile(
-    rf"(?<!按)(?<!照)(?<!据)(?:以|[（(])?(?P<n>{M})[）)]?(?:文件?)?(?:(?:印发|发布|公布|颁布|下发|出台|制定)的?)?(?P<t>{M})"
+    rf"(?<!按)(?<!照)(?<!据)(?:以|[（(])?(?P<n>{M})[）)]?(?:文件?)?(?:(?:印发|发布|公布|颁布|下发|出台|制定)的?|：)?(?P<t>{M})"
 )
 _BEHIND = re.compile(
     rf"(?P<t>{M})(?:[\[【](?P<n>{M})[\]】]|，?(?:文号|发文字号|编号)[为是：:]?(?P<m>{M})，?"
@@ -442,13 +442,21 @@ _ASIDE = re.compile(r"[（(]([^（）()]*)[）)]")
 _TELLS = re.compile(rf"原(?:定|为|是)?{D}|施行|实施|执行|生效|暂缓|延|推")
 
 
+# 推迟到明年元旦(2026年1月1日)
+_IN_FULL = re.compile(
+    rf"(?<=[至到于自为])(?:{D}(?:元旦|春节|五一|国庆|劳动节|[年月]?[初底末])|[^，。；：（(\ue000-\uf8ff]{{2,10}})节?"
+    rf"[（(](?:即|也就是)?(?P<b>{D})[）)]"
+)
+
+
 def _same_days(unit: Unit, shape: str) -> str:
     """明年6月1日(2024年6月1日): the day in brackets is the one before them, in full."""
 
     def one(found: re.Match[str]) -> str:
         return found["b"] if unit.day(found["a"]) is None else found["a"]
 
-    return re.sub(rf"(?P<a>{D})[（(](?:即|也就是)?(?P<b>{D})[）)]", one, shape)
+    shape = re.sub(rf"(?P<a>{D})[（(](?:即|也就是)?(?P<b>{D})[）)]", one, shape)
+    return _IN_FULL.sub(r"\g<b>", shape)
 
 
 def _without_asides(shape: str) -> str:

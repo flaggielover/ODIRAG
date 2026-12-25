@@ -237,6 +237,8 @@ BY_WHOM = re.compile(rf"({FIELD}已经?)由[\ue000-\ue7ff](?={MOVE})")
 WHEN_IT_TAKES = re.compile(
     rf"(?<=[\ue000-\ue7ff])的?(?:何时|什么时候)(?:正式)?{TAKE}(?=的(?:问题|事宜|事项))"
 )
+# 较原定日期推迟六个月
+COMPARED = re.compile(rf"(?:较|比)(?:原[先来定]?|此前|之前)[^，]{{0,8}}(?:{MOVE}|晚|早|后)")
 # 推迟到D后, 今年…仍: looks back on the change; 推迟到D后施行 leaves the day open
 ONCE_MOVED = re.compile(rf"(?<=[至到为]{D})后(?=，(?![^，]{{0,5}}{TAKE}))")
 # 自D起执行新的清单: another thing takes effect
