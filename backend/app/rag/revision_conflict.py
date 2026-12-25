@@ -1,49 +1,107 @@
-"""Veto direct revisions of a requested field without inferring the new answer."""
+"""Veto conflicting evidence. Do not choose a new value or resolve policy history."""
 
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from datetime import date
+from decimal import Decimal
 
-from app.rag.timing import timing_conflict
+from app.rag.timing import policy_timing, timing_conflict
 from app.retrieval.models import RetrievalHit
 
-# Only a question about the instrument itself can mean commencement.
-# In particular, an application window can start on a different date.
-_START = re.compile(
-    r"(?:请问)?(?:是|从|自|现在|已经|是否|已|目前)*"
-    r"(?:何时|什么时候|哪天|哪一天|几时|什么时间)?(?:起|开始|正式)*"
-    r"(?:启用|适用|执行|施行|实施|生效|实行|开始)(?:了|吗|呢|没有)*[?？。]?$"
-)
 _AMOUNT = re.compile(r"金额|补助标准|补贴标准|多少钱|多少万?元")
 _LIMIT = re.compile(r"截止|截至|申请期限|申报期限")
-_MONEY_CHANGE = re.compile(
-    r"(?:金额|补助标准|补贴标准|补助金额|补贴金额)"
-    r"(?:由|从|原为)?(?:[0-9.]+[亿万]?元)?(?:调整|变更|修改|提高|上调|下调|降低|改)(?:为|至)"
+_MONEY = re.compile(r"(\d{1,16}(?:\.\d+)?)(亿|万|千)?元")
+_SCALE = {"亿": 100000000, "万": 10000, "千": 1000, None: 1}
+_DATE = re.compile(r"(\d{4})[年./-](\d{1,2})[月./-](\d{1,2})日?")
+_APPLICATION = re.compile(r"截止|截至|受理|申请|申报")
+_CHANGE = re.compile(
+    r"调[整高低]|变更|修改|提高|上调|下调|降低|改为|延[长期至后]|提前|顺延|推迟|另行"
 )
-_DATE_CHANGE = re.compile(
-    r"(?:截止(?:日期|时间)?|申请期限|申报期限)"
-    r"(?:(?:由|从)[0-9年月日./-]+)?(?:调整|变更|修改|提前|延期|延长|推迟|顺延|改)(?:为|至|到)"
+_UNASSERTED = re.compile(
+    r"拟|建议|草案|征求意见|不属实|不实|谣言|失实|不变|并非|并未|不予|暂不|未(?:作|予以)?(?:调整|变更|修改|提高|延长)"
 )
-_PREFIX = re.compile(r"^(?:现|决定|将|对|把)*")
-_SUBJECT = re.compile(
-    r"^(?:中|的|规定的)?(?:每[艘人户个台辆家])?(?:申请|申报|项目|补贴|补助|资金)?$"
-)
-_NEGATIVE = re.compile(r"^(?:暂不|未|不予|拟|建议)|不变$")
+_BASIS = re.compile(r"(?:根据|依据|参照|按照|依照)$")
+_OTHER_ACCOUNT = re.compile(r"培训经费|管理费|预算总额|罚款|违约金")
+_OTHER_TOPIC = re.compile(r"申请|受理|申报|培训|项目|对象|范围|条件|资格|材料|部门")
+_HISTORY = re.compile(r"(?:调整|变更|修订|修改)前")
 
 
-def _direct_change(text: str, target: str, field: re.Pattern[str]) -> bool:
-    for clause in re.split(r"[。；;！？，,]", text):
-        subject = _PREFIX.sub("", clause, count=1)
-        for name in (f"《{target}》", target):
-            if subject.startswith(name) and _changed(subject[len(name) :], field):
-                return True
-    return False
+def _published(hit: RetrievalHit) -> date | None:
+    try:
+        return date.fromisoformat(str(hit.metadata.get("publish_date"))[:10])
+    except ValueError:
+        return None
 
 
-def _changed(rest: str, field: re.Pattern[str]) -> bool:
-    match = field.search(rest)
-    return bool(match and _SUBJECT.fullmatch(rest[: match.start()]) and not _NEGATIVE.search(rest))
+def _relevant(fact: RetrievalHit, notice: RetrievalHit) -> bool:
+    if notice.document_id == fact.document_id:
+        return False
+    old, new = _published(fact), _published(notice)
+    # Tied or unknown publication order cannot justify ignoring a conflict.
+    return old is None or new is None or old <= new
+
+
+def _statements(content: str, title: str) -> Iterator[str]:
+    """Bound ownership to the named instrument, not the whole notice."""
+    text = "".join(content.split())
+    for sentence in re.split(r"[。；;！？]", text):
+        before, found, rest = sentence.partition(title)
+        if not found or _BASIS.search(before.removesuffix("《")) or _UNASSERTED.search(before):
+            continue
+        if "《" in before and not before.endswith("《"):
+            continue
+        # Do not borrow values from a following instrument or treat a
+        # different (longer) quoted title as a reference to this one.
+        if before.endswith("《") and not rest.startswith("》"):
+            continue
+        body = rest.removeprefix("》").partition("《")[0]
+        for clause in re.split("[，,]", body):
+            if clause and not _UNASSERTED.search(clause):
+                yield clause
+
+
+def _money(text: str) -> list[Decimal]:
+    return [Decimal(m[1]) * _SCALE[m[2]] for m in _MONEY.finditer(text)]
+
+
+def _dates(text: str) -> list[tuple[int, int, int]]:
+    return [(int(m[1]), int(m[2]), int(m[3])) for m in _DATE.finditer(text)]
+
+
+def _contradicts(body: str, statement: str, money: bool) -> bool:
+    if money:
+        if _OTHER_ACCOUNT.search(statement):
+            return False
+        amounts = _money(statement)
+        if amounts:
+            return set(_money(body)) != {amounts[-1]}
+        return bool(_AMOUNT.search(statement) and _CHANGE.search(statement))
+    if not _APPLICATION.search(statement):
+        return False
+    days = _dates(statement)
+    if days:
+        return set(_dates(body)) != {days[-1]}
+    return bool(_CHANGE.search(statement))
+
+
+def _veto(question: str, title: str, fact: RetrievalHit, context: Sequence[RetrievalHit]) -> bool:
+    money = bool(_AMOUNT.search(question))
+    if money or _LIMIT.search(question):
+        if _HISTORY.search(question):
+            return False
+        return any(
+            _contradicts("".join(fact.content.split()), statement, money)
+            for notice in context
+            if _relevant(fact, notice)
+            for statement in _statements(notice.content, title)
+        )
+    # Look at the evidence for the named document, not the wording or
+    # word order of the question. A separate process has its own dates.
+    if _OTHER_TOPIC.search(question) or not policy_timing(fact).supported:
+        return False
+    return timing_conflict([fact], context)
 
 
 def revised_fact(
@@ -55,18 +113,6 @@ def revised_fact(
         if len(title) < 3 or title not in text:
             continue
         question = text.replace(f"《{title}》", "").replace(title, "").strip("，,")
-        if _START.fullmatch(question) and timing_conflict([hit], context):
-            return True
-        if _field_changed(question, title, hit.document_id, context):
-            return True
-    return False
-
-
-def _field_changed(question: str, title: str, owner: str, context: Sequence[RetrievalHit]) -> bool:
-    for intent, change in ((_AMOUNT, _MONEY_CHANGE), (_LIMIT, _DATE_CHANGE)):
-        if intent.search(question) and any(
-            hit.document_id != owner and _direct_change("".join(hit.content.split()), title, change)
-            for hit in context
-        ):
+        if _veto(question, title, hit, context):
             return True
     return False

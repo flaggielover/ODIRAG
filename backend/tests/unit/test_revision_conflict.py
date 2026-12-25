@@ -35,3 +35,46 @@ def test_require_direct_change_of_requested_fact(suffix, body, veto, reverse):
     query = f"《{TITLE}》{suffix}？"
     assert not revised_fact(query, [fact], [fact])
     assert revised_fact(query, [fact], [change, fact] if reverse else [fact, change]) is veto
+
+
+@pytest.mark.parametrize(
+    "when,body,expected",
+    [
+        ("2022-01-01", "补助标准由3万元调整为5万元。", False),
+        ("2022-01-01", "补助标准调整为8万元。", False),
+        ("2024-01-01", "补助标准调整为8万元的说法不属实。", False),
+        ("2024-01-01", "补助标准拟调整为8万元。", False),
+        ("2024-01-01", "补助标准调整为5万元。", False),
+        ("2024-01-01", "第三条补助标准改为50000元。", False),
+        ("2024-01-01", "第三条补助标准改为8万元。", True),
+        ("2024-01-01", "申请截止日期延至2024年9月30日。", False),
+        ("2024-01-01", "第三条补助标准改为另行通知。", True),
+        ("2024-01-01", "第三条培训经费调整至8万元。", False),
+    ],
+)
+def test_compare_published_facts(when, body, expected):
+    fact = RetrievalHit(
+        "c", "d", "每艘补助标准为5万元。", TITLE, "", 1.0, metadata={"publish_date": "2023-12-01"}
+    )
+    notice = RetrievalHit(
+        "n", "u", f"《{TITLE}》{body}", "新通知", "", 1.0, metadata={"publish_date": when}
+    )
+    assert revised_fact(TITLE + "每艘补助标准是多少？", [fact], [fact, notice]) is expected
+
+
+@pytest.mark.parametrize(
+    "body,update",
+    [
+        ("补助标准5万元，培训经费8万元。", "第三条补助标准调整为8万元。"),
+        (
+            "申请截止日期2024年3月31日，培训于2024年9月30日举行。",
+            "申请截止日期延长至2024年9月30日。",
+        ),
+    ],
+)
+def test_other_values_in_source_cannot_justify_the_old_answer(body, update):
+    fact = RetrievalHit("c", "d", body, TITLE, "", 1.0)
+    notice = RetrievalHit("n", "u", f"《{TITLE}》{update}", "新通知", "", 1.0)
+    assert revised_fact(
+        TITLE + ("申请截止日期是哪天" if "截止" in update else "补助金额是多少"), [fact], [notice]
+    )
