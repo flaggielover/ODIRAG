@@ -1,0 +1,353 @@
+"""A document as units in which every mention of a policy and every date is one character.
+
+The wording rules then never see the words inside a title (《…施行细则》) or inside a
+date, and a line break or a space in the middle of a sentence does not matter. Every
+character keeps its place in the text, so evidence always quotes the text itself.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterator
+from dataclasses import dataclass, field, replace
+from datetime import date
+
+from app.policy_intelligence.fact_extraction.context import ExtractionContext
+from app.policy_intelligence.fact_extraction.patterns import _NUMBER, _WRITTEN_DATE, CJK
+from app.policy_intelligence.fact_extraction.values import normalize_title, read_written_date
+from app.policy_intelligence.identity import NumberMention, document_number_mentions
+
+FIRST_MENTION, FIRST_DATE = 0xE000, 0xE800
+M, D = "[\ue000-\ue7ff]", "[\ue800-\uefff]"
+_MOST = FIRST_DATE - FIRST_MENTION
+
+GENRE = (
+    r"(?:办法|规定|细则|条例|方案|规则|规程|意见|标准|措施|指南|目录|准则|规范|制度|通则|章程"
+    r"|计划|规划|政策|清单)"
+)
+ACT_GENRE = r"(?:通知|公告|决定|通告|函|批复|公示|通报|令)"
+
+_DATE = re.compile(_WRITTEN_DATE)
+_OPEN, _CLOSE = "《〈<", "》〉>"
+_SHORT = re.compile(r"以下(?:简称|统称|称)(?:为)?[《“\"]?([^》”\"，,）)]{2,20})")
+_SELF = re.compile(rf"本(?:实施)?(?P<genre>{GENRE})")
+_PRONOUN = re.compile(rf"(?:该|此|这一|上述|前述|以上|两[个份部项]?)(?P<genre>{GENRE}|文件)")
+_ATTACHED = re.compile(rf"(?:所附|印发)的?{GENRE}")  # 甲发2024年3号文件所附细则
+_NAMED_NEXT = re.compile(r"[^。；\n]*[：:（(]\s*《")  # 上述两个文件(《A》《B》)
+_SEVERAL = re.compile(r"上述|前述|以上|两")
+_ISSUED = re.compile(r"(?:印发|发布|公布|颁布|下发|出台|转发|制定)$")
+_ACT = re.compile(rf"关于.+{ACT_GENRE}$|.+的{ACT_GENRE}$")
+_BARE = re.compile(rf"[{CJK}A-Za-z0-9]{{2,40}}?{GENRE}(?:（(?:试行|暂行|修订)）)?")
+_BARE_LEAD = re.compile(
+    r"^.*(?:关于|决定|同意|施行|实施|执行|生效|延期|暂缓|推迟|提前|调整|将|把|对|就|由|据|按|照|除"
+    r"|和|与|及)"
+)
+_VAGUE = re.compile(
+    rf"^(?:有关|相关|配套|其他|其它|各项|原|新|旧|现行|上级|下列|以下|本|该)*{GENRE}$"
+)
+
+_NUMBER_LEAD = re.compile(
+    r"(?:经研究)?(?:决定|同意|现)?[将把对](?=.{2})"
+    r"|.*(?:日起?|施行|实施|执行|生效|延期|推迟|暂缓|暂停|恢复|提前|撤销|废止|取消)(?=.{2})"
+)
+
+# where a line break ends a statement even without punctuation
+_ITEM = re.compile(
+    r"\s*(?:[一二三四五六七八九十]+、|[（(][一二三四五六七八九十\d]+[）)]|\d+[.．、]|第[^\s]{1,6}条|附件|附表)"
+)
+_OPEN_END = re.compile(
+    r"(?:[至到自于为由从的将对和与及、，,]|关于|(?<!的)决定|\d年|\d月|\d年\s*\d{1,2}|\d月\s*\d{1,2})$"
+)
+_RUNS_ON = re.compile(
+    r"\s*(?:月\s*\d|日[起前后止，。；]|[至到为起、，,）)]|的|(?:施行|实施|执行|生效)[。，；])"
+)
+_TABLE_ROW = re.compile(
+    rf"[^\S\n]*\d*[.、]?[^\S\n]*《[^》\n]+》(?:[^\S\n|]*\|?[^\S\n]*{_WRITTEN_DATE})+[^\S\n|]*\|?[^\S\n]*(?=\n)"
+)
+_DIGITS = "0123456789〇○◯零一二三四五六七八九"
+_MUTE = "“”\"'‘’|｜"  # quotation marks and the lines of a table
+_WRAPPED = 24  # a line this long that ends without punctuation is taken to be wrapped
+
+
+@dataclass(frozen=True, slots=True)
+class Mention:
+    """A policy, or a notice about one, as a unit names it."""
+
+    title: str  # normalised; empty when only a 文号 is given
+    number: str | None = None
+    act: bool = False  # a notice, decision, ... named by its own title
+    is_self: bool = False  # 本办法
+    quoted: bool = True
+    region: str | None = None  # the place written before the title
+
+
+@dataclass(slots=True)
+class Unit:
+    """One sentence: ``shape`` with one character for each mention and date."""
+
+    start: int
+    end: int
+    shape: str
+    mentions: list[Mention] = field(default_factory=list)
+    dates: list[tuple[date | None, date | None]] = field(default_factory=list)
+    heading: bool = False
+    question: bool = False
+
+    def mention(self, mark: str) -> Mention:
+        return self.mentions[ord(mark) - FIRST_MENTION]
+
+    @property
+    def own_number(self) -> str | None:
+        """The 文号 on a line of its own, which is that of the document."""
+
+        alone = re.fullmatch(M, self.shape) and not self.mentions[0].title
+        return self.mentions[0].number if alone else None
+
+    def day(self, mark: str) -> date | None:
+        """The day a date names; None when it is not one exact day."""
+
+        first, last = self.dates[ord(mark) - FIRST_DATE]
+        return first if first == last else None
+
+
+def title_key(title: str) -> str:
+    """``normalize_title`` that also folds the brackets of a title inside a title."""
+
+    return normalize_title(title).translate(str.maketrans("〈〉<>", "《》《》"))
+
+
+def units(ctx: ExtractionContext) -> list[Unit]:
+    """The sentences of a document, with short names and pronouns resolved."""
+
+    reader = _Names(ctx)
+    heading = title_key(ctx.title)
+    found: list[Unit] = []
+    for start, end in _spans(ctx.text):
+        unit = reader.read(start, end)
+        unit.heading = bool(heading) and title_key(ctx.text[start:end]) == heading
+        found.append(unit)
+    return found
+
+
+def title_unit(ctx: ExtractionContext) -> Unit:
+    """The title of the document read as a sentence; its offsets have no meaning."""
+
+    return _Names(replace(ctx, text=ctx.title)).read(0, len(ctx.title))
+
+
+def is_issue_of(title: str, inner_start: int) -> bool:
+    """关于印发《T》的通知 is T itself, not a notice about it."""
+
+    return bool(_ISSUED.search(title[:inner_start]))
+
+
+# --- sentences ---------------------------------------------------------------- #
+def _spans(text: str) -> Iterator[tuple[int, int]]:
+    start = 0
+    for match in re.finditer(r"[。；;！!？?\n]", text):
+        if match.group() == "\n" and _continues(text, start, match.start()):
+            continue
+        if text[start : match.end()].strip():
+            yield start, match.end()
+        start = match.end()
+    if text[start:].strip():
+        yield start, len(text)
+
+
+def _continues(text: str, start: int, at: int) -> bool:
+    """Whether the line break at ``at`` stands in the middle of a sentence."""
+
+    if _TABLE_ROW.match(text, max(start, text.rfind("\n", 0, at) + 1)):
+        return False
+    line = text[max(start, text.rfind("\n", 0, at) + 1) : at].strip()
+    following = text[at + 1 :].split("\n", 1)[0] if at + 1 < len(text) else ""
+    if not line or not following.strip() or line[-1] in "：:" or _ITEM.match(following):
+        return False
+    if _OPEN_END.search(line) or _RUNS_ON.match(following):
+        return True
+    alone = _DATE.fullmatch(re.sub(r"\s", "", following)) or len(following.strip()) < 4
+    return len(line) >= _WRAPPED and not alone and not following.lstrip().startswith("《")
+
+
+# --- names --------------------------------------------------------------------- #
+class _Names:
+    """Reads units in order and remembers what short names and pronouns stand for."""
+
+    def __init__(self, ctx: ExtractionContext) -> None:
+        self.text = ctx.text
+        self.subject = Mention(title_key(ctx.subject), is_self=True)
+        self.short: dict[str, Mention] = {}
+        self.recent: list[Mention] = []  # the policies of the last unit that named any
+        self.listed = False  # whether that unit was a line of a list
+
+    def read(self, start: int, end: int) -> Unit:
+        raw = self.text[start:end]
+        unit = Unit(start, end, "", question=raw.rstrip()[-1:] in "？?")
+        shape: list[str] = []
+        numbers = {_number_start(found): found for found in document_number_mentions(raw)}
+        at = 0
+        while at < len(raw):
+            if (stop := self._special(raw, at, numbers, unit, shape)) is None:
+                if not raw[at].isspace() and raw[at] not in _MUTE:
+                    shape.append(raw[at])
+                stop = at + 1
+            at = stop
+        unit.shape = _without_asides("".join(shape))
+        if not unit.mentions:
+            self._bare(unit)
+        self._remember(unit)
+        return unit
+
+    def _special(
+        self,
+        raw: str,
+        at: int,
+        numbers: dict[int, NumberMention],
+        unit: Unit,
+        shape: list[str],
+    ) -> int | None:
+        """Read a title, date, 文号 or pronoun at ``at``; returns where it ends."""
+
+        if raw[at] == "《" and (stop := _closing(raw, at)) is not None:
+            return self._quoted(raw, at, stop, unit, shape)
+        if raw[at] in _DIGITS and (found := _DATE.match(raw, at)):
+            shape.append(_mark(unit.dates, read_written_date(found.group()), FIRST_DATE))
+            return found.end()
+        if number := numbers.get(at):
+            name = Mention("", number.raw[at - number.start :])
+            shape.append(_mark(unit.mentions, name, FIRST_MENTION))
+            stop = _skip(raw, _skip(raw, number.end, "文"), "件")
+            attached = _ATTACHED.match(raw, stop)
+            return attached.end() if attached else stop
+        if (word := _SELF.match(raw, at)) and self._own(word.group("genre")):
+            shape.append(_mark(unit.mentions, self.subject, FIRST_MENTION))
+            return word.end()
+        if word := _PRONOUN.match(raw, at):
+            named = _NAMED_NEXT.match(raw, word.end())
+            meant = [] if named else self._meant(word, unit)
+            shape.extend(meant or raw[at : word.end()])
+            return word.end()
+        return None
+
+    def _own(self, genre: str) -> bool:
+        return genre in self.subject.title[-6:] or not re.search(GENRE, self.subject.title[-6:])
+
+    def _quoted(self, raw: str, at: int, stop: int, unit: Unit, shape: list[str]) -> int:
+        title = title_key(raw[at + 1 : stop])
+        inner = title.find("《")
+        bracket = re.match(r"\s*[（(]([^（）()]{1,80})[）)]", raw[stop + 1 :])
+        number = _NUMBER.search(bracket.group(1)) if bracket else None
+        short = _SHORT.search(bracket.group(1)) if bracket else None
+        if inner > 0 and is_issue_of(title, inner):
+            title = title[inner + 1 : title.rfind("》")]
+            inner = -1
+        name = self.short.get(title) or Mention(
+            title,
+            number.group() if number else None,
+            act=bool(_ACT.search(title)) and (inner >= 0 or "关于" in title),
+            region=_place_before("".join(shape)),
+        )
+        if short:
+            self.short[title_key(short.group(1))] = name
+        shape.append(_mark(unit.mentions, name, FIRST_MENTION))
+        return stop + 1 + (bracket.end() if bracket and (number or short) else 0)
+
+    def _meant(self, word: re.Match[str], unit: Unit) -> list[str]:
+        genre = word.group("genre")
+        if _SEVERAL.match(word.group()):
+            meant = self.recent
+        else:
+            known = [*unit.mentions, *self.recent] if not unit.mentions else unit.mentions[-1:]
+            fitting = [name for name in known if name.title.endswith(genre)]
+            meant = (fitting or known)[-1:]
+        meant = [name for name in meant if not name.act]
+        joined: list[str] = []
+        for name in meant:
+            joined.append(_mark(unit.mentions, name, FIRST_MENTION))
+        return joined
+
+    def _bare(self, unit: Unit) -> None:
+        """Titles written without 《》: kept as unquoted, compared by their ending."""
+
+        def named(match: re.Match[str]) -> str:
+            text = match.group()
+            lead = _BARE_LEAD.match(text)
+            title = text[lead.end() :] if lead else text
+            if len(title) < 5 or _VAGUE.match(title):
+                return text
+            name = Mention(title_key(title), quoted=False)
+            return text[: len(text) - len(title)] + _mark(unit.mentions, name, FIRST_MENTION)
+
+        unit.shape = _BARE.sub(named, unit.shape)
+
+    def _remember(self, unit: Unit) -> None:
+        names = [name for name in unit.mentions if not name.act]
+        if not names or unit.own_number is not None:
+            return
+        line = re.fullmatch(
+            rf"(?:[\d一二三四五六七八九十]+[.．、]|[（(].{{1,3}}[）)])?{M}[；;。，,、]?", unit.shape
+        )
+        self.recent = [*self.recent, *names] if line and self.listed else names
+        self.listed = line is not None
+
+
+def _mark(values: list, value: object, first: int) -> str:  # type: ignore[type-arg]
+    if len(values) >= _MOST:
+        return ""
+    values.append(value)
+    return chr(first + len(values) - 1)
+
+
+def _number_start(found: NumberMention) -> int:
+    """Where the 文号 itself begins: 暂停施行甲发2024年3号 is read from 甲."""
+
+    lead = _NUMBER_LEAD.match(found.raw)
+    return found.start + (lead.end() if lead else 0)
+
+
+def _skip(raw: str, at: int, word: str) -> int:
+    return at + len(word) if raw.startswith(word, at) else at
+
+
+def _closing(raw: str, at: int) -> int | None:
+    """The bracket that closes the title opened at ``at``; titles may be nested."""
+
+    depth = 0
+    for index in range(at, min(len(raw), at + 160)):
+        if raw[index] in _OPEN:
+            depth += 1
+        elif raw[index] in _CLOSE:
+            depth -= 1
+            if depth == 0:
+                return index
+    return None
+
+
+# 两份文件(《A》《B》)
+_MEMBERS = re.compile(rf"(?<=文件|制度|规定|办法)[（(]({M}(?:[、，,和与及]?{M})*)[）)]")
+# 《A》(D起施行)延期至D
+_KNOWN_DAY = re.compile(
+    rf"(?<={M})[（(][自从]?{D}起?(?:正式)?(?:施行|实施|执行|生效)[）)](?=.*{D})"
+)
+_ASIDE = re.compile(r"[（(]([^（）()]*)[）)]")
+_TELLS = re.compile(rf"原(?:定|为|是)?{D}|施行|实施|执行|生效|暂缓|延|推")
+
+
+def _without_asides(shape: str) -> str:
+    """Brackets go, unless they speak of a commencement; then they are a clause."""
+
+    shape = _KNOWN_DAY.sub("", shape)
+    shape = _MEMBERS.sub(r"\1", shape)
+    return _ASIDE.sub(lambda m: f"，{m[1]}，" if _TELLS.search(m[1]) else "", shape)
+
+
+_PLACE = re.compile(
+    rf"(?P<place>[{CJK}]{{1,6}}?(?:省|市|县|自治区|自治州|特别行政区))[{CJK}]{{0,14}}?"
+    r"(?:局|厅|委|委员会|政府|办公室|中心)?(?:印发|制定|发布|出台)?的?$"
+)
+
+
+def _place_before(shape: str) -> str | None:
+    found = _PLACE.search(re.split(r"[，。：；]", shape)[-1])
+    place = found.group("place") if found else None
+    return None if place is None or re.match(r"[我全本各]", place) else place

@@ -1,0 +1,382 @@
+"""One sentence: which policies it speaks about, what it says, and how it ties them."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterator, Sequence
+from dataclasses import replace
+
+from app.policy_intelligence.commencement import wording as w
+from app.policy_intelligence.commencement.predicate import STOP, Predicate, Subject, changes, last
+from app.policy_intelligence.commencement.statements import Link, Says, Statement, Tie
+from app.policy_intelligence.commencement.tokens import GENRE, D, M, Mention, Unit, title_key
+from app.policy_intelligence.models import Evidence
+
+_CLAUSES = re.compile("[，：]")
+_WIDE = str.maketrans(",:;", "，：；")
+_OWN_VERB = re.compile(rf"{w.MOVE}|{w.HALT}|{D}|{w.FIELD}")
+_WITH = re.compile(r"(?:在|随|随同|与|和|同|自|从|待|于|及其?)$")
+_LABEL = re.compile(r"(?:表|说明|情况|事项|通知|附件)[：:]?$")
+_ITEM = re.compile(r"^(?:[一二三四五六七八九十]+、|\d+[.．、](?!\d))")
+# "延期至D起施行的文件" above its list
+_LIST_TITLE = re.compile(
+    rf"(?P<said>[^，{M[1:-1]}]*{w.TAKE})的(?:文件|制度|{GENRE})(?:名单|目录|清单)?：?"
+)
+# "第十条修改为: 本办法自D起施行": the text of the policy as it reads from now on
+_REWORDED = re.compile(
+    rf"(?:(?:修改|调整|变更|更改|改)为：?|作出?了?(?:如下|以下)(?:修改|调整|变更|更正)："
+    rf"|(?:修改|调整|变更|更正)如下：)(?={M})"
+)
+_ENDS_IN_NAME = re.compile(rf"{M}(?:须|应)?$")
+_LISTED = re.compile(rf"：(?={M}(?:[、，]?(?:和|与|及)?{M})*$)")
+
+
+class Sentence:
+    def __init__(
+        self,
+        unit: Unit,
+        evidence: Evidence,
+        topic: tuple[Mention, ...],
+        own: str,
+        reports: bool,
+        before: Statement | None = None,
+    ) -> None:
+        self.before = before  # the last statement of the sentence before
+        self.basis: tuple[Mention, ...] = ()
+        self.unit = unit
+        self.shape = joined(unit.shape)
+        self.evidence = evidence
+        self.topic = topic
+        self.own = own  # the policy whose text this is
+        self.planned = _planned(self.shape)
+        self.hearsay = reports or w.HEARSAY.search(self.shape) is not None
+        self.acts: list[Statement] = []
+        self.excepted: list[Mention] = []
+        self.carried = False
+        self.lists = False  # a heading of the lines below
+        self.subjects = self._list_ahead() or self._reworded(topic) or self._subjects(topic)
+        if w.CHANGED_AHEAD.search(self.shape):
+            names = [name for name in unit.mentions if not name.act]
+            self.acts.extend(Statement(name, Says.REPORTED, (evidence,)) for name in names)
+        named = (name for item in self.subjects for name in item.names if not self.carried)
+        self.named = tuple(dict.fromkeys(named))
+
+    def _mentions(self, shape: str) -> tuple[Mention, ...]:
+        return tuple(self.unit.mention(mark) for mark in re.findall(M, shape))
+
+    # --- who the sentence is about -------------------------------------------- #
+    def _list_ahead(self) -> list[Subject]:
+        """下列文件延期施行, with the list behind the colon or on the lines below."""
+
+        if titled := _LIST_TITLE.fullmatch(self.shape):
+            self.carried = self.lists = True
+            return [Subject((Mention(""),), "", [titled.group("said")])]
+        if not w.LIST_AHEAD.search(self.shape):
+            return []
+        head, _, names = _LISTED.sub(STOP, self.shape).partition(STOP)
+        if re.search(M, head):
+            return []
+        self.carried = not names
+        clauses = [item for item in _CLAUSES.split(w.LIST_AHEAD.sub("", head)) if item]
+        return [Subject(self._mentions(names) or (Mention(""),), "", clauses)]
+
+    def _reworded(self, topic: tuple[Mention, ...]) -> list[Subject]:
+        """第十条修改为"本办法自D起施行": the policy is the one named before."""
+
+        found = _REWORDED.search(self.shape)
+        if found is None:
+            return []
+        own = self.unit.mention(self.shape[found.end()])
+        if not own.is_self:
+            return []
+        clauses = _CLAUSES.split(self.shape[found.end() + 1 :])
+        named = [name for name in self._mentions(self.shape[: found.start()]) if not name.act]
+        names = tuple(named) or topic or (replace(own, is_self=False),)
+        return [Subject(names, "", [f"调整为{clauses[0]}", *clauses[1:]])]
+
+    def _subjects(self, topic: tuple[Mention, ...]) -> list[Subject]:
+        found: list[Subject] = []
+        ahead: list[str] = []  # the clauses before the first name
+        for clause in _CLAUSES.split(self.shape):
+            opened = self._named_in(clause)
+            if opened and not found:
+                opened[0].ahead = ahead
+            found.extend(opened)
+            if not found:
+                ahead.append(clause)
+            if not opened:
+                self._continue(found, clause, topic)
+        return found
+
+    def _named_in(self, clause: str) -> list[Subject]:
+        opened: list[Subject] = []
+        groups = list(w.GROUP.finditer(clause))
+        at = 0
+        for index, group in enumerate(groups):
+            left, right = clause[at : group.start()], clause[group.end() :]
+            predicate = clause[group.end() : _end(clause, groups[index:])]
+            at = group.end()
+            names = self._mentions(group.group())
+            if self._set_apart(names, left, right):
+                continue
+            if not opened or _own_predicate(left, predicate):
+                opened.append(Subject(names, left, [predicate]))
+        return opened
+
+    def _set_apart(self, names: tuple[Mention, ...], left: str, right: str) -> bool:
+        """Names that are not what the clause is about: a basis, an exception, a notice."""
+
+        self._withdrawn(names, left, right)
+        acts = [name for name in names if name.act]
+        if acts:
+            for name in acts:
+                self._act(name, left, right)
+            return True
+        excepted = w.EXCEPT.search(left) and re.match(r"以?外|之外", right)
+        if excepted or w.SPARED.search(left):
+            self.excepted.extend(names)
+            return True
+        if w.WITHDRAWN.search(left):
+            if re.match(rf"的?(?:{w.MOVE}|{w.HALT})", right):  # 撤销《A》推迟施行的决定
+                quote = (self.evidence,)
+                self.acts.extend(Statement(x, Says.MOVED, quote, withdraws=True) for x in names)
+                return False
+            return re.match(w.DAY_SET, right) is None
+        if not w.BASIS.search(left) or w.BEFORE_NAME.search(left):
+            return False
+        self.basis = names
+        if w.CHANGED_BASIS.match(right):
+            self.acts.extend(Statement(name, Says.REPORTED, (self.evidence,)) for name in names)
+        return True
+
+    def _continue(self, found: list[Subject], clause: str, topic: tuple[Mention, ...]) -> None:
+        """A clause without a name goes on about the policy named before it."""
+
+        if re.search(M, clause):
+            return
+        if not clause or _leaves(clause):
+            if found:
+                found[-1].clauses.append(STOP)
+        elif found:
+            found[-1].clauses.append(clause)
+        elif self.basis and w.ITS.search(clause):  # 为保证《A》施行, 将其施行日期推迟
+            found.append(Subject(self.basis, "", [clause.replace("其", "", 1)]))
+        elif topic and not self.unit.mentions:
+            self.carried = True
+            found.append(Subject(topic, "", [clause]))
+
+    def _withdrawn(self, names: tuple[Mention, ...], left: str, right: str) -> None:
+        """A document that is withdrawn; it may be a notice that changed a commencement."""
+
+        if w.WITHDRAWN.search(left) or w.WITHDRAWS.match(right):
+            evidence = (self.evidence,)
+            self.acts.extend(
+                Statement(replace(name, act=True), Says.MOVED, evidence, withdraws=True)
+                for name in names
+                if name.act or not name.title
+            )
+
+    def _act(self, name: Mention, left: str, right: str) -> None:
+        """《关于延期施行〈A〉的通知》: what is said about it, for every policy in its title."""
+
+        withdrawn = bool(w.WITHDRAWN.search(left) or w.WITHDRAWS.match(right))
+        says, act = (Says.MOVED, "") if withdrawn else (Says.CITED, name.title)
+        self.acts.extend(
+            Statement(about, says, (self.evidence,), act=act, withdraws=withdrawn)
+            for about in _policies_in(name.title)
+        )
+
+    # --- what it says ----------------------------------------------------------- #
+    def statements(self) -> list[Statement]:
+        if self.planned or w.DENIED.search(self.shape):
+            return []
+        withdrawn = any(item.withdraws and not item.about.act for item in self.acts)
+        found = [
+            replace(
+                self._weighed(item),
+                plain=item.plain and not withdrawn,
+                withdraws=withdrawn,
+                unaffected=w.UNAFFECTED.search(self.shape) is not None,
+            )
+            for item in self._predicates()
+            if not self._of_its_own(item)
+        ]
+        found.extend(Statement(name, Says.KEPT, (self.evidence,)) for name in self.excepted)
+        decided = {item.about.title for item in found if item.says in {Says.DAY, Says.ORIGINAL}}
+        return [*found, *(item for item in self.acts if item.about.title not in decided)]
+
+    def _predicates(self) -> list[Statement]:
+        found: list[Statement] = []
+        for subject in self.subjects:
+            predicate = Predicate(
+                self.unit, self.evidence, self.carried, last(found) or self.before
+            )
+            if (said := predicate.read(subject)) is not None and self._supported(said):
+                found.extend(replace(said, about=name) for name in subject.names)
+        return found
+
+    def _supported(self, item: Statement) -> bool:
+        """A sentence without a name counts for the policy named before it only when it
+        gives a day or suspends; a heading such as 施行日期调整表 does neither."""
+
+        if not self.carried or item.says in {Says.DAY, Says.ORIGINAL, Says.KEPT}:
+            return True
+        if _LABEL.search(self.shape):
+            return False
+        return item.says is Says.PART or any(
+            pattern.search(self.shape)
+            for pattern in (re.compile(D), w.LEFT_OPEN, w.NOT_YET, w.LIST_AHEAD)
+        )
+
+    def _of_its_own(self, item: Statement) -> bool:
+        """The clause of a policy about itself is read with its facts, not here."""
+
+        return item.plain and (item.about.is_self or item.about.title == self.own != "")
+
+    def _weighed(self, item: Statement) -> Statement:
+        """What a report says is not a decision, even when it gives the day."""
+
+        firm = item.says in {Says.PART, Says.KEPT} or (item.plain and item.says is Says.DAY)
+        return item if firm or not self.hearsay else replace(item, says=Says.REPORTED)
+
+    # --- which policies it ties together ------------------------------------------ #
+    def links(self) -> list[Link]:
+        if self.planned or w.DENIED.search(self.shape):
+            return []
+        found = [link for clause in self._link_clauses() for link in self._leading(clause)]
+        if not found and w.TOGETHER.search(self.shape) and not w.NOT_TOGETHER.search(self.shape):
+            found.extend(self._joint())
+        return found
+
+    def _link_clauses(self) -> list[str]:
+        """The clauses; 待《B》施行后, 再施行《A》 counts as one."""
+
+        whole = w.ONCE_IN_FORCE.sub(
+            lambda found: f"待{found['b'] or found['c'] or found['d']}施行后", self.shape
+        )
+        whole = w.WHENEVER.sub(lambda found: f"待{found.group('b')}施行后", whole)
+        return _CLAUSES.split(whole)
+
+    def _leading(self, clause: str) -> Iterator[Link]:
+        """《A》自《B》施行之日起施行, 《A》随《B》一并施行."""
+
+        for pattern in (w.FROM_DAY_OF, w.CONDITIONAL_ON, w.WHEN_IN_FORCE, w.AFTER_LEADER):
+            match = pattern.search(clause)
+            if match is None or not w.TAKES.search(clause[match.end("b") :]):
+                continue
+            rest = match.groupdict().get("rest", "")
+            around = clause[: match.start()] + clause[match.end() :] + rest
+            direct = pattern is w.CONDITIONAL_ON and _ENDS_IN_NAME.search(clause[: match.start()])
+            if not (direct or pattern is w.AFTER_LEADER or w.TAKES.search(around)):
+                continue
+            tie = _tie(pattern, rest, clause[match.end() :])
+            leader = self.unit.mention(match.group("b"))
+            for name in self._mentions(around) or self._speaker():
+                if not name.act and not same(name, leader):
+                    yield Link(name, leader, tie, self.evidence)
+            return
+
+    def _joint(self) -> Iterator[Link]:
+        """《A》《C》同步施行, 《B》另定: only those of the clause, when it names several."""
+
+        several = [
+            clause
+            for clause in _CLAUSES.split(self.shape)
+            if w.TOGETHER.search(clause) and len(re.findall(M, clause)) > 1
+        ]
+        for shape in several or [self.shape]:
+            marks = [
+                match.group()
+                for match in re.finditer(M, shape)
+                if not w.BASIS.search(_CLAUSES.split(shape[: match.start()])[-1])
+            ]
+            names = [x for x in dict.fromkeys(self._mentions("".join(marks))) if not x.act]
+            if len(names) == 1:
+                names = [*self._others(names[0]), *names]
+            for name in names[1:]:
+                if not same(names[0], name):
+                    yield Link(names[0], name, Tie.TOGETHER, self.evidence)
+
+    def _others(self, name: Mention) -> Sequence[Mention]:
+        """与《B》同步施行: the policies the sentence, or else the one before, is about."""
+
+        return [item for item in self._speaker() if not same(item, name)] or self.topic
+
+    def _speaker(self) -> tuple[Mention, ...]:
+        return self.named or tuple(name for item in self.subjects for name in item.names)
+
+
+def same(left: Mention, right: Mention) -> bool:
+    return bool(
+        (left.title and left.title == right.title) or (left.number and left.number == right.number)
+    )
+
+
+def joined(shape: str) -> str:
+    """Names set apart by commas are one group; marks at the ends go."""
+
+    shape = w.JOINED_BY.sub("和", _ITEM.sub("", shape))
+    listed = rf"(?<={M})，(?={M}(?:[、，]|和|与|及|均|$))"
+    shape = re.sub(listed, "、", shape.rstrip("。；;！!").translate(_WIDE))
+    return w.LABELLED.sub(r"\g<f>为", shape)
+
+
+def _end(clause: str, groups: Sequence[re.Match[str]]) -> int:
+    """Where the predicate of the first of ``groups`` ends: at a name with its own."""
+
+    for index, group in enumerate(groups[1:], 1):
+        following = groups[index + 1].start() if index + 1 < len(groups) else len(clause)
+        left = clause[groups[index - 1].end() : group.start()]
+        if _own_predicate(left, clause[group.end() : following]):
+            return group.start()
+    return len(clause)
+
+
+def _tie(pattern: re.Pattern[str], rest: str, behind: str) -> Tie:
+    if pattern is w.WHEN_IN_FORCE and w.TOGETHER.search(behind):
+        return Tie.TOGETHER
+    exact = pattern is w.FROM_DAY_OF and not w.PERIOD.search(rest)
+    return Tie.FROM_DAY_OF if exact else Tie.FOLLOWS
+
+
+def _leaves(clause: str) -> bool:
+    """Whether the sentence turns to something else with this clause."""
+
+    if w.DAY_DROPPED.search(clause) or w.REST_OF_AREA.match(clause):
+        return False
+    return w.REST.match(clause) is not None
+
+
+def _own_predicate(left: str, right: str) -> bool:
+    """Whether a second name in a clause has something said about it of its own."""
+
+    if _WITH.search(left):
+        return False
+    return bool(w.BEFORE_NAME.search(left) or _OWN_VERB.search(right))
+
+
+def _planned(shape: str) -> bool:
+    """Whether the sentence only proposes; a decision that follows makes it one."""
+
+    stated = False  # a change was stated in a clause before
+    for clause in _CLAUSES.split(shape):
+        found = (w.PROPOSED_BEHIND if stated else w.PLANNED).search(clause)
+        stated = stated or w.CHANGE.search(clause) is not None
+        if found is None or w.CONSULTED.match(clause):
+            continue
+        after = shape[shape.index(clause) + found.end() :]
+        if w.DECIDED.search(after) is None or "征求意见" in after:
+            return True
+    return False
+
+
+def _policies_in(title: str) -> list[Mention]:
+    """The policies whose commencement the notice with this title is about."""
+
+    around = re.sub(r"《[^《》]*》", "", title)
+    if not (changes(around) or re.search(rf"{w.TAKE}(?:日期|时间)|恢复", around)):
+        return []
+    if inner := re.findall(r"《([^《》]+)》", title):
+        return [Mention(title_key(item)) for item in inner]
+    bare = re.search(rf"(?:{w.TAKE}|调整|将|对)(?P<t>.{{3,40}}?{GENRE})", title)
+    return [Mention(bare.group("t"), quoted=False)] if bare else []

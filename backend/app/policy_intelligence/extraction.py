@@ -88,4 +88,4 @@ class PolicyFactExtractor:
     ) -> PolicyRecord:
         ctx = ExtractionContext.build(document_id, text, title=title, kind=kind)
         facts = assemble_facts(ctx)
-        return PolicyRecord(document_id, ctx.subject, facts, relations(ctx, facts))
+        return PolicyRecord(document_id, ctx.subject, facts, relations(ctx, facts), context=ctx)

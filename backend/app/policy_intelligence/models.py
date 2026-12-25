@@ -208,6 +208,11 @@ class PolicyRecord:
     subject: str
     facts: dict[str, PolicyFact] = field(default_factory=dict)
     relations: list[PolicyRelation] = field(default_factory=list)
+    # The text the record was read from (an ``ExtractionContext``), and what it says about
+    # commencements (POL-2). That is read when a knowledge base first asks for it, so a
+    # caller that only extracts facts is not affected; neither is part of ``as_dict``.
+    context: Any = field(default=None, repr=False, compare=False)
+    commencements: Any = field(default=None, repr=False, compare=False)
 
     def get(self, name: str) -> PolicyFact | None:
         return self.facts.get(name)
