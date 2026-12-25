@@ -41,7 +41,7 @@ _LIST_TITLE = re.compile(
 # "第十条修改为: 本办法自D起施行": the text of the policy as it reads from now on
 _REWORDED = re.compile(
     rf"(?:(?:修改|调整|变更|更改|改)为：?|作出?了?(?:如下|以下)(?:修改|调整|变更|更正)："
-    rf"|(?:修改|调整|变更|更正)如下：)(?={M})"
+    rf"|(?:修改|调整|变更|更正)如下：)(?:第?[一二三四五六七八九十\d]+[条、.．])?(?={M})"
 )
 # 施行日期D调整为D, D修改为D
 _AMENDED = re.compile(
@@ -243,7 +243,9 @@ class Sentence:
         """《关于延期施行〈A〉的通知》暂缓施行: the notice itself; what that means is not said."""
 
         taken_back = w.WITHDRAWS.match(right)
-        right = re.split(M, right)[0]
+        right, named, _ = right.partition(next(iter(re.findall(M, right)), STOP))
+        if named and w.BEFORE_NAME.search(right):
+            return  # 《关于…的通知》要求暂缓施行《A》
         said = _about_the_act(right)
         turned = (
             (changes(said) and concerns(said) not in {"other", "part"})
@@ -259,7 +261,7 @@ class Sentence:
     # --- what it says ----------------------------------------------------------- #
     def statements(self) -> list[Statement]:
         if self.planned or w.DENIED.search(self.shape):
-            return []
+            return self._unexplained([], []) if w.IN_DOUBT.search(self.shape) else []
         withdrawn = self._withdraws_change()
         found = [
             replace(
@@ -312,7 +314,12 @@ class Sentence:
         """The days of a sentence, each of which may be the one that no longer holds."""
 
         shape = _KNOWN_BY.sub("", self.shape)
-        days = [day for mark in re.findall(D, shape) if (day := self.unit.day(mark)) is not None]
+        days = [
+            day
+            for mark in re.finditer(D, shape)
+            if (day := self.unit.day(mark.group())) is not None
+            and not w.OF_ANOTHER.search(shape[: mark.start()])
+        ]
         if _PUT.search(shape) and len(days) == 2:
             return [(Says.DAY, days[1], days[0])]
         return [(Says.UNREAD, None, day) for day in dict.fromkeys(days)]

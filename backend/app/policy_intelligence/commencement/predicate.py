@@ -236,7 +236,8 @@ class Predicate:
     def _names_the_day(self, clause: str) -> bool:
         """现将该日期调整为D, or 时间为D, where only the day of the policy can be meant."""
 
-        if self.carried and self.previous is not None and w.THAT_DAY.match(clause):
+        told = (self.carried and self.previous is not None) or self.former is not None
+        if told and w.THAT_DAY.match(clause):
             return True
         if self.asks_day and w.BY_THIS.search(clause):
             return True
