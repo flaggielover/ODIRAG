@@ -58,13 +58,19 @@ class Predicate:
     bound: bool = False  # and what follows can only be about that thing
     scoped: bool = False  # the sentence is only about some of what the policy covers
     asks_day: bool = False  # a clause before was only "《A》的施行日期"
+    past: bool = False  # the clauses so far tell what was decided before
+    taken_back: bool = False  # an earlier change no longer holds
 
     def read(self, subject: Subject) -> Statement | None:
         if w.IF.match(subject.before) or w.TENTATIVE.search(subject.before):
             return None
+        if w.PLAN_DROPPED.match("".join(subject.clauses[:1])):  # D施行《A》的安排取消
+            subject.before = "取消"
         if w.WITHDRAWN.search(subject.before):  # 取消《A》D的施行安排
             self.moved = True
-            subject.clauses[0] = ""
+            subject.clauses[:1] = [""]
+        told = w.PAST.search(subject.before) is not None
+        self.past = told and subject.before[-1:] not in "的中内里"  # not 此前印发的《A》
         leading = w.BEFORE_NAME.search(subject.before)
         verb = leading.group("verb") if leading else ""
         if given_up := w.FORMER_AHEAD.search(subject.before):
@@ -95,9 +101,9 @@ class Predicate:
     # --- one clause ------------------------------------------------------------- #
     def _clause(self, clause: str, verb: str) -> None:
         whole = verb + clause
-        if self.supposed and not re.search(D, clause):
-            self.supposed = False
+        if self._set_aside(clause):
             return
+        self._turn(clause)
         if w.REST_OF_AREA.match(clause) and not self.only_part:
             self.open = True  # 城区自D起施行, 其他区自D起施行
             return
@@ -114,6 +120,24 @@ class Predicate:
             self.bound = self.bound or w.THING_NAMED.match(clause) is not None
         elif not self._goes_on_elsewhere(whole, kind):
             self._of_the_whole(whole, kind, touches)
+
+    def _set_aside(self, clause: str) -> bool:
+        """What gives no day itself: an earlier change taken back, the end of 如有调整."""
+
+        if w.TAKEN_BACK.search(clause):
+            self.taken_back = True
+            return True
+        supposed, self.supposed = self.supposed, False
+        return supposed and not re.search(D, clause)
+
+    def _turn(self, clause: str) -> None:
+        """此前已延期至D, 现再延期至D: the first day is history once the second is given."""
+
+        if self.days and w.NOW.match(clause) and (self.past or self.moved or changes(clause)):
+            self.former, self.moved = self.days[-1], True
+            self.days.clear()
+            self.past = False
+        self.past = self.past or (not self.days and w.PAST.match(clause) is not None)
 
     def _goes_on_elsewhere(self, clause: str, kind: str) -> bool:
         """Whether the clause goes on about another thing that a clause before named."""
@@ -175,6 +199,8 @@ class Predicate:
 
         if verb and w.PART.match(clause) and not w.OWN_CLAUSE.match(clause):
             return "part"  # 暂缓施行《A》第九条
+        if self._names_the_day(clause):
+            return "self"
         if verb:
             return "other" if clause and concerns(clause) == "other" else "self"
         if w.DAY_DROPPED.search(clause):
@@ -182,6 +208,15 @@ class Predicate:
         if w.ENDING.search(clause) and not re.search(w.MOVE, clause):
             return "other"
         return concerns(clause)
+
+    def _names_the_day(self, clause: str) -> bool:
+        """现将该日期调整为D, or 时间为D, where only the day of the policy can be meant."""
+
+        if self.carried and self.previous is not None and w.THAT_DAY.match(clause):
+            return True
+        stated = self.moved and not self.days and not self.elsewhere
+        self.asks_day = self.asks_day or (stated and w.ITS_DAY.match(clause) is not None)
+        return stated and w.ITS_DAY.match(clause) is not None
 
     def _stirs(self, clause: str, touches: bool) -> bool:
         if (self.carried or self.days) and not w.TAKES.search(clause):
@@ -198,6 +233,8 @@ class Predicate:
             or w.NOT_YET.search(body)
             or w.DAY_DROPPED.search(body)
             or w.NOT_IN_TIME.search(body)
+            or w.RESTORED.search(body)
+            or w.BY_THIS.search(body)
         )
         self.open = self.open or w.IN_STEPS.search(body) is not None
         self._dates(body, touches, moved)
@@ -217,7 +254,7 @@ class Predicate:
         stays = w.STAYS.search(body) is not None and not w.NOT_IN_TIME.search(body)
         self.stays = self.stays or stays or refused is not None
         self.denies = self.denies or stays or bool(refused and "再" not in refused.group())
-        in_time = w.NOT_IN_TIME.search(body) is None
+        in_time = not (w.NOT_IN_TIME.search(body) or w.DAY_DROPPED.search(body))
         self.original = self.original or (in_time and w.AS_FIRST_SET.search(body) is not None)
         return body
 
@@ -253,6 +290,7 @@ class Predicate:
             following = marks[index + 1].start() if index + 1 < len(marks) else mark.end()
             replaced = w.CHANGED_TO.search(clause[mark.end() : following]) is not None
             replaced = replaced or right.startswith("的基础上") or w.PHRASE.match(right) is not None
+            replaced = replaced or w.MISTAKEN.match(right) is not None
             event = w.EVENT_DATE.match(right.split("，")[0]) is not None
             event = event or w.SPAN.match(right) is not None
             if not event and (moved or not w.ENDS_ON.search(left)):
@@ -290,16 +328,24 @@ class Predicate:
         if self.open or (self.vague and not days) or (self.scoped and (days or self.moved)):
             return replace(found, says=Says.OPEN)
         if days:
-            return replace(found, says=Says.DAY, day=days.pop(), bare=not self.effect)
+            given = Says.REPORTED if self.past and self.moved else Says.DAY
+            return replace(found, says=given, day=days.pop(), bare=not self.effect)
+        return self._undated(found)
+
+    def _undated(self, found: Statement) -> Statement | None:
         says = self._without_days()
         if says is Says.PART:
             named = tuple(self.articles)
             return replace(found, says=says, day=self.put, former=self.replaced, articles=named)
-        return None if says is None else replace(found, says=says, denies=self.denies)
+        if says is None:
+            return None
+        return replace(found, says=says, denies=self.denies, withdraws=self.taken_back)
 
     def _without_days(self) -> Says | None:
         if self.original:
             return Says.ORIGINAL
+        if self.taken_back:
+            return Says.ORIGINAL if self.stays else Says.MOVED
         if self.stays and not self.moved:
             return Says.KEPT
         if self.told:
@@ -349,6 +395,12 @@ def concerns(clause: str) -> str:
         return "reason" if w.REASON.match(clause) else "other"
     # 缴费时间: that of something else
     named = first.group() in {"日期", "时间"} and not w.TAKES.search(clause)
+    # 《A》…的施行日期推迟至D is unknown when nothing else is named that it could be of
+    ours = lead.endswith("的") and not _is_thing(lead[:-1]) and changes(clause)
+    return _lead_kind(lead, named) if not ours else "unknown"
+
+
+def _lead_kind(lead: str, named: bool) -> str:
     return "other" if named or "的" in lead or _is_thing(lead) else "unknown"
 
 

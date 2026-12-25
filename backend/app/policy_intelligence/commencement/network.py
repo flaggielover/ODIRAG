@@ -18,6 +18,7 @@ from functools import cached_property, lru_cache
 from typing import Any
 
 from app.policy_intelligence.commencement.reading import read
+from app.policy_intelligence.commencement.sentence import policies_in
 from app.policy_intelligence.commencement.settlement import Said, Settled, settle
 from app.policy_intelligence.commencement.statements import (
     Link,
@@ -26,8 +27,15 @@ from app.policy_intelligence.commencement.statements import (
     Statement,
     Tie,
 )
-from app.policy_intelligence.commencement.tokens import GENRE, Mention, is_issue_of, title_key
+from app.policy_intelligence.commencement.tokens import (
+    GENRE,
+    Mention,
+    is_issue_of,
+    own_number,
+    title_key,
+)
 from app.policy_intelligence.commencement.wording import NOT_MOVED
+from app.policy_intelligence.fact_extraction.patterns import DOCUMENT_NUMBER
 from app.policy_intelligence.identity import NATIONAL, document_number_key
 from app.policy_intelligence.models import EffectModality, Evidence, PolicyRecord, PolicyRelation
 
@@ -194,9 +202,34 @@ _REGION = re.compile(
 )
 
 
+def _places(name: str | None) -> list[str]:
+    """甲省, 乙市: the places a name begins with, from the widest."""
+
+    text, found = re.sub(r"\s", "", name or ""), []
+    while place := _REGION.match(text):
+        found.append(place.group("r"))
+        text = text[place.end() :]
+    return found
+
+
 def region_in(name: str | None) -> str | None:
-    found = _REGION.match(re.sub(r"\s", "", name or ""))
-    return found.group("r") if found else None
+    """The places a name begins with, as it writes them: 甲省乙市."""
+
+    return "".join(_places(name)) or None
+
+
+_LABELLED_NUMBER = re.compile(
+    rf"(?:(?:文号|发文字号)[:：\s]*|^\s*)(?P<n>{DOCUMENT_NUMBER.pattern})(?=\s|$)", re.M
+)
+
+
+def number_of(record: PolicyRecord) -> str | None:
+    """The 文号 of a document, also when only a label in its header gives it."""
+
+    if (stated := record.value("document_number")) or record.context is None:
+        return None if stated is None else own_number(stated)
+    found = _LABELLED_NUMBER.search(record.context.text[:300])
+    return own_number(found["n"]) if found else None
 
 
 def region_of(record: PolicyRecord) -> str | None:
@@ -212,10 +245,29 @@ def _apart(left: str | None, right: str | None) -> bool:
 
     if left is None or right is None or NATIONAL in (left, right):
         return False
-    return left[-1] == right[-1] and left != right
+    one, two = ({place[-1]: place for place in _places(name) or [name]} for name in (left, right))
+    return any(one[level] != two[level] for level in one.keys() & two.keys())
+
+
+def _elsewhere(left: str | None, right: str | None) -> bool:
+    """Two places with different names, of whatever level."""
+
+    one, two = set(_places(left)), set(_places(right))
+    return bool(one and two and not one & two)
 
 
 # --- titles -------------------------------------------------------------------------- #
+
+
+def _plain_title(title: str) -> str:
+    """The title without the place before it and what is in brackets behind it."""
+
+    place = _REGION.match(title)
+    rest = title[place.end() :] if place else title
+    rest = rest if len(rest) > 4 else title
+    return re.sub(r"[（(][^（）()]*[）)]$", "", rest)
+
+
 _STEM = re.compile(
     rf"^(?P<stem>.*?)(?:管理|实施|暂行|试行|工作|若干)*(?P<genre>{GENRE})?(?:（[^）]*）)?$"
 )
@@ -314,6 +366,15 @@ class _Leaders:
         self.changed = self.changed or found.changed
 
 
+def _changes_others(text: _Text) -> bool:
+    """Whether the document is one that changes the commencement of other policies."""
+
+    about_others = any(
+        item.says in _CHANGES and not item.about.is_self for item in text.reading.statements
+    )
+    return text.reading.notice or (about_others and not text.reading.policy)
+
+
 # --- the corpus ------------------------------------------------------------------------ #
 @dataclass
 class Library:
@@ -345,7 +406,7 @@ class Library:
         return {
             key: title_key(item.subject)
             for item in self.records
-            if not is_notice(item) and (key := document_number_key(item.value("document_number")))
+            if not is_notice(item) and (key := document_number_key(number_of(item)))
         }
 
     @cached_property
@@ -366,17 +427,34 @@ class Library:
             (text, item, (item.about,))
             for text in self.texts
             for said in text.reading.statements
-            for item in (self._withdrawn(said, text) if said.about.act else (said,))
+            for item in (self._of_notice(said, text) if self._is_notice(said) else (said,))
         )
 
-    def _withdrawn(self, item: Statement, text: _Text) -> Iterator[Statement]:
-        """A notice is withdrawn: said of every policy whose commencement it changed."""
+    def _is_notice(self, item: Statement) -> bool:
+        """Whether it is said of a notice: by its title, or by the 文号 of one in the corpus."""
 
+        number = document_number_key(item.about.number)
+        return item.about.act or (not item.about.title and number in self._notice_numbers)
+
+    @cached_property
+    def _notice_numbers(self) -> frozenset[str | None]:
+        found = (number_of(text.record) for text in self.texts if _changes_others(text))
+        return frozenset(document_number_key(number) for number in found if number)
+
+    def _of_notice(self, item: Statement, text: _Text) -> Iterator[Statement]:
+        """A notice is changed or withdrawn: so is every commencement that it changed."""
+
+        found = list(self._through(item, text))
+        if not found and not item.withdraws:
+            found = [replace(item, about=name) for name in policies_in(item.about.title)]
+        yield from found
+
+    def _through(self, item: Statement, text: _Text) -> Iterator[Statement]:
         title = item.about.title
         number = document_number_key(item.about.number)
         orders = self.notices.get(title[max(title.find("关于"), 0) :], ()) if title else ()
         for other in self.texts:
-            numbered = other.record.value("document_number") if number else None
+            numbered = number_of(other.record) if number else None
             same = number is not None and document_number_key(numbered) == number
             if other is not text and (other.order in orders or same):
                 for said in other.reading.statements:
@@ -427,7 +505,23 @@ class Library:
             return True
         if not name.quoted and name.title.endswith(policy.title):
             return True
-        return None if nearly(name.title, policy.title) else False
+        if not nearly(name.title, policy.title) or self._of_another(name, policy, region):
+            return False
+        return None
+
+    def _of_another(self, name: Mention, policy: Policy, region: str | None) -> bool:
+        """The title is nearly that of ``policy``, and another place or document has it."""
+
+        titles = self._plain_titles.get(_plain_title(name.title), set())
+        same = _plain_title(name.title) == _plain_title(policy.title)
+        return _elsewhere(policy.region, name.region or region) or bool(titles and not same)
+
+    @cached_property
+    def _plain_titles(self) -> dict[str, set[str]]:
+        found: dict[str, set[str]] = {}
+        for title in self.titles:
+            found.setdefault(_plain_title(title), set()).add(title)
+        return found
 
     def _candidates(self, index: dict[str, list[Any]], policy: Policy) -> list[Any]:
         number = document_number_key(policy.number)

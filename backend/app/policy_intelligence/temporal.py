@@ -44,6 +44,7 @@ from app.policy_intelligence.commencement.network import (
     Library,
     Policy,
     is_notice,
+    number_of,
     only_commencement,
     region_of,
     speaks_of_itself,
@@ -682,7 +683,7 @@ def _policy(
     shown = fact or disputed
     return Policy(
         title_key(record.subject),
-        document_number_key(record.value("document_number") or number),
+        document_number_key(next(filter(None, map(number_of, identity.records)), number)),
         region or jurisdiction,
         None if fact is None else fact.value,
         () if shown is None else shown.evidence,

@@ -29,6 +29,8 @@ from app.policy_intelligence.commencement.tokens import (
     units,
 )
 from app.policy_intelligence.fact_extraction.context import ExtractionContext
+from app.policy_intelligence.fact_extraction.patterns import _WRITTEN_DATE as WRITTEN_DATE
+from app.policy_intelligence.fact_extraction.values import read_written_date
 from app.policy_intelligence.models import Evidence
 
 _NOTICE = re.compile(r"通知|公告|决定|通告|函|批复")
@@ -97,6 +99,7 @@ class _Reader:
         self._from_title()
         self._from_rows()
         signed, signer = _signature(self.ctx.text, found)
+        signed = signed or labelled_day(self.ctx.text)
         policy = not (self.notice or self.reports) and any(map(_sets_own_day, found))
         return Reading(
             tuple(dict.fromkeys(self.statements)),
@@ -265,6 +268,32 @@ def _signature(text: str, found: Sequence[Unit]) -> tuple[date | None, str]:
     if signed:
         return signed[-1]
     return (alone.pop() if len(alone) == 1 else None), ""
+
+
+# a day that a label or brackets in the header or below the signature name as that of the text
+_ISSUED_LABEL = r"(?:成文|发文|签发|印发)(?:日期|时间)"
+_SHOWN_LABEL = (
+    r"(?:发布|公布|公开|发稿)(?:日期|时间)|(?<![^\s|])(?:日期(?=[：:])|时间(?=[^\n]*来源))"
+)
+_BRACKETED = re.compile(
+    rf"^[^\S\n]*[（(]\s*(?P<d>{WRITTEN_DATE})(?:[^（）()\n]{{0,40}}(?:公布|发布|印发|通过))?\s*[）)][^\S\n]*$",
+    re.M,
+)
+_LABELLED = [
+    re.compile(rf"(?:{label})\s*[】\]]?\s*[：:]?\s*(?P<d>{WRITTEN_DATE})")
+    for label in (_ISSUED_LABEL, _SHOWN_LABEL)
+]
+
+
+def labelled_day(text: str) -> date | None:
+    """成文日期 D, 发布日期 D or D in brackets on a line of its own; None when several differ."""
+
+    for pattern in (_LABELLED[0], _BRACKETED, _LABELLED[1]):
+        days = {read_written_date(found["d"]) for found in pattern.finditer(text)}
+        if days:
+            first, last = days.pop()
+            return first if not days and first == last else None
+    return None
 
 
 def _trimmed(text: str, unit: Unit) -> tuple[int, int]:

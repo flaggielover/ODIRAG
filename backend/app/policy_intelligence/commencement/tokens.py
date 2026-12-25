@@ -46,8 +46,18 @@ _VAGUE = re.compile(
     rf"^(?:有关|相关|配套|其他|其它|各项|原|新|旧|现行|上级|下列|以下|本|该)*{GENRE}$"
 )
 
+# 甲市水务局甲水规2024年3号: the name of the body is not part of the 文号
+_BODY = re.compile(
+    rf"^[{CJK}]{{2,}}?[省市县区州盟旗](?:人民)?(?:政府|[{CJK}]{{2,}}?(?:局|厅|委员会|委|部|院|处|署|中心))"
+    rf"(?:办公室|办公厅)?(?=[{CJK}]{{2,}})"
+)
+_OURS = re.compile(r"^[我本该][局厅委部办院市县区省](?=.{2})")  # 我局甲水规2024年3号
+_ORDINAL = re.compile(r"(?<=[〕\]】）)])\s*第\s*(?=\d)")  # 2024年第3号
+_WHERE = re.compile(rf"[{CJK}]{{2,8}}(?:省|市|县|区|自治州|自治区|特别行政区)")
+
 _NUMBER_LEAD = re.compile(
-    r"(?:经研究)?(?:决定|同意|现)?[将把对](?=.{2})"
+    r"(?:经研究)?(?:决定|同意|现)?[将把对以](?=.{2})"
+    r"|(?:发文字号|文号|编号)为?(?=.{2})"
     r"|.*(?:日起?|施行|实施|执行|生效|延期|推迟|暂缓|暂停|恢复|提前|撤销|废止|取消)(?=.{2})"
 )
 
@@ -126,7 +136,22 @@ def units(ctx: ExtractionContext) -> list[Unit]:
         unit = reader.read(start, end)
         unit.heading = bool(heading) and title_key(ctx.text[start:end]) == heading
         found.append(unit)
+    _number_all([*found, title_unit(ctx)])
     return found
+
+
+def _number_all(found: list[Unit]) -> None:
+    """A title that is once written with its 文号 has that number in the whole document."""
+
+    numbers: dict[str, set[str]] = {}
+    for unit in found:
+        for name in unit.mentions:
+            if name.title and name.number:
+                numbers.setdefault(name.title, set()).add(name.number)
+    for unit in found:
+        for index, name in enumerate(unit.mentions):
+            if name.number is None and len(known := numbers.get(name.title, set())) == 1:
+                unit.mentions[index] = replace(name, number=next(iter(known)))
 
 
 def title_unit(ctx: ExtractionContext) -> Unit:
@@ -192,7 +217,7 @@ class _Names:
                     shape.append(raw[at])
                 stop = at + 1
             at = stop
-        unit.shape = _without_asides("".join(shape))
+        unit.shape = _without_asides(_numbered(unit, "".join(shape)))
         if not unit.mentions:
             self._bare(unit)
         self._remember(unit)
@@ -214,7 +239,7 @@ class _Names:
             shape.append(_mark(unit.dates, read_written_date(found.group()), FIRST_DATE))
             return found.end()
         if number := numbers.get(at):
-            name = Mention("", number.raw[at - number.start :])
+            name = Mention("", own_number(number.raw[at - number.start :]))
             shape.append(_mark(unit.mentions, name, FIRST_MENTION))
             stop = _skip(raw, _skip(raw, number.end, "文"), "件")
             attached = _ATTACHED.match(raw, stop)
@@ -236,16 +261,17 @@ class _Names:
         title = title_key(raw[at + 1 : stop])
         inner = title.find("《")
         bracket = re.match(r"\s*[（(]([^（）()]{1,80})[）)]", raw[stop + 1 :])
-        number = _NUMBER.search(bracket.group(1)) if bracket else None
+        aside = _ORDINAL.sub("", bracket.group(1)) if bracket else ""
+        number = _number_in(aside)
         short = _SHORT.search(bracket.group(1)) if bracket else None
         if inner > 0 and is_issue_of(title, inner):
             title = title[inner + 1 : title.rfind("》")]
             inner = -1
         name = self.short.get(title) or Mention(
             title,
-            number.group() if number else None,
+            number,
             act=bool(_ACT.search(title)) and (inner >= 0 or "关于" in title),
-            region=_place_before("".join(shape)),
+            region=aside if _WHERE.fullmatch(aside) else _place_before("".join(shape)),
         )
         if short:
             self.short[title_key(short.group(1))] = name
@@ -289,6 +315,43 @@ class _Names:
         )
         self.recent = [*self.recent, *names] if line and self.listed else names
         self.listed = line is not None
+
+
+def _number_in(text: str) -> str | None:
+    for found in document_number_mentions(text):
+        return own_number(text[_number_start(found) : found.end])
+    other = _NUMBER.search(text)
+    return other.group() if other else None
+
+
+def own_number(number: str) -> str:
+    """A 文号 without the name of the body that some texts write before it."""
+
+    return _BODY.sub("", _OURS.sub("", number))
+
+
+# 甲发2024年3号《A》, 以甲发2024年3号印发的《A》; 《A》[甲发2024年3号], 《A》, 文号甲发2024年3号
+_AHEAD = re.compile(
+    rf"(?<!按)(?<!照)(?<!据)以?(?P<n>{M})(?:文件?)?(?:(?:印发|发布|公布|颁布|下发|出台|制定)的?)?(?P<t>{M})"
+)
+_BEHIND = re.compile(
+    rf"(?P<t>{M})(?:[\[【](?P<n>{M})[\]】]|，?(?:文号|发文字号|编号)[为是：:]?(?P<m>{M})，?)"
+)
+
+
+def _numbered(unit: Unit, shape: str) -> str:
+    """A 文号 written beside a title belongs to it; both become one mention."""
+
+    def one(found: re.Match[str]) -> str:
+        number = found["n"] or found.groupdict().get("m") or ""
+        title = unit.mention(found["t"])
+        named = unit.mention(number)
+        if named.title not in {"", title.title} or not title.title or title.number:
+            return found.group()
+        unit.mentions[ord(found["t"]) - FIRST_MENTION] = replace(title, number=named.number)
+        return found["t"]
+
+    return _BEHIND.sub(one, _AHEAD.sub(one, shape))
 
 
 def _mark(values: list, value: object, first: int) -> str:  # type: ignore[type-arg]
@@ -342,7 +405,8 @@ def _without_asides(shape: str) -> str:
 
 
 _PLACE = re.compile(
-    rf"(?P<place>[{CJK}]{{1,6}}?(?:省|市|县|自治区|自治州|特别行政区))[{CJK}]{{0,14}}?"
+    rf"(?P<place>(?:[{CJK}]{{2,6}}?(?:省|自治区))?[{CJK}]{{1,6}}?(?:省|市|县|自治区|自治州|特别行政区))"
+    rf"[{CJK}]{{0,14}}?"
     r"(?:局|厅|委|委员会|政府|办公室|中心)?(?:印发|制定|发布|出台)?的?$"
 )
 

@@ -158,6 +158,7 @@ def _doubt(name: str, said: list[Said]) -> Word:
 
 def _changed(name: str, said: list[Said], kept: list[Said], base: date | None) -> Word:
     said = _without_history(sorted(said, key=_place))
+    said = _confirmed(said, kept)
     giving = _saying(said, _GIVES_DAY)
     days = {_day(item.statement, base) for item in giving}
     if len(days) > 1 or (kept and days - {base}):
@@ -178,6 +179,14 @@ def _changed(name: str, said: list[Said], kept: list[Said], base: date | None) -
         policy=first.policy,
         bare=all(item.bare for item in told),
     )
+
+
+def _confirmed(said: list[Said], kept: list[Said]) -> list[Said]:
+    """按期施行, and the notice that changed the day is withdrawn: the first day applies."""
+
+    if not kept or not all(item.statement.withdraws for item in said):
+        return said
+    return [replace(kept[0], statement=replace(kept[0].statement, says=Says.ORIGINAL))]
 
 
 def _unclear(said: list[Said], giving: list[Said], base: date | None) -> list[Said]:
@@ -258,6 +267,8 @@ def _term(word: Word, words: Sequence[Word], base: date | None) -> Word:
         return word
     earlier = [x for x in words if x.day and x.dated and x.dated < word.dated]
     current = max(earlier, key=lambda x: (x.dated, x.day)).day if earlier else base
+    if any(x.day is None and _before(x, word) for x in words if not x.second_hand):
+        return word  # suspended before, so it did not apply yet
     if current is None or word.dated < current:
         return word
     note = f"{word.source}在本文件施行后写明延期，无法确认是施行日期还是有效期，未据此判断"

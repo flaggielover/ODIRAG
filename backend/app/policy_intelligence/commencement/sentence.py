@@ -27,6 +27,10 @@ _REWORDED = re.compile(
     rf"(?:(?:修改|调整|变更|更改|改)为：?|作出?了?(?:如下|以下)(?:修改|调整|变更|更正)："
     rf"|(?:修改|调整|变更|更正)如下：)(?={M})"
 )
+# 施行日期D调整为D, D修改为D
+_AMENDED = re.compile(
+    rf"(?:原)?(?:{w.FIELD}|{D}).*(?:{w.MOVE}|{w.HALT}|{D}|不再|取消|作废|另行|待定)"
+)
 _ENDS_IN_NAME = re.compile(rf"{M}(?:须|应)?$")
 _LISTED = re.compile(rf"：(?={M}(?:[、，]?(?:和|与|及)?{M})*$)")
 
@@ -59,7 +63,7 @@ class Sentence:
             names = [name for name in unit.mentions if not name.act]
             self.acts.extend(Statement(name, Says.REPORTED, (evidence,)) for name in names)
         named = (name for item in self.subjects for name in item.names if not self.carried)
-        self.named = tuple(dict.fromkeys(named))
+        self.named = tuple(name for name in dict.fromkeys(named) if not name.act)
 
     def _mentions(self, shape: str) -> tuple[Mention, ...]:
         return tuple(self.unit.mention(mark) for mark in re.findall(M, shape))
@@ -117,8 +121,11 @@ class Sentence:
             predicate = clause[group.end() : _end(clause, groups[index:])]
             at = group.end()
             names = self._mentions(group.group())
-            if self._set_apart(names, left, right):
+            behind = predicate + self.shape.partition(clause)[2]
+            if self._set_apart(names, left, right) and not self._amends(names, left, behind):
                 continue
+            if names[0].act or not names[0].title:
+                predicate = _about_the_act(predicate)
             if not opened or _own_predicate(left, predicate):
                 opened.append(Subject(names, left, [predicate]))
         return opened
@@ -128,12 +135,11 @@ class Sentence:
 
         self._withdrawn(names, left, right)
         acts = [name for name in names if name.act]
-        if acts:
-            for name in acts:
-                self._act(name, left, right)
+        for name in acts:
+            self._act(name, left, right)
+        if acts or self._change_withdrawn(names, left):
             return True
-        excepted = w.EXCEPT.search(left) and re.match(r"以?外|之外", right)
-        if excepted or w.SPARED.search(left):
+        if _excepted(left, right):
             self.excepted.extend(names)
             return True
         if w.WITHDRAWN.search(left):
@@ -148,6 +154,25 @@ class Sentence:
         if w.CHANGED_BASIS.match(right):
             self.acts.extend(Statement(name, Says.REPORTED, (self.evidence,)) for name in names)
         return True
+
+    def _change_withdrawn(self, names: tuple[Mention, ...], left: str) -> bool:
+        """取消推迟施行《A》的决定."""
+
+        if w.CHANGE_WITHDRAWN.search(left) is None:
+            return False
+        quote = (self.evidence,)
+        self.acts.extend(Statement(name, Says.MOVED, quote, withdraws=True) for name in names)
+        return True
+
+    def _amends(self, names: tuple[Mention, ...], left: str, predicate: str) -> bool:
+        """《关于延期施行〈A〉的通知》确定的施行日期改为D: said of what the notice is about."""
+
+        said = w.OF_THE_ACT.sub("", predicate)
+        if not all(name.act for name in names) or w.WITHDRAWS.match(predicate):
+            return False
+        if w.WITHDRAWN.search(left) or (w.BASIS.search(left) and not w.BEFORE_NAME.search(left)):
+            return False
+        return bool(w.BEFORE_NAME.search(left) or _AMENDED.match(said))
 
     def _continue(self, found: list[Subject], clause: str, topic: tuple[Mention, ...]) -> None:
         """A clause without a name goes on about the policy named before it."""
@@ -183,7 +208,7 @@ class Sentence:
         says, act = (Says.MOVED, "") if withdrawn else (Says.CITED, name.title)
         self.acts.extend(
             Statement(about, says, (self.evidence,), act=act, withdraws=withdrawn)
-            for about in _policies_in(name.title)
+            for about in policies_in(name.title)
         )
 
     # --- what it says ----------------------------------------------------------- #
@@ -195,7 +220,7 @@ class Sentence:
             replace(
                 self._weighed(item),
                 plain=item.plain and not withdrawn,
-                withdraws=withdrawn,
+                withdraws=item.withdraws or withdrawn,
                 unaffected=w.UNAFFECTED.search(self.shape) is not None,
             )
             for item in self._predicates()
@@ -342,7 +367,9 @@ def _tie(pattern: re.Pattern[str], rest: str, behind: str) -> Tie:
 def _leaves(clause: str) -> bool:
     """Whether the sentence turns to something else with this clause."""
 
-    if w.DAY_DROPPED.search(clause) or w.REST_OF_AREA.match(clause):
+    if any(pattern.search(clause) for pattern in (w.DAY_DROPPED, w.REST_OF_AREA, w.TAKEN_BACK)) or (
+        w.PAST.match(clause) and w.CHANGE.search(clause)
+    ):
         return False
     return w.REST.match(clause) is not None
 
@@ -353,6 +380,20 @@ def _own_predicate(left: str, right: str) -> bool:
     if _WITH.search(left):
         return False
     return bool(w.BEFORE_NAME.search(left) or _OWN_VERB.search(right))
+
+
+def _excepted(left: str, right: str) -> bool:
+    """除《A》外, 不影响《A》."""
+
+    outside = w.EXCEPT.search(left) and re.match(r"以?外|之外", right)
+    return bool(outside or w.SPARED.search(left))
+
+
+def _about_the_act(predicate: str) -> str:
+    """《关于延期施行〈A〉的通知》中的D改为D: the dates it names are those of the commencement."""
+
+    said = w.OF_THE_ACT.sub("", predicate)
+    return f"原定于{said}" if re.match(D, said) else said
 
 
 def _planned(shape: str) -> bool:
@@ -370,7 +411,7 @@ def _planned(shape: str) -> bool:
     return False
 
 
-def _policies_in(title: str) -> list[Mention]:
+def policies_in(title: str) -> list[Mention]:
     """The policies whose commencement the notice with this title is about."""
 
     around = re.sub(r"《[^《》]*》", "", title)
