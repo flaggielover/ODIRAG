@@ -16,9 +16,10 @@ from datetime import date
 
 from app.policy_intelligence.commencement import wording as w
 from app.policy_intelligence.commencement.predicate import last
-from app.policy_intelligence.commencement.sentence import Sentence, on_another_matter, same
+from app.policy_intelligence.commencement.sentence import Sentence, is_act, on_another_matter, same
 from app.policy_intelligence.commencement.statements import Link, Reading, Says, Statement, Tie
 from app.policy_intelligence.commencement.tokens import (
+    GENRE,
     D,
     M,
     Mention,
@@ -92,7 +93,7 @@ class _Reader:
         self.rows: list[tuple[Mention, Evidence]] = []  # policies on a line of their own
 
     def reading(self) -> Reading:
-        found = units(self.ctx)
+        found = units(self.ctx, is_act)
         for unit in found:
             if unit.shape and not (unit.heading or unit.question or self.proposal):
                 self._unit(unit)
@@ -101,16 +102,18 @@ class _Reader:
         signed, signer = _signature(self.ctx.text, found)
         signed = signed or labelled_day(self.ctx.text)
         policy = not (self.notice or self.reports) and any(map(_sets_own_day, found))
+        said = tuple(dict.fromkeys(self.statements))
         return Reading(
-            tuple(dict.fromkeys(self.statements)),
-            tuple(self.links),
-            self.reports,
-            self.notice,
-            signed,
-            signer,
-            self.own,
-            policy,
-            bool(_NOTICE.search(title_key(self.ctx.title)[-6:])) and not self.reports,
+            statements=tuple(item for item in said if not item.if_notice),
+            links=tuple(self.links),
+            repealed=tuple(item for item in said if item.if_notice),
+            reports=self.reports,
+            notice=self.notice,
+            signed=signed,
+            signer=signer,
+            own=self.own,
+            policy=policy,
+            issued=bool(_NOTICE.search(title_key(self.ctx.title)[-6:])) and not self.reports,
         )
 
     def _unit(self, unit: Unit) -> None:
@@ -225,9 +228,10 @@ def _titled(ctx: ExtractionContext) -> tuple[bool, tuple[Mention, ...]]:
     issue = inner >= 0 and is_issue_of(title, inner)
     if issue or not _NOTICE.search(title[-6:]):
         return False, ()
-    unit = title_unit(ctx)
+    unit = title_unit(ctx, is_act)
     changed = w.CHANGE.search(unit.shape)
-    about = re.search(rf"{w.TAKE}|延期|推迟|暂缓", unit.shape)
+    named = unit.mentions or re.search(rf"文件|{GENRE}", unit.shape)
+    about = re.search(rf"{w.TAKE}|延期|推迟|暂缓" if named else w.TAKE, unit.shape)
     field = re.search(rf"恢复{w.TAKE}|{w.TAKE}(?:日期|时间|事项|事宜|问题)", unit.shape)
     if not about or not (changed or field) or on_another_matter(title):
         return False, ()

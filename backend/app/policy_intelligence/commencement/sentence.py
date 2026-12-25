@@ -28,6 +28,7 @@ from app.policy_intelligence.commencement.tokens import (
 )
 from app.policy_intelligence.models import Evidence
 
+_ACT = re.compile(rf"{ACT_GENRE}$")
 _CLAUSES = re.compile("[，：]")
 _WIDE = str.maketrans(",:;", "，：；")
 _OWN_VERB = re.compile(rf"{w.MOVE}|{w.HALT}|{D}|{w.FIELD}")
@@ -52,7 +53,7 @@ _AMENDED = re.compile(
 _KNOWN_BY = re.compile(rf"{D}起?[^，{D[1:-1]}]{{0,8}}的(?={M})")
 # 将D修改为D, and nothing said of what the first one is
 _PUT = re.compile(
-    rf"(?:^|，|：)(?:[将把由从原自中的]|其中)*{D}(?:{w.MOVE})(?:[为至到成]|自)*{D}[，。；]?$"
+    rf"(?:^|，|：|{M}(?=中))(?:[将把由从原自中的]|其中)*{D}(?:{w.MOVE})(?:[为至到成]|自)*{D}[，。；]?$"
 )
 _ENDS_IN_NAME = re.compile(rf"{M}(?:须|应)?$")
 _LISTED = re.compile(rf"：(?={M}(?:[、，]?(?:和|与|及)?{M})*$)")
@@ -224,9 +225,15 @@ class Sentence:
         if w.WITHDRAWN.search(left) or w.WITHDRAWS.match(right):
             evidence = (self.evidence,)
             self.acts.extend(
-                Statement(replace(name, act=True), Says.MOVED, evidence, withdraws=True)
+                Statement(
+                    replace(name, act=not maybe),
+                    Says.MOVED,
+                    evidence,
+                    withdraws=True,
+                    if_notice=maybe,
+                )
                 for name in names
-                if name.act or not name.title
+                for maybe in (bool(name.title) and not name.act,)
             )
 
     def _act(self, name: Mention, left: str, right: str) -> None:
@@ -287,7 +294,11 @@ class Sentence:
         about_change = w.ITS_CHANGE.search(self.shape) is not None
         return any(
             item.withdraws
-            and (not item.about.act or about_change or _on_commencement(item.about.title))
+            and (
+                about_change
+                or not (item.about.act or item.if_notice)
+                or (item.about.act and _on_commencement(item.about.title))
+            )
             for item in self.acts
         )
 
@@ -547,6 +558,14 @@ def _on_commencement(title: str) -> bool:
         return False
     around = re.sub(r"《[^《》]*》", "", title)
     return bool(changes(around) or re.search(rf"{w.TAKE}(?:日期|时间)|恢复", around))
+
+
+def is_act(title: str) -> bool:
+    """关于延期施行《A》的通知 speaks of A; 关于加强河道管理的通知 is a policy like any other."""
+
+    if not _ACT.search(title) or not _on_commencement(title):
+        return False
+    return bool(policies_in(title) or re.search(rf"{w.FIELD}|{w.TAKE}安排", title))
 
 
 def policies_in(title: str) -> list[Mention]:

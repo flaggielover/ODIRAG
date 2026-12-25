@@ -8,7 +8,7 @@ character keeps its place in the text, so evidence always quotes the text itself
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
 from datetime import date
 
@@ -39,13 +39,17 @@ _OF_A_YEAR = re.compile(
 _OPEN, _CLOSE = "《〈<", "》〉>"
 _SHORT = re.compile(r"以下(?:简称|统称|称)(?:为)?[《“\"]?([^》”\"，,）)]{2,20})")
 _SELF = re.compile(rf"本(?:实施)?(?P<genre>{GENRE})")
+TAKING = r"(?:施行|实施|执行|生效)"
+# 本通知自《A》施行之日起施行; in 本通知自发布之日起施行 it is the notice, whatever that is about
+_SELF_TIED = re.compile(
+    rf"本(?P<genre>{ACT_GENRE})(?=(?:自|从|与|和|同|随)《|(?:同步|一并|同时|同日){TAKING})"
+)
 _MOVING = re.compile(r"延期|延迟|延后|推迟|推后|顺延|暂缓|提前|调整")
 _PRONOUN = re.compile(rf"(?:该|此|这一|上述|前述|以上|两[个份部项]?)(?P<genre>{GENRE}|文件)")
 _ATTACHED = re.compile(rf"(?:所附|印发)的?[{CJK}]{{0,6}}?{GENRE}")  # 甲发2024年3号文件所附细则
 _NAMED_NEXT = re.compile(r"[^。；\n]*[：:（(]\s*《")  # 上述两个文件(《A》《B》)
 _SEVERAL = re.compile(r"上述|前述|以上|两")
 _ISSUED = re.compile(r"(?:印发|发布|公布|颁布|下发|出台|转发|制定)$")
-_ACT = re.compile(rf"关于.+{ACT_GENRE}$|.+的{ACT_GENRE}$")
 _ISSUE_TITLE = re.compile(r"关于(?:联合)?(?:印发|发布|公布)(?P<t>[^《》]{4,}?)的通知$")
 _ISSUED_BY = re.compile(rf"[{CJK}]{{4,}}?(?=关于(?:联合)?(?:印发|发布|公布))")
 _BARE = re.compile(rf"[{CJK}A-Za-z0-9]{{2,40}}?{GENRE}(?:（(?:试行|暂行|修订)）)?")
@@ -150,18 +154,34 @@ def title_key(title: str) -> str:
     return issued["t"] if issued else key
 
 
-def units(ctx: ExtractionContext) -> list[Unit]:
-    """The sentences of a document, with short names and pronouns resolved."""
+def units(ctx: ExtractionContext, is_act: Callable[[str], bool]) -> list[Unit]:
+    """The sentences of a document, with short names and pronouns resolved.
 
-    reader = _Names(ctx)
+    ``is_act`` tells from its title whether a document only speaks about the commencement
+    of others.
+    """
+
+    reader = _Names(ctx, is_act)
     heading = title_key(ctx.title)
     found: list[Unit] = []
     for start, end in _spans(ctx.text):
+        start, end = _unframed(ctx.text, start, end, heading)
         unit = reader.read(start, end)
         unit.heading = bool(heading) and title_key(ctx.text[start:end]) == heading
         found.append(unit)
-    _number_all([*found, title_unit(ctx)])
+    _number_all([*found, title_unit(ctx, is_act)])
     return found
+
+
+def _unframed(text: str, start: int, end: int, heading: str) -> tuple[int, int]:
+    """The heading 《关于延期施行〈A〉的通知》 without the brackets around all of it."""
+
+    line = text[start:end]
+    inner = line.strip()[1:-1]
+    if not heading or line.strip() != f"《{inner}》" or title_key(inner) != heading:
+        return start, end
+    start += line.index("《") + 1
+    return start, start + len(inner)
 
 
 def _number_all(found: list[Unit]) -> None:
@@ -178,10 +198,10 @@ def _number_all(found: list[Unit]) -> None:
                 unit.mentions[index] = replace(name, number=next(iter(known)))
 
 
-def title_unit(ctx: ExtractionContext) -> Unit:
+def title_unit(ctx: ExtractionContext, is_act: Callable[[str], bool]) -> Unit:
     """The title of the document read as a sentence; its offsets have no meaning."""
 
-    return _Names(replace(ctx, text=ctx.title)).read(0, len(ctx.title))
+    return _Names(replace(ctx, text=ctx.title), is_act).read(0, len(ctx.title))
 
 
 def is_issue_of(title: str, inner_start: int) -> bool:
@@ -193,14 +213,19 @@ def is_issue_of(title: str, inner_start: int) -> bool:
 # --- sentences ---------------------------------------------------------------- #
 def _spans(text: str) -> Iterator[tuple[int, int]]:
     start = 0
+    title = _FRAMED.match(text)
     for match in re.finditer(r"[。；;！!？?\n]", text):
-        if match.group() == "\n" and _continues(text, start, match.start()):
+        after_title = title is not None and match.start() == title.end()
+        if match.group() == "\n" and not after_title and _continues(text, start, match.start()):
             continue
         if text[start : match.end()].strip():
             yield start, match.end()
         start = match.end()
     if text[start:].strip():
         yield start, len(text)
+
+
+_FRAMED = re.compile(r"\s*《.*》[^\S\n]*(?=\n)")  # the title of the document on its first line
 
 
 def _continues(text: str, start: int, at: int) -> bool:
@@ -210,7 +235,9 @@ def _continues(text: str, start: int, at: int) -> bool:
         return False
     line = text[max(start, text.rfind("\n", 0, at) + 1) : at].strip()
     following = text[at + 1 :].split("\n", 1)[0] if at + 1 < len(text) else ""
-    if not line or not following.strip() or line[-1] in "：:" or _ITEM.match(following):
+    if not line or not following.strip() or _ITEM.match(following):
+        return False
+    if line[-1] in "：:":
         return False
     if _OPEN_END.search(line) or _RUNS_ON.match(following) or _within_brackets(line):
         return True
@@ -229,8 +256,9 @@ def _within_brackets(line: str) -> bool:
 class _Names:
     """Reads units in order and remembers what short names and pronouns stand for."""
 
-    def __init__(self, ctx: ExtractionContext) -> None:
+    def __init__(self, ctx: ExtractionContext, is_act: Callable[[str], bool]) -> None:
         self.text = ctx.text
+        self.is_act = is_act
         self.subject = Mention(title_key(ctx.subject), is_self=True)
         self.short: dict[str, Mention] = {}
         self.recent: list[Mention] = []  # the policies of the last unit that named any
@@ -276,6 +304,9 @@ class _Names:
             stop = _skip(raw, _skip(raw, number.end, "文"), "件")
             attached = _ATTACHED.match(raw, stop)
             return attached.end() if attached else stop
+        if (word := _SELF_TIED.match(raw, at)) and self.subject.title.endswith(word["genre"]):
+            shape.append(_mark(unit.mentions, self.subject, FIRST_MENTION))
+            return word.end()
         if (word := _SELF.match(raw, at)) and self._own(word.group("genre")):
             name = self._put_off(raw, at, word.group("genre")) or self.subject
             shape.append(_mark(unit.mentions, name, FIRST_MENTION))
@@ -308,11 +339,10 @@ class _Names:
         short = _SHORT.search(bracket.group(1)) if bracket else None
         if inner > 0 and is_issue_of(title, inner):
             title = title[inner + 1 : title.rfind("》")]
-            inner = -1
         name = self._known(title, number) or Mention(
             title,
             number,
-            act=bool(_ACT.search(title)) and (inner >= 0 or "关于" in title),
+            act=self.is_act(title),
             region=self._region(raw[at + 1 : stop], aside, "".join(shape)),
         )
         if short:

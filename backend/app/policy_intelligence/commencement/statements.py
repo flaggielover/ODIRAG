@@ -41,6 +41,7 @@ class Statement:
     again: bool = False  # it says that this is not the first change
     unaffected: bool = False  # 不受《B》延期影响
     withdraws: bool = False  # the sentence withdraws a notice about the policy
+    if_notice: bool = False  # only when ``about`` turns out to be a notice of the corpus
     articles: tuple[str, ...] = ()  # PART: the articles that are named
     now: bool = False  # 现决定: what an earlier sentence tells was before
     unexplained: bool = False  # not understood; counts when ``former`` is the day that holds
@@ -59,6 +60,7 @@ class Link:
 class Reading:
     statements: tuple[Statement, ...] = ()
     links: tuple[Link, ...] = ()
+    repealed: tuple[Statement, ...] = ()  # ``if_notice``: no statement on a commencement yet
     reports: bool = False  # 解读, 问答, 新闻: a text about notices, not a notice
     notice: bool = False  # its title says that it is a notice about a commencement
     signed: date | None = None  # the day in its signature

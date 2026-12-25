@@ -28,6 +28,7 @@ from app.policy_intelligence.commencement.statements import (
     Tie,
 )
 from app.policy_intelligence.commencement.tokens import (
+    ACT_GENRE,
     GENRE,
     Mention,
     is_issue_of,
@@ -111,6 +112,21 @@ def is_notice(record: PolicyRecord) -> bool:
     """A notice about the commencement of the policy its title names, not that policy."""
 
     return record.context is not None and reading_of(record).notice
+
+
+def _has_text_of(record: PolicyRecord) -> bool:
+    """Whether the document is the policy, not one that only says 我局印发的《A》."""
+
+    if record.context is None:
+        return True
+    reading = reading_of(record)
+    if reading.notice:
+        return False
+    lines = record.context.text[:400].splitlines()
+    key = title_key(record.subject)
+    return bool(
+        reading.own or reading.policy or any(title_key(x.strip("《》　 ")) == key for x in lines)
+    )
 
 
 _OF_THE_ACT = re.compile(r"本(?:决定|通知|公告|通告|函|批复)\s*$")
@@ -226,9 +242,14 @@ def region_in(name: str | None) -> str | None:
     return "".join(_places(name)) or None
 
 
-_LABELLED_NUMBER = re.compile(
-    rf"(?:^\s*[（(][^（）()《》\n]{{0,60}}\s|(?:文号|发文字号)[:：\s]*|^\s*[（(]?)(?P<n>{DOCUMENT_NUMBER.pattern})(?=[）)]?\s*$|\s)",
-    re.M,
+_HEADER_NUMBER = re.compile(
+    rf"^(?P<lead>[^\n]{{0,80}}?)[（(]?(?P<n>{DOCUMENT_NUMBER.pattern})(?=[）)]?[ \t　]*$|\s)", re.M
+)
+_SENTENCE = re.compile(r"[。；：:]")
+# what stands before the 文号 on its line: a label, the issuing body, (乙市水务局2024年7月3日印发 …
+_NUMBER_LEAD = re.compile(
+    r"^(?:|(?:.*[\s；;])?(?:发文字?|文件?|文件编)号[:：]?|[（(][^（）()《》\n]{0,60}"
+    r"|[一-鿿]{2,30}(?:[局厅委部院办]|政府|办公室|委员会)(?:文件)?)$"
 )
 
 
@@ -243,8 +264,20 @@ def number_of(record: PolicyRecord) -> str | None:
 
     if (stated := record.value("document_number")) or record.context is None:
         return None if stated is None else own_number(stated)
-    found = _LABELLED_NUMBER.search(record.context.text[:300])
-    return own_number(found["n"]) if found else None
+    return _header_number(record.context.title, record.context.text[:300])
+
+
+def _header_number(title: str, text: str) -> str | None:
+    """The 文号 on its own line, behind the title, the issuing body or a label."""
+
+    for found in _HEADER_NUMBER.finditer(text):
+        number = own_number(found["n"])
+        lead = (found["lead"] + found["n"].removesuffix(number)).strip()
+        if _SENTENCE.search(text[: found.start()]) and "号" not in lead:
+            return None  # the text has begun: what is cited there is another document
+        if _NUMBER_LEAD.match(lead) or title_key(lead.strip("《》")) == title_key(title):
+            return number
+    return None
 
 
 def _issued_in(record: PolicyRecord) -> str:
@@ -289,7 +322,7 @@ def _plain_title(title: str) -> str:
 
 
 _STEM = re.compile(
-    rf"^(?P<stem>.*?)(?:管理|实施|暂行|试行|工作|若干)*(?P<genre>{GENRE})?(?:（[^）]*）)?$"
+    rf"^(?P<stem>.*?)(?:管理|实施|暂行|试行|工作|若干)*(?P<genre>{GENRE}|{ACT_GENRE})?(?:（[^）]*）)?$"
 )
 _REPEATED = re.compile(r"(.{1,6}?)\1+")
 _ISSUER = re.compile(r"^.+(?:[省市县区州局厅委]|政府|委员会|办公室)$")
@@ -387,7 +420,10 @@ class _Leaders:
 
 
 # what a text may write before a 文号, which a longer 文号 (粤 before 财税) does not begin with
-_ISSUER = re.compile(rf"[{CJK}]{{3,}}|[{CJK}]*(?:文件|[局厅委部院办在由])")
+_BEFORE_NUMBER = re.compile(rf"[{CJK}]{{3,}}|[{CJK}]*(?:文件|[局厅委部院办在由])")
+
+
+_POLICY_TITLE = re.compile(rf"{GENRE}(?:（[^（）]*）)?$")
 
 
 def _changes_others(text: _Text) -> bool:
@@ -420,6 +456,7 @@ class Library:
         return replace(
             reading,
             statements=tuple(said(item) for item in reading.statements),
+            repealed=tuple(said(item) for item in reading.repealed),
             links=tuple(tied(item) for item in reading.links),
         )
 
@@ -429,7 +466,7 @@ class Library:
             return name
         for cut in range(1, len(key)):
             title = self._held.get(key[cut:])
-            if title is None or not _ISSUER.fullmatch(key[:cut]):
+            if title is None or not _BEFORE_NUMBER.fullmatch(key[:cut]):
                 continue
             if not name.title or name.act or name.title == title or nearly(name.title, title):
                 return replace(name, number=key[cut:])
@@ -450,7 +487,7 @@ class Library:
         found = []
         for order, record in enumerate(self.records):
             reading = self._renumbered(reading_of(record))
-            if reading.statements or reading.links:
+            if reading.statements or reading.links or reading.repealed:
                 title = record.context.title or record.subject
                 dated = _date_of(record)
                 found.append(_Text(order, record, reading, title, dated, region_of(record)))
@@ -460,7 +497,7 @@ class Library:
     def titles(self) -> frozenset[str]:
         """The policies whose own text is in the corpus."""
 
-        return frozenset(title_key(item.subject) for item in self.records if not is_notice(item))
+        return frozenset(title_key(item.subject) for item in self.records if _has_text_of(item))
 
     @cached_property
     def numbers(self) -> dict[str, str]:
@@ -476,8 +513,11 @@ class Library:
 
         found: dict[str, list[int]] = {}
         for text in self.texts:
-            if any(item.says in _CHANGES for item in text.reading.statements):
+            said = text.reading.statements
+            if any(item.says in _CHANGES and not item.about.is_self for item in said):
                 title = title_key(text.title)
+                if "关于" not in title and _POLICY_TITLE.search(title):
+                    continue
                 start = title.find("关于")
                 found.setdefault(title[max(start, 0) :], []).append(text.order)
         return found
@@ -487,15 +527,21 @@ class Library:
         return _by_name(
             (text, item, (item.about,))
             for text in self.texts
-            for said in text.reading.statements
-            for item in (self._of_notice(said, text) if self._is_notice(said) else (said,))
+            for said in (*text.reading.statements, *text.reading.repealed)
+            for item in (
+                self._of_notice(said, text)
+                if self._is_notice(said)
+                else (said, *self._passed_on(said, text))
+            )
         )
 
     def _is_notice(self, item: Statement) -> bool:
         """Whether it is said of a notice: by its title, or by the 文号 of one in the corpus."""
 
-        number = document_number_key(item.about.number)
-        return item.about.act or (not item.about.title and number in self._notice_numbers)
+        name = item.about
+        if name.title:
+            return name.act or item.if_notice
+        return document_number_key(name.number) in self._notice_numbers
 
     @cached_property
     def _notice_numbers(self) -> frozenset[str | None]:
@@ -511,16 +557,34 @@ class Library:
         yield from found
 
     def _through(self, item: Statement, text: _Text) -> Iterator[Statement]:
-        title = item.about.title
-        number = document_number_key(item.about.number)
+        for _, said in self._changed_by(item.about, text):
+            yield replace(item, about=said.about, if_notice=False)
+
+    def _passed_on(self, item: Statement, text: _Text) -> Iterator[Statement]:
+        """What is said of a document whose title does not tell that it changed others."""
+
+        if item.withdraws or item.about.is_self:
+            return
+        for policy, said in self._changed_by(item.about, text):
+            if item.day is not None and item.former is not None and item.former == said.day:
+                yield replace(item, about=said.about, says=Says.DAY, plain=False)
+            elif not policy and not item.plain and item.says in _CHANGES:
+                yield replace(item, about=said.about)
+
+    def _changed_by(self, notice: Mention, text: _Text) -> Iterator[tuple[bool, Statement]]:
+        """What ``notice`` changed, and whether it is itself a policy with a commencement."""
+
+        title = notice.title
+        number = document_number_key(notice.number)
         orders = self.notices.get(title[max(title.find("关于"), 0) :], ()) if title else ()
         for other in self.texts:
             numbered = number_of(other.record) if number else None
             same = number is not None and document_number_key(numbered) == number
             if other is not text and (other.order in orders or same):
                 for said in other.reading.statements:
-                    if said.says in _CHANGES and not said.about.act and not said.withdraws:
-                        yield replace(item, about=said.about)
+                    about_other = not said.about.act and not said.about.is_self
+                    if said.says in _CHANGES and about_other and not said.withdraws:
+                        yield other.reading.policy, said
 
     @cached_property
     def ties(self) -> dict[str, list[tuple[_Text, Link]]]:
