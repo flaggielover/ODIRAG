@@ -2,12 +2,15 @@
 
 The author's own checks are in ``pol2_author_checks_v1.json``. Each of the batches 1 to 29 was
 written before the rules were changed for it; 30 to 33 are samples of the generated matrices
-(titles with a wrong character, what follows another policy, wordings, layouts). They are
+(titles with a wrong character, what follows another policy, wordings, layouts). 34 to 43 were
+added after the first sealed set was opened: 34 varies its three causes, 35 and 36 are about
+policies that are themselves called 关于…的通知, 37 to 43 are wordings and layouts. They are
 development data, not an independent set. A case with a ``limit`` is one that still fails.
 """
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import itertools
 import json
@@ -31,6 +34,9 @@ from app.policy_intelligence.temporal import PolicyKnowledgeBase, TemporalStatus
 REPO = Path(__file__).resolve().parents[3]
 DATA = REPO / "data/evaluation/v2/policy_intelligence"
 DEV_SET = DATA / "pol2_dev_v1.jsonl"
+# Codex's first sealed set, opened after 35ddcbb failed on it (120 of 128); a regression set now
+OPENED = DATA / "pol2_codex_a.jsonl"
+OPENED_DIGEST = "0b168034375c2c464d57cacd8ebe53633ec986b255494f8713d00ffba9fc3e36"
 CHECKS = json.loads((DATA / "pol2_author_checks_v1.json").read_text("utf-8"))
 IN_FORCE = {TemporalStatus.EFFECTIVE_NO_END_STATED, TemporalStatus.WITHIN_STATED_VALIDITY}
 NEVER_SAID = ("未改期", "没有改期", "未曾改期", "未延期", "没有延期")
@@ -107,15 +113,25 @@ def status_faults(case: dict[str, Any], base: PolicyKnowledgeBase, day: str | No
 
 
 # --- the frozen public set and the author's checks ------------------------------------ #
-def test_the_public_set_has_no_error_of_any_kind() -> None:
+@pytest.mark.parametrize(("path", "size"), [(DEV_SET, 145), (OPENED, 128)])
+def test_the_public_sets_have_no_error_of_any_kind(path: Path, size: int) -> None:
+    results = _scored(path)
+    assert [item for item in results if not item["pass"]] == []
+    assert len(results) == size
+
+
+def test_the_opened_set_is_the_one_that_was_sealed() -> None:
+    raw = OPENED.read_bytes().replace(b"\r\n", b"\n")
+    assert hashlib.sha256(raw).hexdigest() == OPENED_DIGEST
+
+
+def _scored(cases: Path) -> list[dict[str, Any]]:
     path = REPO / "scripts/eval/policy_commencement_score.py"
     spec = importlib.util.spec_from_file_location("policy_commencement_score", path)
     assert spec is not None and spec.loader is not None
     scorer = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(scorer)
-    results = [scorer.score_case(case) for case in scorer.load_cases(DEV_SET)]
-    assert [item for item in results if not item["pass"]] == []
-    assert len(results) == 145
+    return [scorer.score_case(case) for case in scorer.load_cases(cases)]
 
 
 @pytest.mark.parametrize("batch", sorted(BY_BATCH))
@@ -662,3 +678,130 @@ def test_a_day_that_is_cancelled_is_no_repeal(body: str) -> None:
     assert base.commencement_of(B).effective_on == LATE
     assert base.status_as_of(B, LATE).status in IN_FORCE
     assert base.status_as_of(B, LATE - timedelta(days=1)).status not in IN_FORCE
+
+
+# --- after the first sealed set ------------------------------------------------------------- #
+@pytest.mark.parametrize(
+    "body",
+    [
+        f"《{A}》不再于2024年1月1日施行，改于{TO_JULY}施行。",
+        f"《{A}》施行时间延后六个月（至{TO_JULY}）。",
+        f"《{A}》中“2024年1月1日”应为“{TO_JULY}”。",
+        f"《{A}》施行日期变更情况：变更前2024年1月1日，变更后{TO_JULY}。",
+        f"《{A}》设六个月过渡期，过渡期满后自{TO_JULY}起施行。",
+        f"《{A}》{TO_JULY}起方可施行。",
+        f"《{A}》施行日期有误，正确日期为{TO_JULY}。",
+        f"《{A}》暂定2024年1月1日施行，现确定于{TO_JULY}施行。",
+        f"请注意，《{A}》施行日期已改，请以{TO_JULY}为施行日期。",
+        f"将《{B}》和《{A}》的施行日期分别调整为2024年9月1日和{TO_JULY}。",
+        f"会议讨论了《{A}》是否推迟的问题，决定推迟至{TO_JULY}施行。",
+        f"《{A}》第十条施行日期修改为{TO_JULY}。",
+        f"原文“本办法自2024年1月1日起施行”改为“本办法自{TO_JULY}起施行”，涉及文件为《{A}》。",
+    ],
+)
+def test_other_ways_to_give_the_new_day(body: str) -> None:
+    said = notice(body, title="关于有关工作的通知")
+    assert base_of([policy(A), policy(B), said]).commencement_of(A).effective_on == LATE
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        f"请各单位暂缓组织施行《{A}》。",
+        f"经研究，不再于2024年1月1日施行《{A}》。",
+        f"《{A}》无法于2024年1月1日如期施行。",
+        f"《{A}》将晚于原定日期施行。",
+        f"《{A}》推迟施行，施行日期不早于{TO_JULY}。",
+        f"请各单位先不要施行《{A}》。",
+        # no rule reads these: the day in the policy is in doubt all the same
+        f"我局正在研究调整《{A}》的施行日期，在新的日期公布前暂不施行。",
+        f"《{A}》的施行日期打了问号，市水务局将重新研究。",
+        f"《{A}》施行时间已不作数，请勿引用。",
+        f"对《{A}》的施行，市政府要求缓一缓。",
+        f"《{A}》先放一放，施行时间再议。",
+        f"《{A}》何日施行，以市政府批复为准。",
+    ],
+)
+def test_a_commencement_in_doubt_has_no_day(body: str) -> None:
+    said = notice(body, title="关于有关工作的通知")
+    found = base_of([policy(A), said]).commencement_of(A)
+    assert found.effective_on is None
+    assert any(quote.quote in said[1] for quote in found.evidence)
+    # the document explains it itself
+    explained = notice(f"{body}\n《{A}》施行日期推迟至{TO_JULY}。", title="关于有关工作的通知")
+    assert base_of([policy(A), explained]).commencement_of(A).effective_on in {None, LATE}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        f"《{A}》施行日期临近，请做好准备。",
+        f"《{A}》施行后，用水户数量将有所变化。",
+        f"《{A}》施行工作由水资源科负责，联系人变更为李某。",
+        f"请更新《{A}》施行宣传栏内容。",
+        f"原定5月召开的《{A}》施行动员会改在6月召开。",
+        f"《{A}》的补贴停止执行，时间待定。",
+        f"目前未收到《{A}》延期施行的通知。",
+        f"我局从未发布推迟施行《{A}》的通知。",
+        f"关于《{A}》推迟施行的报道与事实不符。",
+        f"请不要擅自推迟施行《{A}》。",
+        f"《{A}》施行日期如有调整，将另行通知。",
+        f"会议讨论了《{A}》是否推迟至{TO_JULY}施行的问题，决定维持原定日期。",
+    ],
+)
+def test_what_puts_nothing_in_doubt(body: str) -> None:
+    said = notice(body, title="关于有关工作的通知")
+    assert base_of([policy(A), said]).commencement_of(A).effective_on == OWN
+
+
+GENERAL = "近期工作安排通知"
+FIRST = notice(f"《{A}》推迟至{TO_JULY}起施行。\n请于2023年12月30日前报送名单。", title=GENERAL)
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        (f"《{GENERAL}》确定的施行日期再次推迟至2024年9月1日。", date(2024, 9, 1)),
+        (f"《{GENERAL}》中的“{TO_JULY}”改为“2024年9月1日”。", date(2024, 9, 1)),
+        # another day of the same notice
+        (f"《{GENERAL}》中的“2023年12月30日”改为“2024年1月6日”。", LATE),
+        (f"《{A}》施行日期以《{GENERAL}》为准。", LATE),
+        (f"《{A}》施行日期以《另一通知》为准。", None),
+    ],
+)
+def test_a_notice_known_by_what_it_says(body: str, expected: date | None) -> None:
+    later = notice(body, "2024年2月10日", "关于有关事项的补充通知")
+    for order in itertools.permutations([policy(A), FIRST, later]):
+        assert base_of(list(order)).commencement_of(A).effective_on == expected
+
+
+def test_a_notice_withdrawn_by_another_that_gives_the_day() -> None:
+    body = f"撤销《{GENERAL}》，《{A}》自2024年9月1日起施行。"
+    later = notice(body, "2024年2月10日", "关于有关事项的补充通知")
+    base = base_of([policy(A), FIRST, later])
+    assert base.commencement_of(A).effective_on == date(2024, 9, 1)
+    assert base.status_as_of(A, date(2024, 9, 1)).status in IN_FORCE
+
+
+def test_a_policy_that_is_repealed_stays_repealed() -> None:
+    repeal = notice(f"废止《{A}》。", "2024年3月10日", "关于废止有关文件的决定")
+    for documents in ([policy(A), repeal], [policy(A), MOVED, repeal]):
+        status = base_of(documents).status_as_of(A, date(2025, 1, 1)).status
+        assert status not in IN_FORCE
+
+
+@pytest.mark.parametrize(
+    ("title", "own"),
+    [
+        ("关于加强灌溉用水管理的通知", "本通知"),
+        ("关于划定禁止取水区域的通告", "本通告"),
+        ("关于实施分区计量的决定", "本决定"),
+    ],
+)
+def test_a_policy_that_is_itself_a_notice(title: str, own: str) -> None:
+    text = f"{title}\n一、落实责任。\n二、{own}自2024年1月1日起施行。\n市水务局\n2023年11月1日"
+    moved = notice(f"《{title}》推迟至{TO_JULY}起施行。", title="关于有关工作的通知")
+    base = base_of([(title, text), moved])
+    assert base.commencement_of(title).effective_on == LATE
+    kept = notice(f"按照《{title}》，申报截止日期推迟至{TO_JULY}。", title="关于有关工作的通知")
+    assert base_of([(title, text), kept]).commencement_of(title).effective_on == OWN
