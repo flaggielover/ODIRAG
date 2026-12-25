@@ -186,23 +186,8 @@ async def test_real_redis_recovers_after_connection_loss(app, client, auth_heade
 
 
 @pytest.mark.skipif(not os.getenv("ODIRAG_TEST_REDIS_URL"), reason="requires disposable Redis")
-async def test_healthy_cache_burst_waits_within_existing_deadline():
-    cache = RedisEmbeddingCache(os.environ["ODIRAG_TEST_REDIS_URL"])
-    key = f"burst-{uuid.uuid4().hex}"
-    client = cache._client()
-    pool = client.connection_pool
-    try:
-        await cache.set(key, [1.0])
-        held = [await pool.get_connection() for _ in range(16)]
-        reads = [asyncio.create_task(cache.get(key)) for _ in range(64)]
-        await asyncio.sleep(0.005)
-        for connection in held:
-            await pool.release(connection)
-        assert await asyncio.gather(*reads) == [[1.0]] * 64
-        assert not pool._in_use_connections
-    finally:
-        await client.delete(key)
-        await cache.close()
+def test_healthy_cache_burst_waits_within_existing_deadline():
+    _run_queue_probe("healthy")
 
 
 @pytest.mark.parametrize("method", ["get", "get_many", "set", "set_many"])
@@ -271,6 +256,10 @@ async def test_cache_cancellation_releases_waiters_and_allows_new_io():
 @pytest.mark.skipif(not os.getenv("ODIRAG_TEST_REDIS_URL"), reason="requires disposable Redis")
 @pytest.mark.parametrize("failure", ["wrongtype", "oom", "cancel"])
 def test_queued_cache_hits_survive_unrelated_request_failure(failure):
+    _run_queue_probe(failure)
+
+
+def _run_queue_probe(scenario):
     import subprocess
     import sys
     from pathlib import Path
@@ -278,7 +267,7 @@ def test_queued_cache_hits_survive_unrelated_request_failure(failure):
     # A full collection of unrelated application fixtures can exceed the
     # entire cache deadline. Keep real Redis I/O and both production budgets.
     subprocess.run(
-        [sys.executable, "-m", "tests.integration.cache_queue_probe", failure],
+        [sys.executable, "-E", "-m", "tests.integration.cache_queue_probe", scenario],
         cwd=Path(__file__).resolve().parents[2],
         check=True,
         timeout=10,
