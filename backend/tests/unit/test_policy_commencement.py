@@ -805,3 +805,23 @@ def test_a_policy_that_is_itself_a_notice(title: str, own: str) -> None:
     assert base.commencement_of(title).effective_on == LATE
     kept = notice(f"按照《{title}》，申报截止日期推迟至{TO_JULY}。", title="关于有关工作的通知")
     assert base_of([(title, text), kept]).commencement_of(title).effective_on == OWN
+
+
+def test_another_day_of_the_article_on_commencement_is_not_the_commencement() -> None:
+    title, text = policy(A)
+    two = (title, text.replace("起施行。", "起施行，2024年3月1日前完成登记。"))
+    changed = notice(f"将《{A}》第十条中的“2024年3月1日”改为“{TO_JULY}”。")
+    assert base_of([two, changed]).commencement_of(A).effective_on == OWN
+
+
+def test_what_is_not_understood_is_said() -> None:
+    said = notice(f"《{A}》先放一放，施行时间再议。", title="关于有关工作的通知")
+    notes = "".join(base_of([policy(A), said]).commencement_of(A).notes)
+    assert "无法确认其含义" in notes
+
+
+def test_a_number_cited_on_a_line_of_the_text_is_not_that_of_the_document() -> None:
+    title, text = policy(A)
+    cites = (title, text.replace("第十条", "第二条 下列文件继续有效。\n青水发〔2023〕9号\n第十条"))
+    moved = notice(f"青水发〔2023〕9号文件延期至{TO_JULY}起施行。", title="关于有关工作的通知")
+    assert base_of([cites, moved]).commencement_of(A).effective_on == OWN
