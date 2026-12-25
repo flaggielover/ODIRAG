@@ -437,6 +437,7 @@ def joined(shape: str) -> str:
     shape = w.JOINED_BY.sub("和", _ITEM.sub("", shape))
     listed = rf"(?<={M})，(?={M}(?:[、，]|和|与|及|均|$))"
     shape = re.sub(listed, "、", shape.rstrip("。；;！!").translate(_WIDE))
+    shape = w.ITS_CLAUSE.sub("", w.ONCE_MOVED.sub("", shape))
     return w.LABELLED.sub(r"\g<f>为", shape)
 
 
@@ -465,7 +466,7 @@ def _leaves(clause: str) -> bool:
         w.PAST.match(clause) and w.CHANGE.search(clause)
     ):
         return False
-    return w.REST.match(clause) is not None
+    return bool(w.REST.match(clause) or w.TAKES_UP.match(clause))
 
 
 def _own_predicate(left: str, right: str) -> bool:
