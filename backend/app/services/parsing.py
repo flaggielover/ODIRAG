@@ -331,6 +331,7 @@ class ParsingService:
                 content,
                 filename,
                 parser_version=_ocr_parser_version(parser),
+                expected_pages=len(parsed.pages) or None,
             )
         if not attachment.parsed_text:
             self._mark_failure(
@@ -358,6 +359,7 @@ class ParsingService:
         filename: str,
         *,
         parser_version: str,
+        expected_pages: int | None = None,
     ) -> ParsedArtifact:
         attachment.requires_ocr = True
         attachment.parser = "ocr"
@@ -402,6 +404,7 @@ class ParsingService:
             await self.repository.commit()
             raise
         attachment.ocr_latency_ms = _elapsed_ms(started_at)
+        result = _check_page_count(result, expected_pages)
         pages = tuple(clean_text(page) for page in result.pages)
         text = "\f".join(pages) if pages else clean_text(result.text)
         if result.status == "failed" or not text.strip():
@@ -519,6 +522,21 @@ class ParsingService:
         attachment.retryable = retryable
         attachment.error_message = message
         attachment.processed_at = datetime.now(UTC)
+
+
+def _check_page_count(result: OcrResult, expected_pages: int | None) -> OcrResult:
+    # A provider must preserve even empty slots. Without them the surviving
+    # text cannot be attributed to source pages, including in partial results.
+    if expected_pages is None or result.status == "failed" or len(result.pages) == expected_pages:
+        return result
+    return OcrResult(
+        text="",
+        status="failed",
+        provider=result.provider,
+        version=result.version,
+        error_code="OCR_PAGE_COUNT_MISMATCH",
+        error_message="OCR page count differs from the source document",
+    )
 
 
 def _filename(attachment: Attachment) -> str:
