@@ -29,6 +29,7 @@ class Said:
     notice: bool = False
     policy: bool = False  # the document is a policy that mentions this one
     doubtful: bool = False  # the title is only nearly that of the policy
+    issued: bool = False  # the document is a notice or decision, not a text about one
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,6 +47,7 @@ class Word:
     second_hand: bool = False  # it tells of a change made by another document
     policy: bool = False
     bare: bool = False
+    issued: bool = False
     again: bool = False
     cited: bool = False  # it names a notice that is not in the corpus
 
@@ -177,6 +179,7 @@ def _changed(name: str, said: list[Said], kept: list[Said], base: date | None) -
         former=next((item.former for item in told if item.former), None),
         plain=not (first.notice or _saying(said, {Says.MOVED})) and all(x.plain for x in told),
         policy=first.policy,
+        issued=first.issued,
         bare=all(item.bare for item in told),
     )
 
@@ -306,7 +309,8 @@ def _restated(
         return _beside_policy(word, base, notes)
     if any(act.day == word.day for act in last) or all(_before(word, act) for act in last):
         return ()
-    if all(act.day is None and _before(act, word) for act in last) and word.day != base:
+    later = all(_before(act, word) and (word.issued or act.day is None) for act in last)
+    if later and word.day != base:
         return (replace(word, plain=False),)
     if word.day == base and not any(_before(act, word) for act in last):
         return ()

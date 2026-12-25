@@ -60,6 +60,7 @@ class Predicate:
     asks_day: bool = False  # a clause before was only "《A》的施行日期"
     past: bool = False  # the clauses so far tell what was decided before
     taken_back: bool = False  # an earlier change no longer holds
+    known: str = ""  # 此前延期的, before the name: a change told of, not made here
 
     def read(self, subject: Subject) -> Statement | None:
         if w.IF.match(subject.before) or w.TENTATIVE.search(subject.before):
@@ -73,6 +74,8 @@ class Predicate:
         self.past = told and subject.before[-1:] not in "的中内里"  # not 此前印发的《A》
         leading = w.BEFORE_NAME.search(subject.before)
         verb = leading.group("verb") if leading else ""
+        if w.CHANGED_BEFORE.search(subject.before):
+            verb, leading, self.known = "", None, subject.before
         if given_up := w.FORMER_AHEAD.search(subject.before):
             verb, leading, self.former = "", None, self.unit.day(given_up["d"])
         if leading and w.AREA.fullmatch(subject.before[: leading.start()]):
@@ -214,7 +217,8 @@ class Predicate:
 
         if self.carried and self.previous is not None and w.THAT_DAY.match(clause):
             return True
-        stated = self.moved and not self.days and not self.elsewhere
+        before = self.previous.says if self.carried and self.previous is not None else None
+        stated = (self.moved or before is Says.MOVED) and not self.days and not self.elsewhere
         self.asks_day = self.asks_day or (stated and w.ITS_DAY.match(clause) is not None)
         return stated and w.ITS_DAY.match(clause) is not None
 
@@ -317,7 +321,7 @@ class Predicate:
 
     # --- the result ------------------------------------------------------------------ #
     def _result(self) -> Statement | None:
-        plain = not (self.moved or self.stays or self.original or self.former)
+        plain = not (self._turned() or self.original or self.former)
         found = Statement(
             Mention(""), Says.UNREAD, (self.evidence,), former=self.former, plain=plain
         )
@@ -331,6 +335,9 @@ class Predicate:
             given = Says.REPORTED if self.past and self.moved else Says.DAY
             return replace(found, says=given, day=days.pop(), bare=not self.effect)
         return self._undated(found)
+
+    def _turned(self) -> bool:
+        return self.moved or self.stays or self.taken_back
 
     def _undated(self, found: Statement) -> Statement | None:
         says = self._without_days()
@@ -347,12 +354,13 @@ class Predicate:
         if self.taken_back:
             return Says.ORIGINAL if self.stays else Says.MOVED
         if self.stays and not self.moved:
-            return Says.KEPT
+            return Says.REPORTED if self.known else Says.KEPT
         if self.told:
             return Says.REPORTED
         if self.moved:
-            return Says.REPORTED if w.ALREADY.search(self.unit.shape) else Says.MOVED
-        return Says.PART if self.part else None
+            told = w.ALREADY.search(self.unit.shape.replace(self.known, "", 1))
+            return Says.REPORTED if told else Says.MOVED
+        return Says.PART if self.part else Says.REPORTED if self.known else None
 
 
 def _touches(clause: str) -> bool:

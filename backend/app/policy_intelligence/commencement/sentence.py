@@ -29,6 +29,7 @@ _REWORDED = re.compile(
 )
 # 施行日期D调整为D, D修改为D
 _AMENDED = re.compile(
+    r"(?:[作做]出?了?(?:如下|以下)?(?:修改|调整|变更|更正)[，：]?)?"
     rf"(?:原)?(?:{w.FIELD}|{D}).*(?:{w.MOVE}|{w.HALT}|{D}|不再|取消|作废|另行|待定)"
 )
 _ENDS_IN_NAME = re.compile(rf"{M}(?:须|应)?$")
@@ -122,7 +123,9 @@ class Sentence:
             at = group.end()
             names = self._mentions(group.group())
             behind = predicate + self.shape.partition(clause)[2]
-            if self._set_apart(names, left, right) and not self._amends(names, left, behind):
+            amended = self._amends(names, left, behind)
+            if self._set_apart(names, left, right) and not amended:
+                self._stirred(names, left, right, behind)
                 continue
             if names[0].act or not names[0].title:
                 predicate = _about_the_act(predicate)
@@ -210,6 +213,20 @@ class Sentence:
             Statement(about, says, (self.evidence,), act=act, withdraws=withdrawn)
             for about in policies_in(name.title)
         )
+
+    def _stirred(self, names: tuple[Mention, ...], left: str, right: str, behind: str) -> None:
+        """《关于延期施行〈A〉的通知》暂缓施行: the notice itself; what that means is not said."""
+
+        right = re.split(M, right)[0]
+        turned = (
+            changes(right)
+            or w.NOT_YET.search(right)
+            or w.NOT_IN_TIME.search(right)
+            or (w.DAY_DROPPED.search(behind) and not re.search(M, behind))
+        )
+        if turned and not (w.BASIS.search(left) or w.WITHDRAWN.search(left)):
+            quote = (self.evidence,)
+            self.acts.extend(Statement(x, Says.UNREAD, quote) for x in names if x.act)
 
     # --- what it says ----------------------------------------------------------- #
     def statements(self) -> list[Statement]:
@@ -402,6 +419,8 @@ def _planned(shape: str) -> bool:
     stated = False  # a change was stated in a clause before
     for clause in _CLAUSES.split(shape):
         found = (w.PROPOSED_BEHIND if stated else w.PLANNED).search(clause)
+        if found and w.APPROVED.search(clause[: found.start()]):  # 已同意…的请示
+            found = None
         stated = stated or w.CHANGE.search(clause) is not None
         if found is None or w.CONSULTED.match(clause):
             continue

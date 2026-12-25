@@ -583,6 +583,7 @@ class Library:
                     text.reading.notice,
                     text.reading.policy,
                     sure is None,
+                    text.reading.issued,
                 )
                 for text, item in self._candidates(self.said, policy)
                 if (sure := self._names(item.about, policy, text.region)) is not False

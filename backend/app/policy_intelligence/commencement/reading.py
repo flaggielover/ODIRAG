@@ -110,6 +110,7 @@ class _Reader:
             signer,
             self.own,
             policy,
+            bool(_NOTICE.search(title_key(self.ctx.title)[-6:])) and not self.reports,
         )
 
     def _unit(self, unit: Unit) -> None:
@@ -136,7 +137,8 @@ class _Reader:
         said = [item for item in sentence.statements() if not _only_tied(item, links, unit)]
         self.links.extend(links)
         self.statements.extend(item for item in said if item.about.title or item.about.number)
-        self.before = last(said)
+        if w.FORMER_LINE.match(sentence.shape) is None:
+            self.before = last(said)
         self._list_below(sentence, said)
         self.topic = sentence.named or self.topic
 

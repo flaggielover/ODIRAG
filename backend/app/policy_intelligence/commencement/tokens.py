@@ -37,6 +37,9 @@ _NAMED_NEXT = re.compile(r"[^。；\n]*[：:（(]\s*《")  # 上述两个文件(
 _SEVERAL = re.compile(r"上述|前述|以上|两")
 _ISSUED = re.compile(r"(?:印发|发布|公布|颁布|下发|出台|转发|制定)$")
 _ACT = re.compile(rf"关于.+{ACT_GENRE}$|.+的{ACT_GENRE}$")
+_ISSUE_TITLE = re.compile(
+    rf"关于(?:联合)?(?:印发|发布|公布)(?P<t>[^《》]{{4,}}?{GENRE}(?:[（(][^（）()]{{2,6}}[）)])?)的通知$"
+)
 _BARE = re.compile(rf"[{CJK}A-Za-z0-9]{{2,40}}?{GENRE}(?:（(?:试行|暂行|修订)）)?")
 _BARE_LEAD = re.compile(
     r"^.*(?:关于|决定|同意|施行|实施|执行|生效|延期|暂缓|推迟|提前|调整|将|把|对|就|由|据|按|照|除"
@@ -56,7 +59,7 @@ _ORDINAL = re.compile(r"(?<=[〕\]】）)])\s*第\s*(?=\d)")  # 2024年第3号
 _WHERE = re.compile(rf"[{CJK}]{{2,8}}(?:省|市|县|区|自治州|自治区|特别行政区)")
 
 _NUMBER_LEAD = re.compile(
-    r"(?:经研究)?(?:决定|同意|现)?[将把对以](?=.{2})"
+    r".*(?:决定|同意|批准|[把对以就]|将(?!乐))(?=.{2})"
     r"|(?:发文字号|文号|编号)为?(?=.{2})"
     r"|.*(?:日起?|施行|实施|执行|生效|延期|推迟|暂缓|暂停|恢复|提前|撤销|废止|取消)(?=.{2})"
 )
@@ -121,9 +124,14 @@ class Unit:
 
 
 def title_key(title: str) -> str:
-    """``normalize_title`` that also folds the brackets of a title inside a title."""
+    """``normalize_title`` that also folds the brackets of a title inside a title.
 
-    return normalize_title(title).translate(str.maketrans("〈〉<>", "《》《》"))
+    关于印发甲办法的通知, written without brackets, is 甲办法 itself.
+    """
+
+    key = normalize_title(title).translate(str.maketrans("〈〉<>", "《》《》"))
+    issued = _ISSUE_TITLE.search(key)
+    return issued["t"] if issued else key
 
 
 def units(ctx: ExtractionContext) -> list[Unit]:
@@ -276,7 +284,9 @@ class _Names:
         if short:
             self.short[title_key(short.group(1))] = name
         shape.append(_mark(unit.mentions, name, FIRST_MENTION))
-        return stop + 1 + (bracket.end() if bracket and (number or short) else 0)
+        end = stop + 1 + (bracket.end() if bracket and (number or short) else 0)
+        attached = _ATTACHED.match(raw, end)
+        return attached.end() if attached else end
 
     def _meant(self, word: re.Match[str], unit: Unit) -> list[str]:
         genre = word.group("genre")

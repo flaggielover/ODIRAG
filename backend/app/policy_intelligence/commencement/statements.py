@@ -63,3 +63,4 @@ class Reading:
     signer: str = ""  # the line above that day
     own: str = ""  # the policy whose text it is; empty when it is about one
     policy: bool = False  # it is itself a policy: "本办法自D起施行"
+    issued: bool = False  # it is a notice, decision, ... of whatever subject

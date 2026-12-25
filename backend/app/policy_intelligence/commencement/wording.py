@@ -15,7 +15,7 @@ from app.policy_intelligence.commencement.tokens import GENRE, D, M
 # --- taking effect, and changing that ----------------------------------------------- #
 TAKE = r"(?:施行|实施|执行|生效|试行|适用(?!于|范围|对象|条件|情形|本|该|的)|启用|实行|起效)"
 FIELD = (
-    rf"(?:(?:新的?|具体的?|正式|开始|起始|原定?的?|首次)*{TAKE}的?(?:起始|开始)?"
+    rf"(?:(?:新的?|具体的?|正式|开始|起始|原定?的?|首次|最终|最后|实际|确切)*{TAKE}的?(?:起始|开始)?"
     r"(?:日期|时间|日子|日(?!起))|开始日期|起始日期)"
 )
 # what may stand between a name and its 施行日期 without naming another thing: 中所规定的
@@ -44,7 +44,14 @@ THING_NAMED = re.compile(
     rf"^(?!是|为|系|作为|(?:正式)?{TAKE}(?:之?前|之?后|期间|的))(?!.*{D}).*的(?![^，]*(?:文件|制度|办法|规定|细则|条例|规则|规程)$)[^，的]{{1,10}}$"
 )
 # 施行日期: D
-LABELLED = re.compile(rf"(?P<f>{FIELD})：(?={D})")
+# 施行日期: D, 变更后: D
+LABELLED = re.compile(
+    rf"(?P<f>{FIELD}|(?:变更|调整|修改|更改|推迟|延期|提前|改)后(?:的?{FIELD})?)：(?={D})"
+)
+# 变更前: D, on a line of its own
+FORMER_LINE = re.compile(
+    rf"^(?:原(?:定|来)?(?:{FIELD})?|(?:变更|调整|修改|更改|推迟|延期|提前|改)前(?:的?{FIELD})?)[：为]?{D}[，；。]?$"
+)
 OF_TIME = re.compile(rf"{TAKE}|{D}|日期|时间")
 TAKES = re.compile(TAKE)
 # wording that is about a change even though no rule knows it
@@ -155,12 +162,15 @@ TENTATIVE = re.compile(
 DECIDED = re.compile(
     r"(?<!不予)(?<![不未])(?<![不未]获)(?<!没有)(?<!未作)(?<!未做)(?:决定|同意|批准)|现将|现对|现就"
 )
+APPROVED = re.compile(r"(?<!不)(?<!未)(?<!不予)(?<!未予)(?<!未获)(?<!没有)(?:同意|批准)")
 PERMITTED = re.compile(
     rf"(?:可以?|确需|需要|如需|应当?报批)[^，]{{0,6}}{MOVE}|{MOVE}[^，]{{0,20}}的$"
 )
 IN_PRINCIPLE = re.compile(rf"原则上(?!{NO})")
 # 恢复为D
-RESTORED = re.compile(rf"恢复(?:至|到|为|按照?|于|自|从|执行)*(?={D})")
+RESTORED = re.compile(
+    rf"恢复(?:施行|实施|生效)(?!日期|时间)|恢复(?:至|到|为|按照?|于|自|从|执行)*(?={D})"
+)
 IF = re.compile(r"^(?:如果?(?!期|下|实|何)|若(?!干)|一旦|倘若|假如|遇)")
 IN_CASE = re.compile(rf"(?:如|若|倘若?|万一)(?:确?[有需遇]|因)[^，]*(?:{MOVE}|{HALT})")
 DENIED = re.compile(
@@ -251,6 +261,10 @@ FORMER = re.compile(
 )
 DROPPED = re.compile(
     r"(?:不再?(?:自|于|从|在|按照?|是|为|以)(?:原[定先来]?的?)?|(?:而非|而不是|并非|不是)(?:自|从|于)?)$"
+)
+# 此前延期的《A》: a change that was made before, by which the policy is only named
+CHANGED_BEFORE = re.compile(
+    rf"(?:原|已|曾|此前|前期|前次|上次|之前|先前)[^，]*(?:{MOVE}|{HALT})[^，]*的$"
 )
 # 原推迟至D施行的《A》
 FORMER_AHEAD = re.compile(rf"(?:原|已|曾|此前)[^，]*?(?P<d>{D})[^，]*的$")
