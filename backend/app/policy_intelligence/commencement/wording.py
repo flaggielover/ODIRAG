@@ -237,6 +237,12 @@ BY_WHOM = re.compile(rf"({FIELD}已经?)由[\ue000-\ue7ff](?={MOVE})")
 WHEN_IT_TAKES = re.compile(
     rf"(?<=[\ue000-\ue7ff])的?(?:何时|什么时候)(?:正式)?{TAKE}(?=的(?:问题|事宜|事项))"
 )
+# 推迟至D施行, 施行日期…推迟至D
+MOVES_IT = re.compile(
+    rf"(?:{MOVE})[至到]?(?:自|从)?{D}起?(?:正式|开始)?(?:施行|实施|生效)|{FIELD}[^，]{{0,8}}(?:{MOVE})[至到为]?{D}"
+)
+# 《A》实施细则: another document
+ITS_RULES = re.compile(rf"[\ue000-\ue7ff]的?(?:配套|实施)?[^，\ue000-\uf8ff]{{0,6}}{GENRE}")
 # D至D期间仍执行原办法: what holds until then
 MEANWHILE = re.compile(
     rf"，(?:自|从|在)?{D}起?至{D}(?:期间|止)?(?:仍|继续|暂|按|执行|沿用|适用|过渡)[^，]*"

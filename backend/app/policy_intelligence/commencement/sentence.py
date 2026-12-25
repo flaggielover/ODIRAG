@@ -294,7 +294,8 @@ class Sentence:
     def _unexplained(self, found: list[Statement], acts: list[Statement]) -> list[Statement]:
         """What names a policy, a day and a change, and was read as none of its own.
 
-        Whether that matters depends on the day: it does when it is the one that holds.
+        Whether that matters depends on the day: it does when it is the one that holds,
+        and always when the words are those of a commencement that is moved.
         """
 
         read = self.hearsay or any(item.day or item.former for item in found)
@@ -306,11 +307,22 @@ class Sentence:
             for name in dict.fromkeys(self._mentions(self.shape))
             if name not in told and not name.is_self and name not in self.basis
         ]
+        unsure = not self._moves_it()
         return [
-            Statement(name, says, (self.evidence,), day, former, unexplained=True)
+            Statement(name, says, (self.evidence,), day, former, unexplained=unsure)
             for name in names
             for says, day, former in self._turned_days()
         ]
+
+    def _moves_it(self) -> bool:
+        """推迟至D施行 is said, not as a possibility, and not denied."""
+
+        softened = (w.TENTATIVE, w.IN_CASE, w.IF, w.NOT_MOVED, w.STAYS, w.ITS_RULES)
+        return (
+            len(set(re.findall(M, self.shape))) == 1
+            and w.MOVES_IT.search(self.shape) is not None
+            and not any(pattern.search(self.shape) for pattern in softened)
+        )
 
     def _turned_days(self) -> list[tuple[Says, date | None, date]]:
         """The days of a sentence, each of which may be the one that no longer holds."""
