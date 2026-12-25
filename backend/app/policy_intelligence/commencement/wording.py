@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import re
 
-from app.policy_intelligence.commencement.tokens import GENRE, D, M
+from app.policy_intelligence.commencement.plain import D, M
+from app.policy_intelligence.commencement.tokens import GENRE
 
 # --- taking effect, and changing that ----------------------------------------------- #
 TAKE = r"(?:施行|实施|执行|生效|试行|适用(?!于|范围|对象|条件|情形|本|该|的)|启用|实行|起效)"
@@ -467,7 +468,7 @@ ITS_CHANGE = re.compile(
 WITHDRAWS = re.compile(
     r"^(?:通知|文件?)?(?:中|里|内)?的?关于[^，]{0,30}(?:内容|规定|部分|决定|安排|条款|事项)"
     r"(?:予以|同时|即行|一并|相应)*(?:废止|作废|撤销|失效|撤回|终止)"
-    rf"|^(?![^，]*{FIELD})[^，]{{0,12}}(?:废止|作废|撤销|失效|停止执行|不再执行|撤回|终止)"
+    rf"|^(?![^，]*{FIELD})[^，]{{0,12}}(?:废止|作废|撤销|失效|停止执行|不再执行|撤回|收回|终止)"
 )
 
 # --- policies that take effect together --------------------------------------------- #

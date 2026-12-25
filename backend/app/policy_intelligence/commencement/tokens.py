@@ -12,13 +12,13 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
 from datetime import date
 
+from app.policy_intelligence.commencement.plain import MOVING, TAKING, D, M, plainly
 from app.policy_intelligence.fact_extraction.context import ExtractionContext
 from app.policy_intelligence.fact_extraction.patterns import _NUMBER, _WRITTEN_DATE, CJK
 from app.policy_intelligence.fact_extraction.values import normalize_title, read_written_date
 from app.policy_intelligence.identity import NumberMention, document_number_mentions
 
 FIRST_MENTION, FIRST_DATE = 0xE000, 0xE800
-M, D = "[\ue000-\ue7ff]", "[\ue800-\uefff]"
 _MOST = FIRST_DATE - FIRST_MENTION
 
 GENRE = (
@@ -39,14 +39,13 @@ _OF_A_YEAR = re.compile(
 _OPEN, _CLOSE = "《〈<", "》〉>"
 _SHORT = re.compile(r"以下(?:简称|统称|称)(?:为)?[《“\"]?([^》”\"，,）)]{2,20})")
 _SELF = re.compile(rf"本(?:实施)?(?P<genre>{GENRE})")
-TAKING = r"(?:施行|实施|执行|生效)"
 # 本通知自《A》施行之日起施行; in 本通知自发布之日起施行 it is the notice, whatever that is about
 _SELF_TIED = re.compile(
     rf"本(?P<genre>{ACT_GENRE})(?=(?:自|从|与|和|同|随)《|(?:同步|一并|同时|同日){TAKING})"
 )
 # 第十条“本通告自D起施行”: the words of the policy, in a document about it
 _SELF_QUOTED = re.compile(rf"本(?P<genre>{ACT_GENRE})(?=[自从于])")
-_MOVING = re.compile(r"延期|延迟|延后|推迟|推后|顺延|暂缓|提前|调整")
+_MOVING = re.compile(MOVING)
 _PRONOUN = re.compile(rf"(?:该|此|这一|上述|前述|以上|两[个份部项]?)(?P<genre>{GENRE}|文件)")
 _ATTACHED = re.compile(rf"(?:所附|印发)的?[{CJK}]{{0,6}}?{GENRE}")  # 甲发2024年3号文件所附细则
 _NAMED_NEXT = re.compile(r"[^。；\n]*[：:（(]\s*《")  # 上述两个文件(《A》《B》)
@@ -280,7 +279,7 @@ class _Names:
                     shape.append(raw[at])
                 stop = at + 1
             at = stop
-        unit.shape = _plainly(_without_asides(_same_days(unit, _numbered(unit, "".join(shape)))))
+        unit.shape = plainly(_without_asides(_same_days(unit, _numbered(unit, "".join(shape)))))
         if not unit.mentions:
             self._bare(unit)
         self._remember(unit)
@@ -507,7 +506,7 @@ _KNOWN_DAY = re.compile(
     rf"(?<={M})[（(][自从]?{D}起?(?:正式)?(?:施行|实施|执行|生效)[）)](?=.*{D})"
 )
 # 延后三个月(至D)
-_UNTIL = re.compile(rf"((?:{_MOVING.pattern})[^，（(]{{0,8}})[（(](?:即|也就是)?[至到]({D})[）)]")
+_UNTIL = re.compile(rf"({MOVING}[^，（(]{{0,8}})[（(](?:即|也就是)?[至到]({D})[）)]")
 _ASIDE = re.compile(r"[（(]([^（）()]*)[）)]")
 _TELLS = re.compile(rf"原(?:定|为|是)?{D}|施行|实施|执行|生效|暂缓|延|推")
 
@@ -553,90 +552,6 @@ def quoted_itself(raw: str, at: int) -> bool:
     """Whether the words at ``at`` open a quotation."""
 
     return raw[:at].rstrip()[-1:] in {"“", '"', "：", ":"}
-
-
-def _plainly(shape: str) -> str:
-    """暂缓组织施行 is 暂缓施行, 再行推迟 is 再次推迟, 变更前D and 变更后D are 由D调整为D."""
-
-    for written, plain in _SAID_PLAINLY:
-        shape = written.sub(plain, shape)
-    return shape
-
-
-_SAID_PLAINLY = (
-    # 不再于D施行《A》, 《A》无法于D如期施行
-    (
-        re.compile(
-            rf"(?:不再|不会|不予|不能|不宜|无法|难以|未能|不)(?:于|在|自|从){D}起?(?:如期|按期|按时|正式)*"
-            rf"(?={TAKING}(?:[，。；]|{M}|$))"
-        ),
-        "推迟",
-    ),
-    (
-        re.compile(
-            rf"(?<!{D})(?:无法|不能|难以|未能|不会|不宜|不便|不)(?:按期|如期|按时|按原定?(?:日期|时间|计划))"
-            rf"(?={TAKING}(?:[，。；]|$))"
-        ),
-        "推迟",
-    ),
-    # 我局决定将其推迟
-    (re.compile(r"(?<![^，。；])[我本][局厅委办市县区省部会](?:研究)?(?=决定)"), ""),
-    # D至施行前
-    (re.compile(rf"{D}起?[至到](?=(?:正式)?{TAKING}之?前)"), ""),
-    # 以D为施行日期
-    (re.compile(rf"(?:请|应当?|均|统一)*以({D})[为作]({TAKING}(?:日期|时间))"), r"\2为\1"),
-    # 讨论了《A》是否推迟至D施行的问题, 决定
-    (re.compile(rf"(?:讨论|研究|审议|商议)了?({M})是否[^，]*，"), r"\1，"),
-    (
-        re.compile(rf"(?<={M}){TAKING}(?:准备|条件|基础)(?:不足|不够|尚?不充分|尚?不成熟)"),
-        "不具备施行条件",
-    ),
-    # 将晚于原定日期施行
-    (
-        re.compile(
-            rf"(?:晚|迟)于原[定来先]?的?(?:{TAKING}?(?:日期|时间)|计划)(?={TAKING}(?:[，。；]|$))"
-        ),
-        "推迟",
-    ),
-    # 暂定D施行, 现定于D施行
-    (re.compile(rf"暂定(?=[于在]?{D}起?{TAKING}，现)"), "原定"),
-    # 施行日期有误, 正确日期为D
-    (re.compile(rf"(?<=有误)，正确的?(?:{TAKING}?(?:日期|时间))?[为是](?={D})"), "，应更正为"),
-    # D应为D
-    (re.compile(rf"(?<={D})应当?[为是](?={D})"), "更正为"),
-    # 《A》设三个月过渡期, 期满后自D起施行
-    (
-        re.compile(
-            rf"(?<={M})[^，的{D[1:-1]}]{{0,3}}[一二三四五六七八九十两半\d]+多?个?[多半]?[年月周天日]的?(?:缓冲|过渡|宽限|准备)期，"
-            rf"(?:(?:缓冲|过渡|宽限|准备)?期(?:届?满|结束|过)之?后，?)?"
-            rf"(?=(?:自|从|于)?{D}起?(?:正式)?{TAKING}(?:[，。；]|$))"
-        ),
-        "延期，",
-    ),
-    (
-        re.compile(
-            rf"(?<={M})在(?:正式)?{TAKING}前(?:增加|增设|设置|设立)[^，]*(?:缓冲|过渡|宽限|准备)期，"
-        ),
-        "延期，",
-    ),
-    # 附则第二项中"自D起施行"
-    (
-        re.compile(
-            rf"(?<=附则)第.{{1,3}}[项款](?=中?的?[自从]{D}起{TAKING}(?:修?改|调整|变更|更正|应))"
-        ),
-        "",
-    ),
-    (re.compile(rf"(暂缓|暂停|暂不|停止|推迟)(?:组织|启动|开展|安排|予以)(?={TAKING})"), r"\1"),
-    (re.compile(r"再行(?=推迟|延期|延后|顺延|调整|变更|提前)"), "再次"),
-    (
-        re.compile(
-            rf"(?P<f>{TAKING}(?:日期|时间))?(?:(?:变更|调整|更改|修改)情况)?(?:如下)?[：，]?"
-            rf"(?P<c>变更|调整|更改|修改|延期|推迟)前(?:的?(?P<g>{TAKING}(?:日期|时间)))?[为是：]?(?P<a>{D})[，；、]"
-            rf"(?P=c)后(?:的?{TAKING}(?:日期|时间))?[为是：]?(?P<b>{D})"
-        ),
-        lambda found: f"{found['f'] or found['g'] or ''}由{found['a']}调整为{found['b']}",
-    ),
-)
 
 
 def _place_before(shape: str) -> str | None:

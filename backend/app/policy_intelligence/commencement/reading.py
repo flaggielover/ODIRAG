@@ -15,13 +15,12 @@ from dataclasses import replace
 from datetime import date
 
 from app.policy_intelligence.commencement import wording as w
+from app.policy_intelligence.commencement.plain import D, M
 from app.policy_intelligence.commencement.predicate import last
 from app.policy_intelligence.commencement.sentence import Sentence, is_act, on_another_matter, same
 from app.policy_intelligence.commencement.statements import Link, Reading, Says, Statement, Tie
 from app.policy_intelligence.commencement.tokens import (
     GENRE,
-    D,
-    M,
     Mention,
     Unit,
     is_issue_of,

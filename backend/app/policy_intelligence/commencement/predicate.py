@@ -8,8 +8,9 @@ from dataclasses import dataclass, field, replace
 from datetime import date
 
 from app.policy_intelligence.commencement import wording as w
+from app.policy_intelligence.commencement.plain import D
 from app.policy_intelligence.commencement.statements import Says, Statement
-from app.policy_intelligence.commencement.tokens import D, Mention, Unit
+from app.policy_intelligence.commencement.tokens import Mention, Unit
 from app.policy_intelligence.models import Evidence
 
 STOP = "\0"  # a clause after which the sentence speaks about something else

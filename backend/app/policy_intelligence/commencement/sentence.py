@@ -8,6 +8,7 @@ from dataclasses import replace
 from datetime import date
 
 from app.policy_intelligence.commencement import wording as w
+from app.policy_intelligence.commencement.plain import D, M
 from app.policy_intelligence.commencement.predicate import (
     STOP,
     Predicate,
@@ -17,15 +18,7 @@ from app.policy_intelligence.commencement.predicate import (
     last,
 )
 from app.policy_intelligence.commencement.statements import Link, Says, Statement, Tie
-from app.policy_intelligence.commencement.tokens import (
-    ACT_GENRE,
-    GENRE,
-    D,
-    M,
-    Mention,
-    Unit,
-    title_key,
-)
+from app.policy_intelligence.commencement.tokens import ACT_GENRE, GENRE, Mention, Unit, title_key
 from app.policy_intelligence.models import Evidence
 
 _ACT = re.compile(rf"{ACT_GENRE}$")
@@ -119,8 +112,12 @@ class Sentence:
         if not own.is_self:
             return []
         clauses = _CLAUSES.split(self.shape[found.end() + 1 :])
-        named = [name for name in self._mentions(self.shape[: found.start()]) if not name.act]
-        names = tuple(named) or topic or (replace(own, is_self=False),)
+        ahead = [name for name in self._mentions(self.shape[: found.start()]) if not name.act]
+        behind = self._mentions(self.shape[found.end() + 1 :])  # …, 涉及文件为《A》
+        named = [name for name in ahead if not name.is_self] or [
+            name for name in behind if not (name.act or name.is_self)
+        ]
+        names = tuple(named or ahead) or topic or (replace(own, is_self=False),)
         return [Subject(names, "", [f"调整为{clauses[0]}", *clauses[1:]])]
 
     def _subjects(self, topic: tuple[Mention, ...]) -> list[Subject]:
