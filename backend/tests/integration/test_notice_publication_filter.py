@@ -174,3 +174,37 @@ def test_title_matching_tracks_current_snapshot_and_keeps_explicit_filters(tmp_p
     assert BM25Index.load(snapshot).mentions_title(query.replace("老旧", "老 旧"))
     index.rebuild([])
     assert analyzer.analyze(query).applied_filters == inferred
+
+
+@pytest.mark.parametrize(
+    "indexed,asked",
+    [
+        (f"关于印发《{TITLE}》的通知", TITLE),
+        (TITLE + "（试行）", TITLE),
+        (TITLE, TITLE.removeprefix("甲市")),
+        (f"关于印发《{TITLE}（试行）》的通知", TITLE.removeprefix("甲市")),
+    ],
+)
+def test_named_instruments_preserve_notice_recall(indexed, asked):
+    from app.bm25 import BM25Document, BM25Index
+
+    index = BM25Index()
+    index.rebuild([BM25Document("c", "d", indexed, "正文", "https://example.gov", {})])
+    analyzer = RetrievalQueryAnalyzer(index.mentions_title)
+    for phrasing in ("何时执行", "什么时候开始适用", "已经开始执行了吗"):
+        query = f"2024年以前发布的{asked}{phrasing}？"
+        assert not analyzer.analyze(query).applied_filters
+        exact = {"publish_date_lte": "2023-12-31"}
+        assert analyzer.analyze(query, exact).applied_filters == exact
+
+
+@pytest.mark.parametrize("title", ["通知", "办法", "公告", "文件", "管理办法", "实施细则"])
+def test_generic_snapshot_titles_do_not_cancel_year_filter(title):
+    from app.bm25 import BM25Document, BM25Index
+
+    index = BM25Index()
+    index.rebuild([BM25Document("c", "d", title, "正文", "https://example.gov", {})])
+    query = f"2024以后发布的渔船补助{title}有哪些？"
+    assert RetrievalQueryAnalyzer(index.mentions_title).analyze(query).applied_filters == {
+        "publish_date_gte": "2025-01-01"
+    }

@@ -19,6 +19,22 @@ from app.corpus.manifest import ChunkEntry, CorpusManifest, EmbeddingSpec, conte
 from app.retrieval.models import RetrievalHit
 
 SNAPSHOT_SCHEMA_VERSION = 2
+_GENERIC_NAME = re.compile(
+    r"(?:暂行|管理|实施|试行|工作|有关)*(?:办法|细则|通知|公告|文件|方案|规定|意见|决定|条例|政策)"
+)
+_EDITION = re.compile(r"[（(](?:试行|暂行|修订)[）)]$")
+
+
+def _instrument_names(title: str) -> set[str]:
+    """Conservative recall keys, never policy identity or answer evidence."""
+    text = "".join(title.split()).casefold()
+    forms = {text.strip("《》"), *re.findall(r"《([^《》]+)》", text)}
+    forms.update({_EDITION.sub("", key) for key in forms})
+    # A distinctive local name can be used without its administrative prefix.
+    # Retain the complete name too. Do not match arbitrary short substrings.
+    local = {re.sub(r"^[一-鿿]{1,6}?[省市县区]", "", key) for key in forms}
+    forms.update(key for key in local if len(key) >= 6)
+    return {key for key in forms if len(key) >= 3 and not _GENERIC_NAME.fullmatch(key)}
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,8 +178,7 @@ class BM25Index:
         )
         titles: dict[str, set[str]] = {}
         for document in documents:
-            title = "".join((document.title or "").split()).strip("《》").casefold()
-            if title:
+            for title in _instrument_names(document.title or ""):
                 titles.setdefault(title[0], set()).add(title)
         self._titles = titles
         self._documents = documents
@@ -176,7 +191,7 @@ class BM25Index:
         self._retrieval_fingerprint = None
 
     def mentions_title(self, query: str) -> bool:
-        """Match complete titles in the current snapshot, independent of query wording."""
+        """Look up full titles and their bounded recall variants in the current snapshot."""
         text = "".join(query.split()).casefold()
         return any(title in text for char in set(text) for title in self._titles.get(char, ()))
 

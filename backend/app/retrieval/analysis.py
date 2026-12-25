@@ -33,7 +33,7 @@ class RetrievalQueryAnalyzer:
     # A date identifying a policy does not constrain its later notices.
     # Preserve explicit metadata supplied by the caller in analyze().
     _unsafe_window = re.compile(
-        r"[《》〈〉]|施行|生效|实施|有效|失效|废止|废除|延期|改期|撤销|推迟|暂缓|"
+        r"[《》〈〉]|施行|生效|实施(?!细则)|有效|失效|废止|废除|延期|改期|撤销|推迟|暂缓|"
         r"不|别列|排除|剔除|除了|以外|除去|无须|无需|"
         r"\b(?:not|except|exclude|repeal|effective)\b",
         re.I,
