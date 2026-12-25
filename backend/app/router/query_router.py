@@ -45,8 +45,15 @@ class QueryRouter:
 
     def __init__(self, analyzer: RetrievalQueryAnalyzer | None = None) -> None:
         self.analyzer = analyzer or RetrievalQueryAnalyzer()
+        self._custom_analyzer = analyzer
 
-    def analyze(self, query: str, explicit_filters: dict[str, Any] | None = None) -> QueryAnalysis:
+    def analyze(
+        self,
+        query: str,
+        explicit_filters: dict[str, Any] | None = None,
+        *,
+        retrieval_analyzer: RetrievalQueryAnalyzer | None = None,
+    ) -> QueryAnalysis:
         text = query.strip()
         if not text:
             raise ValueError("query must not be empty")
@@ -54,7 +61,10 @@ class QueryRouter:
             self._corpus_count_intent.search(text) and not self._fact_value_terms.search(text)
         )
         semantic = bool(self._semantic_terms.search(text))
-        filters = self.analyzer.analyze(text, explicit_filters).applied_filters
+        # Do not reclassify an unsafe inferred date as an explicit user
+        # filter when routing hands off to the retrieval engine.
+        analyzer = self._custom_analyzer or retrieval_analyzer or self.analyzer
+        filters = analyzer.analyze(text, explicit_filters).applied_filters
         if aggregate and not semantic:
             return QueryAnalysis(QueryType.SQL, filters, "aggregate query with structured filters")
         if semantic and (filters or aggregate):

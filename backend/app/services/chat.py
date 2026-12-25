@@ -239,7 +239,9 @@ class ChatService:
         stage_timings_ms = state.stage_timings_ms
         routing_started = perf_counter()
         stages.start(Stage.ROUTING)
-        route = self.router.analyze(query, explicit_filters)
+        route = self.router.analyze(
+            query, explicit_filters, retrieval_analyzer=self.retrieval_engine.analyzer
+        )
         stage_timings_ms["query_routing"] = _elapsed_ms(routing_started)
         stages.record(Stage.ROUTING, StageStatus.OK, query_type=route.query_type.value)
         state.query_type = route.query_type.value

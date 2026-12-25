@@ -97,7 +97,9 @@ class RetrievalEngine:
         self.vector_store = vector_store
         self.rerank_provider = rerank_provider
         self.config = config or RetrievalConfig()
-        self.analyzer = analyzer or RetrievalQueryAnalyzer()
+        self.analyzer = analyzer or RetrievalQueryAnalyzer(
+            getattr(bm25_index, "mentions_title", None)
+        )
         self.recorder = recorder
         self.consistency_monitor = consistency_monitor
 

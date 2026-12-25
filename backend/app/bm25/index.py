@@ -93,6 +93,7 @@ class _PostingsScorer:
 class BM25Index:
     def __init__(self) -> None:
         self._documents: list[BM25Document] = []
+        self._titles: dict[str, set[str]] = {}
         self._scorer: _PostingsScorer | None = None
         self._chunk_order: NDArray[np.intp] = np.empty(0, dtype=np.intp)
         self._content_hashes: dict[str, str] = {}
@@ -159,6 +160,12 @@ class BM25Index:
         ranks[sorted(range(len(documents)), key=lambda index: documents[index].chunk_id)] = (
             np.arange(len(documents), dtype=np.intp)
         )
+        titles: dict[str, set[str]] = {}
+        for document in documents:
+            title = "".join((document.title or "").split()).strip("《》").casefold()
+            if title:
+                titles.setdefault(title[0], set()).add(title)
+        self._titles = titles
         self._documents = documents
         self._chunk_order = ranks
         self._scorer = scorer
@@ -167,6 +174,11 @@ class BM25Index:
             document.chunk_id: content_sha256(document.content) for document in self._documents
         }
         self._retrieval_fingerprint = None
+
+    def mentions_title(self, query: str) -> bool:
+        """Match complete titles in the current snapshot, independent of query wording."""
+        text = "".join(query.split()).casefold()
+        return any(title in text for char in set(text) for title in self._titles.get(char, ()))
 
     def content_hash(self, chunk_id: str) -> str | None:
         return self._content_hashes.get(chunk_id)

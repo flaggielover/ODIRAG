@@ -104,3 +104,73 @@ def test_no_inferred_year_restriction_on_ambiguous_queries(query):
 )
 def test_distinct_or_impossible_windows_are_not_combined(query):
     assert not RetrievalQueryAnalyzer().analyze(query).inferred_filters
+
+
+@pytest.mark.parametrize(
+    "template", ["{t}（{b}发布的）", "{b}发布的，{t}", "{b}发布的文件里，{t}", "{t}是{b}发布的，"]
+)
+async def test_unquoted_policy(app, client, auth_headers, template):
+    async with app.state.database.session_factory() as session:
+        source = Source(
+            source_key="notices",
+            name="市政府",
+            domain="example.gov",
+            homepage_url="https://example.gov",
+        )
+        for i, (name, when, body) in enumerate(
+            [
+                (TITLE, date(2023, 12, 1), f"本办法自{OLD}起执行。"),
+                (
+                    "关于调整有关工作的通知",
+                    date(2024, 3, 1),
+                    f"《{TITLE}》延期至2024年7月1日起执行。",
+                ),
+            ]
+        ):
+            doc = Document(
+                document_id=f"record-{i}",
+                title=name,
+                source=source,
+                content=body,
+                source_url=f"https://example.gov/{i}",
+                publish_date=when,
+                final_status="approved",
+            )
+            session.add(doc)
+            await session.commit()
+            response = await client.post(f"/api/documents/{doc.id}/reindex", headers=auth_headers)
+            response.raise_for_status()
+    for boundary in ("2024年之前", "2024年以前", "2024之前", "2024以前"):
+        for phrase in ("什么时候开始执行", "从哪天起实行", "何时执行"):
+            query = template.format(b=boundary, t=TITLE) + phrase + "？"
+            response = await client.post("/api/chat", headers=auth_headers, json={"query": query})
+            response.raise_for_status()
+            result = response.json()
+            assert (
+                result["refusal"] and OLD not in result["answer"] and not result["citations"]
+            ), result["answer"]
+            assert "conflicting_evidence" in result["refusal_reasons"]
+            trace = (
+                await client.get("/api/chat/traces/" + result["trace_id"], headers=auth_headers)
+            ).json()
+            for channel in ("bm25_results_json", "vector_results_json"):
+                assert {h["document_id"] for h in trace[channel]} == {"record-0", "record-1"}
+
+
+def test_title_matching_tracks_current_snapshot_and_keeps_explicit_filters(tmp_path):
+    from app.bm25 import BM25Document, BM25Index
+
+    index = BM25Index()
+    query = f"2024年之前发布的{TITLE}从哪天算起？"
+    analyzer = RetrievalQueryAnalyzer(index.mentions_title)
+    inferred = {"publish_date_lte": "2023-12-31"}
+    assert analyzer.analyze(query).applied_filters == inferred
+    index.rebuild([BM25Document("c", "d", "《" + TITLE + "》", "正文", "https://example.gov", {})])
+    assert analyzer.analyze(query).applied_filters == {}
+    assert analyzer.analyze(query, inferred).applied_filters == inferred
+    assert analyzer.analyze("2024年之前发布的老旧渔船政策").applied_filters == inferred
+    snapshot = tmp_path / "index.json"
+    index.save(snapshot)
+    assert BM25Index.load(snapshot).mentions_title(query.replace("老旧", "老 旧"))
+    index.rebuild([])
+    assert analyzer.analyze(query).applied_filters == inferred

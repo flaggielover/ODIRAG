@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
@@ -49,6 +50,9 @@ class RetrievalQueryAnalyzer:
         ("shanghai", "上海"),
     )
 
+    def __init__(self, mentions_title: Callable[[str], bool] | None = None) -> None:
+        self._mentions_title = mentions_title
+
     def analyze(
         self, query: str, explicit_filters: dict[str, Any] | None = None
     ) -> RetrievalQueryAnalysis:
@@ -86,12 +90,24 @@ class RetrievalQueryAnalyzer:
         # Only combine two bounds when the user explicitly limits one list.
         if start and end and (start > end or not re.search(r"[,，]\s*限\s*20\d{2}", text)):
             return {}
-        bounds = {}
-        if start:
-            bounds["publish_date_gte"] = date(start, 1, 1).isoformat()
-        if end:
-            bounds["publish_date_lte"] = date(end, 12, 31).isoformat()
-        return bounds
+        # A one-sided date accompanying a named document identifies the
+        # document, not its notices. An explicit bounded list remains a list.
+        if (
+            (start is None) != (end is None)
+            and self._mentions_title
+            and self._mentions_title(query)
+        ):
+            return {}
+        return _bounds(start, end)
+
+
+def _bounds(start: int | None, end: int | None) -> dict[str, str]:
+    bounds = {}
+    if start:
+        bounds["publish_date_gte"] = date(start, 1, 1).isoformat()
+    if end:
+        bounds["publish_date_lte"] = date(end, 12, 31).isoformat()
+    return bounds
 
 
 def _terms(text: str) -> list[str]:
