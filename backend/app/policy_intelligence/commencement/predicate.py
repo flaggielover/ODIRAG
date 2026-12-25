@@ -99,16 +99,22 @@ class Predicate:
         for text in (*subject.ahead[-1:], subject.before):
             found = w.DAY_BEFORE.search(text)
             if found and not (text in subject.ahead and changes(text[: found.start()])):
-                if w.AREA.fullmatch(w.WHOLE_AREA.sub("", text[: found.start()])):
-                    self.open = self.open or _LOCAL.search(text[: found.start()]) is not None
-                takes = w.TAKES.search(found.group() + subject.before + rest) is not None
-                if takes and not re.search(D, rest):
-                    self._read(found.group(), touches=True)
+                self._day_ahead(found, text[: found.start()], subject.before, rest)
         self.moved = self.moved or any(
             w.MISTAKE.search(text) or w.CORRECTS.match(text) for text in subject.ahead
         )
         scoped = any(w.SCOPE.match(text) and not re.search(D, text) for text in subject.ahead)
         self.scoped = scoped and not subject.before.startswith(("现", "决定"))
+
+    def _day_ahead(self, day: re.Match[str], left: str, before: str, rest: str) -> None:
+        if w.AREA.fullmatch(w.WHOLE_AREA.sub("", left)):
+            self.open = self.open or _LOCAL.search(left) is not None
+        if w.TAKES.search(day.group() + before + rest) is None:
+            return
+        if w.NOT_THEN.match(rest):  # D《A》暂不施行
+            self.former, self.moved = self.unit.day(re.findall(D, day.group())[0]), True
+        elif not re.search(D, rest):
+            self._read(day.group(), touches=True)
 
     # --- one clause ------------------------------------------------------------- #
     def _clause(self, clause: str, verb: str) -> None:

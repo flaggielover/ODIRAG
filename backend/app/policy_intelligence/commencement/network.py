@@ -224,6 +224,12 @@ _LABELLED_NUMBER = re.compile(
 )
 
 
+# (乙市水务局2024年7月3日印发 …): who issued it, under the title
+_ISSUED_IN = re.compile(
+    r"^\s*[（(](?P<by>[一-鿿]{4,30})\s*\d{4}\s*年[^（）()\n]{0,60}[）)]?\s*$", re.M
+)
+
+
 def number_of(record: PolicyRecord) -> str | None:
     """The 文号 of a document, also when only a label in its header gives it."""
 
@@ -233,10 +239,15 @@ def number_of(record: PolicyRecord) -> str | None:
     return own_number(found["n"]) if found else None
 
 
+def _issued_in(record: PolicyRecord) -> str:
+    found = _ISSUED_IN.search(record.context.text[:300]) if record.context is not None else None
+    return found["by"] if found else ""
+
+
 def region_of(record: PolicyRecord) -> str | None:
     names: Iterable[str] = record.value("issuers") or ()
     title = record.context.title if record.context is not None else ""
-    signer = reading_of(record).signer
+    signer = reading_of(record).signer or _issued_in(record)
     found = next((region for name in (*names, signer, title) if (region := region_in(name))), None)
     return found or record.value("jurisdiction")
 

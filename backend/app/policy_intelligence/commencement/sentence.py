@@ -453,6 +453,7 @@ def joined(shape: str) -> str:
     shape = re.sub(listed, "、", shape.rstrip("。；;！!").translate(_WIDE))
     shape = w.ITS_CLAUSE.sub("", w.ONCE_MOVED.sub("", shape))
     shape = w.BY_WHOM.sub(r"\1", w.IN_BETWEEN.sub(r"，原定\1施行", shape))
+    shape = w.SEE_BELOW.sub("为", w.AS_TOLD.sub("规定的", shape))
     shape = w.WHEN_IT_TAKES.sub("的施行", w.MEANWHILE.sub("", w.TIMES.sub(r"\1", shape)))
     return w.LABELLED.sub(r"\g<f>为", shape)
 
