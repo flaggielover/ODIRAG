@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from app.models import Attachment, Chunk, Document, Source
 from app.retrieval.models import RetrievalHit
@@ -14,6 +17,17 @@ class AttachmentEvidence:
 
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
+
+    @asynccontextmanager
+    async def _reader(self) -> AsyncIterator[AsyncSession]:
+        # Share any active transaction (including uncommitted revocations).
+        # Otherwise do not start one on an idle evaluation or shadow session.
+        bind = self.session.bind
+        if isinstance(bind, AsyncEngine) and not self.session.in_transaction():
+            async with AsyncSession(bind) as reader:
+                yield reader
+        else:
+            yield self.session
 
     async def screen(
         self, lexical: list[RetrievalHit], dense: list[RetrievalHit], warnings: list[str]
@@ -26,7 +40,7 @@ class AttachmentEvidence:
         }
         if not ids:
             return lexical, dense
-        rows = await self.session.execute(
+        statement = (
             select(
                 Chunk.chunk_id,
                 Document.document_id,
@@ -52,7 +66,9 @@ class AttachmentEvidence:
                 Document.index_status == "indexed",
             )
         )
-        current = {row[0]: tuple(row[1:]) for row in rows}
+        async with self._reader() as reader:
+            rows = await reader.execute(statement)
+            current = {row[0]: tuple(row[1:]) for row in rows}
 
         def eligible(hit: RetrievalHit) -> bool:
             if hit.chunk_id not in ids:
