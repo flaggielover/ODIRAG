@@ -34,7 +34,7 @@ from app.policy_intelligence.commencement.tokens import (
     own_number,
     title_key,
 )
-from app.policy_intelligence.commencement.wording import NOT_MOVED
+from app.policy_intelligence.commencement.wording import FIELD, NOT_MOVED, TAKE
 from app.policy_intelligence.fact_extraction.patterns import CJK, DOCUMENT_NUMBER
 from app.policy_intelligence.identity import NATIONAL, document_number_key
 from app.policy_intelligence.models import EffectModality, Evidence, PolicyRecord, PolicyRelation
@@ -153,6 +153,13 @@ def _dates_the_act(record: PolicyRecord, key: str) -> bool:
 _ENDS = re.compile(r"撤销|取消|废止|失效|停止(?!施行|实施|生效)|终止|作废|停用")
 
 
+# 原施行日期取消, 取消《A》D施行的安排: what ends is the day
+_DAY_ENDS = re.compile(
+    rf"(?:{FIELD}|{TAKE}的?(?:安排|计划|规定|决定))[^，。；《》]{{0,4}}?(?:{_ENDS.pattern})"
+    rf"|(?:取消|撤销)[^，。；]{{0,60}}?(?:{FIELD}|{TAKE}的?安排)(?![^，。；《]*》)"
+)
+
+
 def only_commencement(
     record: PolicyRecord, relation: PolicyRelation, *, settled: bool = False
 ) -> bool:
@@ -163,16 +170,17 @@ def only_commencement(
     """
 
     key, quoted = title_key(relation.target_title), relation.evidence
+    number = document_number_key(relation.target_number)
     return any(
         (item.withdraws and relation.modality is EffectModality.UNCLEAR)
         or (
             item.evidence[0].start < quoted.end
             and quoted.start < item.evidence[0].end
-            and not _ENDS.search(item.evidence[0].quote)
+            and not _ENDS.search(_DAY_ENDS.sub("", item.evidence[0].quote))
             and _concerns_only_the_day(item, relation.modality, settled)
         )
         for item in reading_of(record).statements
-        if item.about.title == key
+        if item.about.title == key or (number and number == document_number_key(item.about.number))
     )
 
 

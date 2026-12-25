@@ -211,15 +211,16 @@ def _place(item: Said) -> int:
 def _without_history(said: list[Said]) -> list[Said]:
     """Without the day told before the change: 《A》自D起施行。现决定延期……"""
 
+    decided = [index for index, item in enumerate(said) if item.statement.now]
+    decided = [index for index in decided if said[index].statement.says is Says.DAY]
     for index, item in enumerate(said):
         if not item.statement.plain or item.statement.says is not Says.DAY:
-            behind = said[index + 1 :]  # 现决定…: what is told before that is history too
-            decided = any(x.statement.now and x.statement.says is Says.DAY for x in behind)
-            if decided and not item.statement.now:
-                continue
+            if decided and index < decided[-1] and not item.statement.now:
+                continue  # 现决定…: what is told before that is history too
             gives = _saying(said[index:], {*_GIVES_DAY, Says.OPEN})
             return said[index:] if gives else said
-    return said
+    changed = any(not item.statement.plain for item in said[: decided[0]]) if decided else False
+    return said[decided[0] :] if changed else said
 
 
 def _only_restated(giving: Sequence[Said], base: date | None) -> bool:

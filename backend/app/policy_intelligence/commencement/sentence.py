@@ -511,6 +511,8 @@ def _excepted(left: str, right: str) -> bool:
 def _about_the_act(predicate: str) -> str:
     """《关于延期施行〈A〉的通知》中的D改为D: the dates it names are those of the commencement."""
 
+    if re.match(rf"原(?:定|计划)?(?:自|从|于|在)?{D}", predicate):
+        return predicate
     said = w.OF_THE_ACT.sub("", predicate)
     return f"原定于{said}" if re.match(D, said) else said
 
