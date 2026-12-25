@@ -56,6 +56,7 @@ class IndexRepository:
     async def list_indexable_attachments(self, document_id: int) -> list[Attachment]:
         result = await self.session.scalars(
             select(Attachment)
+            .execution_options(populate_existing=True)
             .where(
                 Attachment.document_id == document_id,
                 Attachment.parse_status.in_({"completed", "parsed"}),

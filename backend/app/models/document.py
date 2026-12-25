@@ -331,6 +331,7 @@ class Chunk(IdMixin, TimestampMixin, Base):
     attachment_id: Mapped[int | None] = mapped_column(
         ForeignKey("attachments.id", ondelete="SET NULL"), index=True
     )
+    attachment_snapshot: Mapped[str | None] = mapped_column(String(64))
     chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
     section_path: Mapped[str | None] = mapped_column(String(2048))
     section_title: Mapped[str | None] = mapped_column(String(1024))
