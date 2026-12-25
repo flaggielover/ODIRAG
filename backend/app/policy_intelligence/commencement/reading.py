@@ -16,7 +16,7 @@ from datetime import date
 
 from app.policy_intelligence.commencement import wording as w
 from app.policy_intelligence.commencement.predicate import last
-from app.policy_intelligence.commencement.sentence import Sentence, same
+from app.policy_intelligence.commencement.sentence import Sentence, on_another_matter, same
 from app.policy_intelligence.commencement.statements import Link, Reading, Says, Statement, Tie
 from app.policy_intelligence.commencement.tokens import (
     D,
@@ -229,7 +229,7 @@ def _titled(ctx: ExtractionContext) -> tuple[bool, tuple[Mention, ...]]:
     changed = w.CHANGE.search(unit.shape)
     about = re.search(rf"{w.TAKE}|延期|推迟|暂缓", unit.shape)
     field = re.search(rf"恢复{w.TAKE}|{w.TAKE}(?:日期|时间|事项|事宜|问题)", unit.shape)
-    if not about or not (changed or field):
+    if not about or not (changed or field) or on_another_matter(title):
         return False, ()
     if not changed or w.PART.search(unit.shape):
         return True, ()

@@ -7,9 +7,24 @@ from collections.abc import Iterator, Sequence
 from dataclasses import replace
 
 from app.policy_intelligence.commencement import wording as w
-from app.policy_intelligence.commencement.predicate import STOP, Predicate, Subject, changes, last
+from app.policy_intelligence.commencement.predicate import (
+    STOP,
+    Predicate,
+    Subject,
+    changes,
+    concerns,
+    last,
+)
 from app.policy_intelligence.commencement.statements import Link, Says, Statement, Tie
-from app.policy_intelligence.commencement.tokens import GENRE, D, M, Mention, Unit, title_key
+from app.policy_intelligence.commencement.tokens import (
+    ACT_GENRE,
+    GENRE,
+    D,
+    M,
+    Mention,
+    Unit,
+    title_key,
+)
 from app.policy_intelligence.models import Evidence
 
 _CLAUSES = re.compile("[，：]")
@@ -218,13 +233,15 @@ class Sentence:
         """《关于延期施行〈A〉的通知》暂缓施行: the notice itself; what that means is not said."""
 
         right = re.split(M, right)[0]
+        said = _about_the_act(right)
         turned = (
-            changes(right)
-            or w.NOT_YET.search(right)
-            or w.NOT_IN_TIME.search(right)
+            (changes(said) and concerns(said) not in {"other", "part"})
+            or w.NOT_YET.search(said)
+            or w.NOT_IN_TIME.search(said)
             or (w.DAY_DROPPED.search(behind) and not re.search(M, behind))
         )
-        if turned and not (w.BASIS.search(left) or w.WITHDRAWN.search(left)):
+        told = w.BASIS.search(left) or w.WITHDRAWN.search(left) or w.WITHDRAWS.match(right)
+        if turned and not told:
             quote = (self.evidence,)
             self.acts.extend(Statement(x, Says.UNREAD, quote) for x in names if x.act)
 
@@ -232,12 +249,16 @@ class Sentence:
     def statements(self) -> list[Statement]:
         if self.planned or w.DENIED.search(self.shape):
             return []
-        withdrawn = any(item.withdraws and not item.about.act for item in self.acts)
+        withdrawn = any(
+            item.withdraws and (not item.about.act or _on_commencement(item.about.title))
+            for item in self.acts
+        )
         found = [
             replace(
                 self._weighed(item),
                 plain=item.plain and not withdrawn,
                 withdraws=item.withdraws or withdrawn,
+                now=w.DECIDES_NOW.search(self.shape) is not None,
                 unaffected=w.UNAFFECTED.search(self.shape) is not None,
             )
             for item in self._predicates()
@@ -430,11 +451,25 @@ def _planned(shape: str) -> bool:
     return False
 
 
+def on_another_matter(title: str) -> bool:
+    """关于延期举办《A》培训班的通知: a title that names 《A》 for something else."""
+
+    behind = title.rpartition("》")[2] if "》" in title else ""
+    other = re.match(rf"(?!等|及|和|的|（)[^，]+的{ACT_GENRE}", behind)
+    return bool(other and not (changes(behind) or w.TAKES.search(behind)))
+
+
+def _on_commencement(title: str) -> bool:
+    if on_another_matter(title):
+        return False
+    around = re.sub(r"《[^《》]*》", "", title)
+    return bool(changes(around) or re.search(rf"{w.TAKE}(?:日期|时间)|恢复", around))
+
+
 def policies_in(title: str) -> list[Mention]:
     """The policies whose commencement the notice with this title is about."""
 
-    around = re.sub(r"《[^《》]*》", "", title)
-    if not (changes(around) or re.search(rf"{w.TAKE}(?:日期|时间)|恢复", around)):
+    if not _on_commencement(title):
         return []
     if inner := re.findall(r"《([^《》]+)》", title):
         return [Mention(title_key(item)) for item in inner]

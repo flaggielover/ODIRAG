@@ -140,6 +140,7 @@ class Predicate:
             self.former, self.moved = self.days[-1], True
             self.days.clear()
             self.past = False
+        self.past = self.past and w.NOW.match(clause) is None
         self.past = self.past or (not self.days and w.PAST.match(clause) is not None)
 
     def _goes_on_elsewhere(self, clause: str, kind: str) -> bool:
@@ -239,6 +240,8 @@ class Predicate:
             or w.NOT_IN_TIME.search(body)
             or w.RESTORED.search(body)
             or w.BY_THIS.search(body)
+            or w.MISTAKE.search(body)
+            or (self.asks_day and w.CHANGE.search(body))
         )
         self.open = self.open or w.IN_STEPS.search(body) is not None
         self._dates(body, touches, moved)
@@ -294,7 +297,8 @@ class Predicate:
             following = marks[index + 1].start() if index + 1 < len(marks) else mark.end()
             replaced = w.CHANGED_TO.search(clause[mark.end() : following]) is not None
             replaced = replaced or right.startswith("的基础上") or w.PHRASE.match(right) is not None
-            replaced = replaced or w.MISTAKEN.match(right) is not None
+            mistaken = w.MISTAKEN.match(right) is not None
+            self.moved, replaced = self.moved or mistaken, replaced or mistaken
             event = w.EVENT_DATE.match(right.split("，")[0]) is not None
             event = event or w.SPAN.match(right) is not None
             if not event and (moved or not w.ENDS_ON.search(left)):
@@ -403,6 +407,7 @@ def concerns(clause: str) -> str:
         return "reason" if w.REASON.match(clause) else "other"
     # 缴费时间: that of something else
     named = first.group() in {"日期", "时间"} and not w.TAKES.search(clause)
+    named = named or clause[first.end() :].startswith(("日期", "时间"))  # 表格更新时间
     # 《A》…的施行日期推迟至D is unknown when nothing else is named that it could be of
     ours = lead.endswith("的") and not _is_thing(lead[:-1]) and changes(clause)
     return _lead_kind(lead, named) if not ours else "unknown"
@@ -421,7 +426,8 @@ def _moved_thing(clause: str, first: re.Match[str]) -> str:
 
     change = _CHANGED.search(clause, first.end())
     behind = clause[first.end() :]
-    if change is None and w.WHILE.match(behind) and not w.LEFT_OPEN.search(behind):
+    kept = w.LEFT_OPEN.search(behind) or w.NOT_YET.search(behind)
+    if change is None and w.WHILE.match(behind) and not kept:
         return "other"
     if change is None or not w.TAKES.fullmatch(first.group()):
         return "self"

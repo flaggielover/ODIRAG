@@ -213,6 +213,10 @@ def _without_history(said: list[Said]) -> list[Said]:
 
     for index, item in enumerate(said):
         if not item.statement.plain or item.statement.says is not Says.DAY:
+            behind = said[index + 1 :]  # 现决定…: what is told before that is history too
+            decided = any(x.statement.now and x.statement.says is Says.DAY for x in behind)
+            if decided and not item.statement.now:
+                continue
             gives = _saying(said[index:], {*_GIVES_DAY, Says.OPEN})
             return said[index:] if gives else said
     return said

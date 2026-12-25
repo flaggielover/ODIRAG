@@ -15,13 +15,13 @@ from app.policy_intelligence.commencement.tokens import GENRE, D, M
 # --- taking effect, and changing that ----------------------------------------------- #
 TAKE = r"(?:施行|实施|执行|生效|试行|适用(?!于|范围|对象|条件|情形|本|该|的)|启用|实行|起效)"
 FIELD = (
-    rf"(?:(?:新的?|具体的?|正式|开始|起始|原定?的?|首次|最终|最后|实际|确切)*{TAKE}的?(?:起始|开始)?"
+    rf"(?:(?:新的?|具体的?|正式|开始|起始|原定?的?|首次|最终|最后|实际|确切|正确的?)*{TAKE}的?(?:起始|开始)?"
     r"(?:日期|时间|日子|日(?!起))|开始日期|起始日期)"
 )
 # what may stand between a name and its 施行日期 without naming another thing: 中所规定的
 OF_IT = (
     r"(?:的|[中内里]|所|关于|有关|规定|载明|写明|列明|标明|注明|明确|确定|公布|设定|提出|作出|要求|通知"
-    r"|印发|发布|[载列定原其])+"
+    r"|印发|发布|文本|正文|原文|[载列定原其])+"
 )
 MOVE = (
     r"(?:延期|延迟|延缓|延后|延至|延到|推迟|推后|推延|推至|推到|顺延|缓期|后延|后移|挪|提前|提早"
@@ -97,7 +97,7 @@ DAY_DROPPED = re.compile(
 )
 # 《A》延期施行, 时间为D: the day of the change that was just stated
 ITS_DAY = re.compile(
-    rf"^(?:具体|新的?|其|(?:更改|修改|变更|调整|改|延期|推迟|提前)后的?)*(?:的?(?:日期|时间))?(?:定为|为|是|：)(?={D})"
+    rf"^(?:具体|新的?|其|(?:更改|修改|变更|调整|改|延期|推迟|提前)后的?|应当?|更正)*(?:的?(?:日期|时间))?(?:定为|为|是|：)(?={D})"
 )
 # 《A》D施行的安排取消, behind "D施行"
 PLAN_DROPPED = re.compile(r"^的?(?:安排|计划|决定)(?:即|同时)?(?:取消|作废|撤销|不再执行)")
@@ -114,10 +114,13 @@ TAKEN_BACK = re.compile(
     rf"|(?:取消|撤销|废止|停止执行|不再执行|收回){_EARLIER}+的?[^，]{{0,6}}{_CHANGE_ACT}"
 )
 # 此前已将《A》延期至D: what was decided before, not what is decided now
-PAST = re.compile(r"(?:此前|之前|先前|早前|前期|前次|上次|上一次|(?<!首)第一次|(?<!未)曾经?|已于)")
+PAST = re.compile(
+    r"(?:(?<!现)发文(?=将|把|对|决定)|此前|之前|先前|早前|前期|前次|上次|上一次|(?<!首)第一次|(?<!未)曾经?|已于)"
+)
 # 现延期至D, 本次再延至D: what is decided now
 NOW = re.compile(
     rf"^(?:但|而|并)?(?:现(?!行|有)|本次|此次|这次|今(?!年|后)|(?:再次?|继续|进一步|又)(?={MOVE}))"
+    rf"|^(?:经研究)?决定(?:将其?|对其)?(?:第[二三四五]次|再次?|继续|进一步)(?={MOVE})"
 )
 # behind a sentence that gives a day: 现将该日期调整为D
 THAT_DAY = re.compile(rf"^(?:现|决定|将|把|对)*(?:该|此|上述|前述|这一)(?:{FIELD}|日期|时间)")
@@ -194,7 +197,8 @@ AGAIN = re.compile(r"再次|再度|第[二三四]次|进一步|继续(?:延|推)
 # 第十条规定的施行日期, 第十条中的"自D起施行": the clause that sets the day of the whole
 OWN_CLAUSE = re.compile(
     rf"^(?!原){OF_IT}(?={FIELD})(?!(?:开始|起始)日期)"
-    rf"|^的?第[一二三四五六七八九十百零〇\d]+条[^，]{{0,4}}?(?=(?:自|从|于)?{D}起?{TAKE}[^，]{{0,6}}?(?:有误|错误|笔误))"
+    rf"|^的?第[一二三四五六七八九十百零〇\d]+条[^，]{{0,4}}?(?=(?:自|从|于)?{D}起?{TAKE}?[^，]{{0,6}}?(?:有误|错误|笔误))"
+    rf"|^的?第[一二三四五六七八九十百零〇\d]+条(?:关于|有关)?(?={FIELD}的?(?:规定|条款|表述|内容))"
     r"|^的?第[一二三四五六七八九十百零〇\d]+条(?:第[一二三四五六七八九十\d]+款)?"
     r"(?:(?:所|中|内|里|关于)*(?:规定|载明|写明|明确|确定|公布|提出|列|定)?的?)"
     rf"(?:(?<!条)(?<!款)(?<!条的)(?<!款的)(?:原|关于)?(?={FIELD}|(?:自|从|于)?{D}起?(?:正式)?{TAKE})"
@@ -280,9 +284,13 @@ def one_of_several(left: str, right: str) -> bool:
 FROM_ON = re.compile(rf"^(?:起|开始|(?:正式)?{TAKE}(?!{MOVE}))")
 # “自D起施行”的表述, which is then replaced
 PHRASE = re.compile(rf"^起?(?:正式)?{TAKE}的?(?:表述|规定|内容|字样|条款)")
-NOT_ON = re.compile(rf"^(?:起|日)?(?:{NO}|暂不){TAKE}|^(?:即|同时|随之)?(?:不再作为|作废|取消)")
+NOT_ON = re.compile(
+    rf"^起?(?:正式)?{TAKE}的?(?:安排|计划|决定|规定)[^，]{{0,4}}(?:取消|作废|撤销|不再)"
+    rf"|^(?:起|日)?(?:{NO}|暂不){TAKE}|^(?:即|同时|随之)?(?:不再作为|作废|取消)"
+)
 BY_THIS = re.compile(r"以本(?:通知|公告|决定|通告|函)为准")
 # “自D起施行”有误
+MISTAKE = re.compile(rf"{FIELD}[^，]{{0,6}}(?:有误|错误|笔误|不准确)")
 MISTAKEN = re.compile(rf"^起?(?:正式)?{TAKE}?[^，]{{0,6}}(?:有误|错误|笔误|不准确)")
 CHANGED_TO = re.compile(r"(?:(?:至|到|为|→)(?:自|从|于)?)$")
 TOWARDS = re.compile(r"(?:至|到|为|是|于|自|从|在|：|以|定)$")
@@ -335,7 +343,11 @@ LIST_AHEAD = re.compile(
 GROUP = re.compile(rf"{M}(?:(?:[、，]?(?:和|与|及|以及|、|，|暨|并))?{M})*")
 WITHDRAWN = re.compile(r"(?:撤销|撤回|废止|取消|收回|停止执行|终止)[^，]{0,4}$")
 # 《关于延期施行〈A〉的通知》确定的…: what the notice says, and how that changes
-OF_THE_ACT = re.compile(rf"^{OF_IT}")
+OF_THE_ACT = re.compile(
+    rf"^(?:的?第[一二三四五六七八九十\d]+[条款项段](?={OF_IT}?{FIELD}))?(?:{OF_IT})?"
+)
+# 现决定, in whatever clause
+DECIDES_NOW = re.compile(r"(?:^|，)(?:现(?!行|有)|本次|此次|这次)")
 WITHDRAWS = re.compile(r"^[^，]{0,12}(?:废止|作废|撤销|失效|停止执行|不再执行|撤回|终止)")
 
 # --- policies that take effect together --------------------------------------------- #

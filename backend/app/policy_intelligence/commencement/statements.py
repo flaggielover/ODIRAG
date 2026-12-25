@@ -42,6 +42,7 @@ class Statement:
     unaffected: bool = False  # 不受《B》延期影响
     withdraws: bool = False  # the sentence withdraws a notice about the policy
     articles: tuple[str, ...] = ()  # PART: the articles that are named
+    now: bool = False  # 现决定: what an earlier sentence tells was before
     denies: bool = False  # KEPT: says that the day is the same, not only that it may not move
 
 
