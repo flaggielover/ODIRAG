@@ -39,9 +39,7 @@ _NAMED_NEXT = re.compile(r"[^。；\n]*[：:（(]\s*《")  # 上述两个文件(
 _SEVERAL = re.compile(r"上述|前述|以上|两")
 _ISSUED = re.compile(r"(?:印发|发布|公布|颁布|下发|出台|转发|制定)$")
 _ACT = re.compile(rf"关于.+{ACT_GENRE}$|.+的{ACT_GENRE}$")
-_ISSUE_TITLE = re.compile(
-    rf"关于(?:联合)?(?:印发|发布|公布)(?P<t>[^《》]{{4,}}?{GENRE}(?:[（(][^（）()]{{2,6}}[）)])?)的通知$"
-)
+_ISSUE_TITLE = re.compile(r"关于(?:联合)?(?:印发|发布|公布)(?P<t>[^《》]{4,}?)的通知$")
 _BARE = re.compile(rf"[{CJK}A-Za-z0-9]{{2,40}}?{GENRE}(?:（(?:试行|暂行|修订)）)?")
 # 《A》(甲水规(2024)3号)
 _BESIDE = re.compile(r"\s*[（(]((?:[^（）()]|[（(][^（）()]{1,12}[）)]){1,80})[）)]")

@@ -301,7 +301,7 @@ class Sentence:
         told = {item.about for item in (*found, *acts) if item.says is not Says.CITED}
         names = [
             name
-            for name in dict.fromkeys(self.unit.mentions)
+            for name in dict.fromkeys(self._mentions(self.shape))
             if name not in told and not name.is_self and name not in self.basis
         ]
         return [
@@ -438,6 +438,8 @@ def joined(shape: str) -> str:
     listed = rf"(?<={M})，(?={M}(?:[、，]|和|与|及|均|$))"
     shape = re.sub(listed, "、", shape.rstrip("。；;！!").translate(_WIDE))
     shape = w.ITS_CLAUSE.sub("", w.ONCE_MOVED.sub("", shape))
+    shape = w.BY_WHOM.sub(r"\1", w.IN_BETWEEN.sub(r"，原定\1施行", shape))
+    shape = w.WHEN_IT_TAKES.sub("的施行", shape)
     return w.LABELLED.sub(r"\g<f>为", shape)
 
 
