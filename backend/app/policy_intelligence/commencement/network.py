@@ -176,6 +176,19 @@ _DAY_ENDS = re.compile(
 )
 
 
+# 撤销《通知》, 《A》自D起施行: what ends is the notice
+_OTHER_ENDS = re.compile(
+    rf"(?:{_ENDS.pattern})《(?P<t>(?:[^《》]|《[^《》]*》)*)》(?:（[^（）]*）)?(?=[，,])"
+)
+
+
+def _ends(quote: str, key: str) -> bool:
+    """Whether something in ``quote`` ends that may be the policy ``key``."""
+
+    rest = _OTHER_ENDS.sub(lambda x: x.group() if title_key(x["t"]) == key else "", quote)
+    return _ENDS.search(_DAY_ENDS.sub("", rest)) is not None
+
+
 def only_commencement(
     record: PolicyRecord, relation: PolicyRelation, *, settled: bool = False
 ) -> bool:
@@ -192,7 +205,7 @@ def only_commencement(
         or (
             item.evidence[0].start < quoted.end
             and quoted.start < item.evidence[0].end
-            and not _ENDS.search(_DAY_ENDS.sub("", item.evidence[0].quote))
+            and not _ends(item.evidence[0].quote, key)
             and _concerns_only_the_day(item, relation.modality, settled)
         )
         for item in reading_of(record).statements

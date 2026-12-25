@@ -105,7 +105,9 @@ def settle(
 def _of_article(item: Statement, base: date | None, article: str) -> Statement:
     """第二十条中的D改为D is about the whole when that article sets the commencement."""
 
-    if item.says is not Says.PART or base is None or item.day is None or item.former != base:
+    if item.says is not Says.PART or base is None or item.day is None:
+        return item
+    if item.former not in {None, base} or (item.former is None and article not in item.articles):
         return item
     if not article:
         return replace(item, says=Says.UNREAD, day=None)

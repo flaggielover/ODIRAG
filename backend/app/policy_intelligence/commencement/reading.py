@@ -76,6 +76,7 @@ class _Reader:
     def __init__(self, ctx: ExtractionContext) -> None:
         self.ctx = ctx
         self.statements: list[Statement] = []
+        self.doubts: list[Statement] = []  # sentences of which nothing was read
         self.links: list[Link] = []
         self.pending: tuple[Statement, ...] = ()  # "下列文件延期施行" awaiting its list
         self.notice, self.titled = _titled(ctx)
@@ -98,6 +99,7 @@ class _Reader:
                 self._unit(unit)
         self._from_title()
         self._from_rows()
+        self._from_doubts()
         signed, signer = _signature(self.ctx.text, found)
         signed = signed or labelled_day(self.ctx.text)
         policy = not (self.notice or self.reports) and any(map(_sets_own_day, found))
@@ -141,6 +143,8 @@ class _Reader:
         self.statements.extend(item for item in said if item.about.title or item.about.number)
         if w.FORMER_LINE.match(sentence.shape) is None:
             self.before = last(said)
+        if not (said or links) and (doubt := sentence.doubt()) is not None:
+            self.doubts.append(doubt)
         self._list_below(sentence, said)
         self.topic = sentence.named or self.topic
 
@@ -192,6 +196,12 @@ class _Reader:
         for name, evidence in self.rows:
             if not any(same(name, said.about) for said in self.statements):
                 self.statements.append(Statement(name, Says.UNREAD, (evidence,)))
+
+    def _from_doubts(self) -> None:
+        for doubt in self.doubts:
+            about = (said for said in self.statements if same(said.about, doubt.about))
+            if all(said.plain for said in about):
+                self.statements.append(doubt)
 
     def _from_title(self) -> None:
         """A title that announces a change which nothing in the text explains."""

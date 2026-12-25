@@ -190,6 +190,8 @@ class Predicate:
         between = re.split(D, clause)[1:-1]
         if len(between) == 1 and w.CHANGED_TO.search(between[0]):
             self.replaced, self.put = (self.unit.day(mark) for mark in re.findall(D, clause))
+        elif len(between) == 0 and _DAY_SET.search(clause):  # 第二十条施行日期修改为D
+            self.put = self.unit.day(re.findall(D, clause)[0])
         if (
             touches
             and not (named or self.part)
@@ -407,6 +409,9 @@ _MOVES = (
     w.MISTAKE,
     w.SHOULD_BE,
 )
+
+
+_DAY_SET = re.compile(rf"条的?{w.FIELD}(?:{w.MOVE})[为至到]*{D}")
 
 
 def _touches(clause: str) -> bool:

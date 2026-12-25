@@ -268,8 +268,7 @@ class Sentence:
     # --- what it says ----------------------------------------------------------- #
     def statements(self) -> list[Statement]:
         if self.planned or w.DENIED.search(self.shape):
-            doubted = w.IN_DOUBT.search(self.shape) is not None
-            return self._unexplained([], []) if doubted else self._stayed()
+            return self._unexplained([], []) if w.IN_DOUBT.search(self.shape) else []
         withdrawn = self._withdraws_change()
         found = [
             replace(
@@ -285,7 +284,7 @@ class Sentence:
         found.extend(Statement(name, Says.KEPT, (self.evidence,)) for name in self.excepted)
         decided = {item.about.title for item in found if item.says in {Says.DAY, Says.ORIGINAL}}
         acts = [item for item in self.acts if item.about.title not in decided]
-        return [*found, *acts, *self._unexplained(found, acts)] or self._stayed()
+        return [*found, *acts, *self._unexplained(found, acts)]
 
     def _withdraws_change(self) -> bool:
         """Whether it withdraws a notice, or what a notice says, on a commencement."""
@@ -324,20 +323,22 @@ class Sentence:
             for says, day, former in self._turned_days()
         ]
 
-    def _stayed(self) -> list[Statement]:
-        """《A》…, 在新的日期公布前暂不施行: a stay that no rule tied to the only policy named."""
+    def doubt(self) -> Statement | None:
+        """A commencement and a word of change that no rule read, about the only policy named.
+
+        Asked for only when nothing was read of the sentence: the day that the policy itself
+        gives is then not to be relied on, unless the document explains it elsewhere.
+        """
 
         names = [name for name in dict.fromkeys(self._mentions(self.shape)) if not name.is_self]
-        softened = (w.PLANNED, w.TENTATIVE, w.IN_CASE, w.IF, w.PERMITTED, w.NOT_MOVED)
-        stays = [
-            clause
-            for clause in _CLAUSES.split(self.shape.rstrip("。；"))
-            if w.STAYED.search(clause) and not any(item.search(clause) for item in softened)
-        ]
         told = self.hearsay or self.unit.question or w.DENIED.search(self.shape) is not None
-        if told or not stays or len(names) != 1 or names[0].act or names[0] in self.basis:
-            return []
-        return [Statement(names[0], Says.UNREAD, (self.evidence,))]
+        if told or len(names) != 1 or names[0].act or names[0] in self.basis:
+            return None
+        shape = re.sub(D, "", self.shape)  # 自D起施行 alone is no change
+        on_its_day = w.ON_ITS_DAY.search(shape) is not None and not _only_supposed(shape)
+        if not (on_its_day or any(map(_in_doubt, _CLAUSES.split(shape.rstrip("。；"))))):
+            return None
+        return Statement(names[0], Says.UNREAD, (self.evidence,))
 
     def _moves_it(self) -> bool:
         """推迟至D施行 is said, not as a possibility, and not denied."""
@@ -591,3 +592,19 @@ def policies_in(title: str) -> list[Mention]:
         return [Mention(title_key(item)) for item in inner]
     bare = re.search(rf"(?:{w.TAKE}|调整|将|对)(?P<t>.{{3,40}}?{GENRE})", title)
     return [Mention(bare.group("t"), quoted=False)] if bare else []
+
+
+def _in_doubt(clause: str) -> bool:
+    """Whether a clause stirs the commencement itself, and not only as a proposal or a chance."""
+
+    if w.UNSURE.search(clause):
+        return True
+    if w.STIR.search(clause) is None or w.TAKES_ITSELF.search(clause) is None:
+        return False
+    ends = w.ENDING.search(clause)  # 停止执行, 废止: another matter than from when it applies
+    return not (ends or w.PART.search(clause) or _only_supposed(clause))
+
+
+def _only_supposed(clause: str) -> bool:
+    settled = (w.PLANNED, w.TENTATIVE, w.IN_CASE, w.IF, w.PERMITTED, w.NOT_MOVED, w.STAYS)
+    return any(pattern.search(clause) for pattern in settled)
