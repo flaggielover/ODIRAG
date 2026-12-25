@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import re
 import sys
 import time
 from datetime import date
@@ -21,6 +22,8 @@ from typing import Any
 import pytest
 
 from app.policy_intelligence.extraction import PolicyFactExtractor
+from app.policy_intelligence.fact_extraction.rules import relations as relation_rules
+from app.policy_intelligence.fact_extraction.rules import repeals as repeal_rules
 from app.policy_intelligence.merge import merge_records
 from app.policy_intelligence.models import EffectModality, PolicyRecord, PolicyRelation, RepealScope
 from app.policy_intelligence.temporal import (
@@ -3137,3 +3140,101 @@ def test_g6_a_very_long_run_of_limits_is_read_in_time(lead: str, unit: str) -> N
     began = time.perf_counter()
     repeals(lead + (unit * 2000)[:8000] + "《乙办法》同时废止。")
     assert time.perf_counter() - began < 5
+
+
+# The next checks count what is read, not the time it takes: a sentence that repeals many
+# documents is read once, and not once for each of them (master ee080cd did the latter).
+class _Counted:
+    """A pattern that adds up the length of every stretch it is asked to look through."""
+
+    def __init__(self, inner: re.Pattern[str], read: list[int]) -> None:
+        self._inner = inner
+        self._read = read
+
+    def _add(self, text: str, start: int, stop: int | None) -> tuple[str, int, int]:
+        stop = len(text) if stop is None else stop
+        self._read.append(max(0, stop - start))
+        return text, start, stop
+
+    def finditer(self, text: str, start: int = 0, stop: int | None = None) -> Any:
+        return self._inner.finditer(*self._add(text, start, stop))
+
+    def search(self, text: str, start: int = 0, stop: int | None = None) -> Any:
+        return self._inner.search(*self._add(text, start, stop))
+
+
+@pytest.mark.parametrize(
+    "unit",
+    [
+        "《丁办法》\n附件",
+        "《丁办法》、",
+        "《丁{i}办法》、",
+        "《丁{i}办法》\n",
+        "《丁{i}办法》第三条、",
+        "《丁{i}办法》（但已批准的项目除外）、",
+    ],
+)
+@pytest.mark.parametrize("lead", ["废止", "除已批准的项目外，废止", "下列文件停止执行："])
+def test_g6_a_sentence_is_read_once_for_all_its_targets(
+    monkeypatch: pytest.MonkeyPatch, lead: str, unit: str
+) -> None:
+    def text(count: int) -> str:
+        return SOURCE + lead + "".join(unit.format(i=index) for index in range(count)) + "。"
+
+    plain = [record(text(count), "丙办法", "c") for count in (50, 200)]
+    read: list[int] = []
+    for module, name in (
+        (repeal_rules, "_CONDITION_CUE"),
+        (repeal_rules, "IF_CLAUSE"),
+        (repeal_rules, "_EXCEPTION_BEFORE"),
+        (relation_rules, "_TRANSITION"),
+    ):
+        monkeypatch.setattr(module, name, _Counted(getattr(module, name), read))
+    totals = []
+    for count, expected in zip((50, 200), plain, strict=True):
+        read.clear()
+        assert record(text(count), "丙办法", "c") == expected
+        totals.append(sum(read))
+    # four times the targets (and a digit more in a name): not sixteen times the reading
+    assert 0 < totals[1] < 5 * totals[0]
+
+
+@pytest.mark.parametrize(
+    ("statement", "exempted"),
+    [
+        ("除已批准的项目外，《丁办法》、《戊办法》同时废止。", {"丁办法": 1, "戊办法": 1}),
+        ("除一类外，《丁办法》废止；除二类外，《戊办法》废止。", {"丁办法": 1, "戊办法": 1}),
+        ("除一外二外，《丁办法》同时废止。", {"丁办法": 1}),
+        ("除已批准的项目外，经研究，《丁办法》同时废止。", {"丁办法": 0}),
+        ("《丁办法》、《戊办法》同时废止，但已受理的除外。", {"丁办法": 1, "戊办法": 1}),
+        ("除已批准的项目外，《丁办法》（甲发〔2015〕1号）和《戊办法》同时废止。", {"戊办法": 1}),
+    ],
+)
+def test_e4_each_target_keeps_its_own_exceptions(statement: str, exempted: dict[str, int]) -> None:
+    found = {title: len(item.exceptions) for title, item in repeals(statement).items()}
+    assert {title: found[title] for title in exempted} == exempted
+
+
+def test_g6_targets_of_one_sentence_keep_their_own_dates_and_parts() -> None:
+    said = (
+        "《丁办法》第三条自2022年1月1日起废止，《戊办法》自2023年1月1日起废止，"
+        "《己办法》自平台建成之日起废止。"
+    )
+    found = repeals(said)
+    assert found["丁办法"].parts and found["戊办法"].parts is None
+    assert found["丁办法"].effective_from == date(2022, 1, 1)
+    assert found["戊办法"].effective_from == date(2023, 1, 1)
+    assert found["己办法"].modality is EffectModality.CONDITIONAL
+
+
+def test_g6_each_sentence_keeps_its_own_transition_and_moment() -> None:
+    found = repeals(
+        "《丁办法》同时废止。已受理的仍按原规定执行。\n第二条 其他事项由各部门负责。\n"
+        "《戊办法》自平台建成之日起废止。各单位做好宣传工作。\n第三条 其他事项另行规定。\n"
+        "《己办法》自2023年1月1日起废止，过渡期三个月。"
+    )
+    quoted = {title: [item.quote for item in found[title].transition] for title in found}
+    assert quoted == {"丁办法": ["仍按"], "戊办法": [], "己办法": ["过渡期"]}
+    assert found["丁办法"].condition is None and found["己办法"].condition is None
+    assert found["戊办法"].condition is not None
+    assert found["己办法"].effective_from == date(2023, 1, 1)

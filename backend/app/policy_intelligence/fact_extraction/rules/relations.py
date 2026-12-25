@@ -20,10 +20,18 @@ from app.policy_intelligence.fact_extraction.rules.repeal_statements import (
     RepealStatement,
     repeal_statements,
 )
-from app.policy_intelligence.fact_extraction.rules.repeals import exceptions, repeal_timing
+from app.policy_intelligence.fact_extraction.rules.repeals import (
+    Exempted,
+    RepealTiming,
+    exceptions,
+    exempted_before,
+    exempted_from,
+    repeal_timing,
+)
 from app.policy_intelligence.fact_extraction.values import normalize_title
 from app.policy_intelligence.identity import document_number_key
 from app.policy_intelligence.models import (
+    Evidence,
     PolicyRelation,
     RelationKind,
     RepealScope,
@@ -107,12 +115,14 @@ def _own_number(facts: FactView) -> str | None:
 
 def _statements(ctx: ExtractionContext, facts: FactView) -> Iterator[PolicyRelation]:
     own_number = _own_number(facts)
-    for statement in repeal_statements(ctx):
+    repeals = repeal_statements(ctx)
+    shared = _Shared(ctx, facts, repeals)
+    for statement in repeals:
         target = statement.target
         named = _Named(target.title, _number_in(target.note), target.former)
         identity = _target_identity(ctx, RelationKind.REPEALS, named, own_number)
         if identity is not None:  # a policy does not repeal or rest on itself
-            yield _repeal(ctx, facts, statement, named, identity)
+            yield _repeal(ctx, shared, statement, named, identity)
     for kind, pattern in _PATTERNS:
         for match in pattern.finditer(ctx.text):
             named = _named(match)
@@ -184,20 +194,69 @@ def _target_identity(
     return None
 
 
+class _Shared:
+    """What a sentence says of every document it repeals, read once and not once for each.
+
+    The time a sentence takes would otherwise grow with the square of the number of its
+    targets (G6). Nothing here depends on the target.
+    """
+
+    def __init__(
+        self, ctx: ExtractionContext, facts: FactView, statements: list[RepealStatement]
+    ) -> None:
+        # the last target by where the search for exceptions begins; targets are in text order
+        self._reach = {
+            exempted_from(item): item.layout.at(item.target.start) for item in statements
+        }
+        self._exempted: dict[int, Exempted] = {}
+        self._ctx = ctx
+        self._facts = facts
+        self._timings: dict[tuple[object, ...], RepealTiming] = {}
+        self._transitions: dict[tuple[int, int], tuple[Evidence, ...]] = {}
+
+    def timing(self, statement: RepealStatement) -> RepealTiming:
+        key = (
+            statement.opens,
+            statement.near,
+            statement.anchor,
+            statement.finish,
+            statement.wording,
+            statement.event,
+            statement.dated and (statement.dated.re, statement.dated.span()),
+        )
+        if key not in self._timings:
+            self._timings[key] = repeal_timing(self._ctx, self._facts, statement)
+        return self._timings[key]
+
+    def transition(self, statement: RepealStatement) -> tuple[Evidence, ...]:
+        """The transition clauses of the repeal sentence and the one after it."""
+
+        key = (statement.anchor, statement.finish)
+        if key not in self._transitions:
+            begin = self._ctx.sentence_start(statement.anchor)
+            finish = self._ctx.sentence_end(self._ctx.sentence_end(statement.finish))
+            self._transitions[key] = tuple(
+                self._ctx.evidence(found)
+                for found in _TRANSITION.finditer(self._ctx.text, begin, finish)
+            )
+        return self._transitions[key]
+
+    def exceptions(self, statement: RepealStatement) -> tuple[Evidence, ...]:
+        begin = exempted_from(statement)
+        if begin not in self._exempted:
+            written = statement.layout.written
+            self._exempted[begin] = exempted_before(written, begin, self._reach[begin])
+        return exceptions(self._ctx, statement, self._exempted[begin])
+
+
 def _repeal(
     ctx: ExtractionContext,
-    facts: FactView,
+    shared: _Shared,
     statement: RepealStatement,
     named: _Named,
     identity: TargetIdentity,
 ) -> PolicyRelation:
-    begin, finish = ctx.sentence_start(statement.anchor), ctx.sentence_end(statement.finish)
-    timing = repeal_timing(ctx, facts, statement)
-    # transition clauses: the repeal sentence and the one after it
-    transition = tuple(
-        ctx.evidence(found)
-        for found in _TRANSITION.finditer(ctx.text, begin, ctx.sentence_end(finish))
-    )
+    timing = shared.timing(statement)
     parts = statement.target.parts
     version = _VERSION.search(named.title)
     heading = () if statement.heading is None else (ctx.span(*statement.heading),)
@@ -212,10 +271,10 @@ def _repeal(
         parts=parts,
         effective_from=timing.day,
         condition=timing.condition,
-        transition=transition,
+        transition=shared.transition(statement),
         target_version=(version.group("v") or version.group("w")) if version else None,
         target_identity=identity,
-        exceptions=exceptions(ctx, statement),
+        exceptions=shared.exceptions(statement),
         effective_event=timing.event,
         effective_evidence=(*heading, *timing.evidence),
     )

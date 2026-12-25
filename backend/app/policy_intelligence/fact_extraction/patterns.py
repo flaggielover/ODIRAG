@@ -375,9 +375,9 @@ _EXCEPTION_AFTER = re.compile(
     rf"|\s*。\s*(?P<next>(?:但是?|其中)[^。；！？]{{2,80}}?{_CARVE_OUT})"
     rf"|\s*[（(](?P<paren>[^（）()]{{2,80}}?{_CARVE_OUT})[）)])(?=\s*(?:[。；！？，,]|$))"
 )
-_EXCEPTION_BEFORE = re.compile(
-    r"(?P<x>除[^。；！？，,]{1,80}?外)\s*[，,]\s*(?:原?《[^《》]+》\s*(?:[（(][^（）()]*[）)])?\s*[、和及与]\s*)*$"
-)
+# "除...外" before the documents of a repeal, and each document it is said of but the last
+_EXCEPTION_BEFORE = re.compile(r"(?P<x>除[^。；！？，,]{1,80}?外)\s*[，,]\s*")
+_LISTED_AFTER = re.compile(r"原?《[^《》]+》\s*(?:[（(][^（）()]*[）)])?\s*[、和及与]\s*")
 _INTERPRETATION = re.compile(r"解读|答记者问|问答")
 _REPORT_CUE = re.compile(r"已于|已经|已被|据悉|日前|此前已|业已")
 _TRANSITION = re.compile(
