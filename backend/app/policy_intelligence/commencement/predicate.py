@@ -97,7 +97,8 @@ class Predicate:
 
         rest = "".join(subject.clauses[:1])
         for text in (*subject.ahead[-1:], subject.before):
-            if found := w.DAY_BEFORE.search(text):
+            found = w.DAY_BEFORE.search(text)
+            if found and not (text in subject.ahead and changes(text[: found.start()])):
                 if w.AREA.fullmatch(w.WHOLE_AREA.sub("", text[: found.start()])):
                     self.open = self.open or _LOCAL.search(text[: found.start()]) is not None
                 takes = w.TAKES.search(found.group() + subject.before + rest) is not None
@@ -413,7 +414,11 @@ def changes(clause: str) -> bool:
 def _is_former(left: str, right: str) -> bool:
     """Whether a date is the one given up: 原定于D, 由D改为."""
 
-    return bool(w.FORMER.search(left) or (w.FROM.search(left) and not w.FROM_ON.match(right)))
+    return bool(
+        w.FORMER.search(left)
+        or (w.FROM.search(left) and not w.FROM_ON.match(right))
+        or re.search(rf"{w.FIELD}[由从]$", left)
+    )
 
 
 def concerns(clause: str) -> str:

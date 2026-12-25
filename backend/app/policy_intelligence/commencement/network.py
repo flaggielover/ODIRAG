@@ -219,7 +219,7 @@ def region_in(name: str | None) -> str | None:
 
 
 _LABELLED_NUMBER = re.compile(
-    rf"(?:(?:文号|发文字号)[:：\s]*|^\s*[（(]?)(?P<n>{DOCUMENT_NUMBER.pattern})(?=[）)]?\s*$|\s)",
+    rf"(?:^\s*[（(][^（）()《》\n]{{0,60}}\s|(?:文号|发文字号)[:：\s]*|^\s*[（(]?)(?P<n>{DOCUMENT_NUMBER.pattern})(?=[）)]?\s*$|\s)",
     re.M,
 )
 

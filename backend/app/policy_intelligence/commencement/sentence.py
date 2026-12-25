@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterator, Sequence
 from dataclasses import replace
+from datetime import date
 
 from app.policy_intelligence.commencement import wording as w
 from app.policy_intelligence.commencement.predicate import (
@@ -44,11 +45,15 @@ _REWORDED = re.compile(
 )
 # 施行日期D调整为D, D修改为D
 _AMENDED = re.compile(
-    r"(?:[作做]出?了?(?:如下|以下)?(?:修改|调整|变更|更正)[，：]?)?"
+    r"(?:[作做]出?了?(?:如下|以下)?(?:修改|调整|变更|更正)[，：]?[将把]?)?"
     rf"(?:原)?(?:{w.FIELD}|{D}).*(?:{w.MOVE}|{w.HALT}|{D}|不再|取消|作废|另行|待定)"
 )
 # 原定D施行的《A》: the day only tells which policy is meant
 _KNOWN_BY = re.compile(rf"{D}起?[^，{D[1:-1]}]{{0,8}}的(?={M})")
+# 将D修改为D, and nothing said of what the first one is
+_PUT = re.compile(
+    rf"(?:^|，|：)(?:[将把由从原自中的]|其中)*{D}(?:{w.MOVE})(?:[为至到成]|自)*{D}[，。；]?$"
+)
 _ENDS_IN_NAME = re.compile(rf"{M}(?:须|应)?$")
 _LISTED = re.compile(rf"：(?={M}(?:[、，]?(?:和|与|及)?{M})*$)")
 
@@ -291,15 +296,26 @@ class Sentence:
         read = self.hearsay or any(item.day or item.former for item in found)
         if read or self.unit.question or w.TURNS.search(self.shape) is None:
             return []
-        shape = _KNOWN_BY.sub("", self.shape)
         told = {item.about for item in (*found, *acts) if item.says is not Says.CITED}
-        days = list(filter(None, (self.unit.day(mark) for mark in re.findall(D, shape))))
-        return [
-            Statement(name, Says.UNREAD, (self.evidence,), former=day, unexplained=True)
+        names = [
+            name
             for name in dict.fromkeys(self.unit.mentions)
-            if name not in told and not name.is_self
-            for day in dict.fromkeys(days)
+            if name not in told and not name.is_self and name not in self.basis
         ]
+        return [
+            Statement(name, says, (self.evidence,), day, former, unexplained=True)
+            for name in names
+            for says, day, former in self._turned_days()
+        ]
+
+    def _turned_days(self) -> list[tuple[Says, date | None, date]]:
+        """The days of a sentence, each of which may be the one that no longer holds."""
+
+        shape = _KNOWN_BY.sub("", self.shape)
+        days = [day for mark in re.findall(D, shape) if (day := self.unit.day(mark)) is not None]
+        if _PUT.search(shape) and len(days) == 2:
+            return [(Says.DAY, days[1], days[0])]
+        return [(Says.UNREAD, None, day) for day in dict.fromkeys(days)]
 
     def _predicates(self) -> list[Statement]:
         found: list[Statement] = []
