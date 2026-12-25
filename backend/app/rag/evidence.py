@@ -27,6 +27,7 @@ from app.rag.requirements import (
     scope_requested,
     separate_qualification,
 )
+from app.rag.revision_conflict import revised_fact
 from app.rag.timing import asks_effective_date, timing_conflict
 from app.retrieval import RetrievalHit
 
@@ -466,7 +467,9 @@ class EvidenceSufficiencyGate:
             _relation_failure(aspect, _searchable_text(hit).lower()) is None for hit in hits
         ):
             return _AspectAssessment(aspect, False, 0.0, "evidence_missing_required_relation", ())
-        if asks_effective_date(question) and timing_conflict(hits, context):
+        if (asks_effective_date(question) and timing_conflict(hits, context)) or revised_fact(
+            aspect, hits, context
+        ):
             return _AspectAssessment(aspect, False, 0.0, "conflicting_evidence", ())
         candidates = hits
         hits = tuple(hit for hit in hits if fact_in_body(question, hit))
