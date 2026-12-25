@@ -28,18 +28,26 @@ GENRE = (
 ACT_GENRE = r"(?:通知|公告|决定|通告|函|批复|公示|通报|令)"
 
 _DATE = re.compile(_WRITTEN_DATE)
-_YEARLESS = re.compile(r"(?:[今明后次本当同去]年\s*|(?<![\d年]))\d{1,2}\s*月\s*\d{1,2}\s*日(?!期)")
+_YEARLESS = re.compile(
+    r"(?:[今明后次本当同去]年\s*|(?<![\d年]))\d{1,2}\s*月\s*\d{1,2}\s*日(?!期(?!间))"
+)
+# 2022年度资金: the year of a thing, no day
+_OF_A_YEAR = re.compile(
+    rf"\d{{4}}年(?:度|(?=[{CJK}])(?![{CJK}]?(?:前|后|底|初|内|春|夏|秋|冬|末|元旦|国庆|五一|起|施行|实施|执行"
+    r"|生效|试行|启用|实行|开始|正式|全年|季度|半年|年)))"
+)
 _OPEN, _CLOSE = "《〈<", "》〉>"
 _SHORT = re.compile(r"以下(?:简称|统称|称)(?:为)?[《“\"]?([^》”\"，,）)]{2,20})")
 _SELF = re.compile(rf"本(?:实施)?(?P<genre>{GENRE})")
 _MOVING = re.compile(r"延期|延迟|延后|推迟|推后|顺延|暂缓|提前|调整")
 _PRONOUN = re.compile(rf"(?:该|此|这一|上述|前述|以上|两[个份部项]?)(?P<genre>{GENRE}|文件)")
-_ATTACHED = re.compile(rf"(?:所附|印发)的?{GENRE}")  # 甲发2024年3号文件所附细则
+_ATTACHED = re.compile(rf"(?:所附|印发)的?[{CJK}]{{0,6}}?{GENRE}")  # 甲发2024年3号文件所附细则
 _NAMED_NEXT = re.compile(r"[^。；\n]*[：:（(]\s*《")  # 上述两个文件(《A》《B》)
 _SEVERAL = re.compile(r"上述|前述|以上|两")
 _ISSUED = re.compile(r"(?:印发|发布|公布|颁布|下发|出台|转发|制定)$")
 _ACT = re.compile(rf"关于.+{ACT_GENRE}$|.+的{ACT_GENRE}$")
 _ISSUE_TITLE = re.compile(r"关于(?:联合)?(?:印发|发布|公布)(?P<t>[^《》]{4,}?)的通知$")
+_ISSUED_BY = re.compile(rf"[{CJK}]{{4,}}?(?=关于(?:联合)?(?:印发|发布|公布))")
 _BARE = re.compile(rf"[{CJK}A-Za-z0-9]{{2,40}}?{GENRE}(?:（(?:试行|暂行|修订)）)?")
 # 《A》(甲水规(2024)3号)
 _BESIDE = re.compile(r"\s*[（(]((?:[^（）()]|[（(][^（）()]{1,12}[）)]){1,80})[）)]")
@@ -257,12 +265,9 @@ class _Names:
 
         if raw[at] == "《" and (stop := _closing(raw, at)) is not None:
             return self._quoted(raw, at, stop, unit, shape)
-        if raw[at] in _DIGITS and (found := _DATE.match(raw, at)):
-            shape.append(_mark(unit.dates, read_written_date(found.group()), FIRST_DATE))
-            return found.end()
-        if found := _YEARLESS.match(raw, at):  # 10月1日: a day, but not known which
-            shape.append(_mark(unit.dates, (None, date.min), FIRST_DATE))
-            return found.end()
+        if day := _day_at(raw, at):
+            shape.append(_mark(unit.dates, day[0], FIRST_DATE))
+            return day[1]
         if number := numbers.get(at):
             name = Mention("", own_number(number.raw[at - number.start :]))
             shape.append(_mark(unit.mentions, name, FIRST_MENTION))
@@ -306,7 +311,7 @@ class _Names:
             title,
             number,
             act=bool(_ACT.search(title)) and (inner >= 0 or "关于" in title),
-            region=aside if _WHERE.fullmatch(aside) else _place_before("".join(shape)),
+            region=self._region(raw[at + 1 : stop], aside, "".join(shape)),
         )
         if short:
             self.short[title_key(short.group(1))] = name
@@ -314,6 +319,15 @@ class _Names:
         end = stop + 1 + (bracket.end() if bracket and (number or short) else 0)
         attached = _ATTACHED.match(raw, end)
         return attached.end() if attached else end
+
+    @staticmethod
+    def _region(title: str, aside: str, ahead: str) -> str | None:
+        """《A》(乙市), 乙市的《A》, 《乙市水务局关于印发〈A〉的通知》."""
+
+        if _WHERE.fullmatch(aside):
+            return aside
+        issuer = _ISSUED_BY.match(title)
+        return _place_before(issuer.group() if issuer else ahead)
 
     def _known(self, title: str, number: str | None) -> Mention | None:
         """What a short name stands for; its 文号 may be given only here."""
@@ -359,6 +373,18 @@ class _Names:
         self.recent = [*self.recent, *names] if line and self.listed else names
         self.moving = _MOVING.search(unit.shape) is not None
         self.listed = line is not None
+
+
+def _day_at(raw: str, at: int) -> tuple[tuple[date | None, date | None], int] | None:
+    """The date written at ``at`` and where it ends."""
+
+    if _OF_A_YEAR.match(raw, at) and raw[at - 1 : at] in {"", *"。，；：、（(\n"}:
+        return None
+    if raw[at] in _DIGITS and (found := _DATE.match(raw, at)):
+        return read_written_date(found.group()), found.end()
+    if found := _YEARLESS.match(raw, at):  # 10月1日: a day, but not known which
+        return (None, date.min), found.end()
+    return None
 
 
 def _number_in(text: str) -> str | None:
