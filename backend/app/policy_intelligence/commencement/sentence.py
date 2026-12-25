@@ -271,7 +271,8 @@ class Sentence:
     # --- what it says ----------------------------------------------------------- #
     def statements(self) -> list[Statement]:
         if self.planned or w.DENIED.search(self.shape):
-            return self._unexplained([], []) if w.IN_DOUBT.search(self.shape) else []
+            doubted = w.IN_DOUBT.search(self.shape) is not None
+            return self._unexplained([], []) if doubted else self._stayed()
         withdrawn = self._withdraws_change()
         found = [
             replace(
@@ -287,7 +288,7 @@ class Sentence:
         found.extend(Statement(name, Says.KEPT, (self.evidence,)) for name in self.excepted)
         decided = {item.about.title for item in found if item.says in {Says.DAY, Says.ORIGINAL}}
         acts = [item for item in self.acts if item.about.title not in decided]
-        return [*found, *acts, *self._unexplained(found, acts)]
+        return [*found, *acts, *self._unexplained(found, acts)] or self._stayed()
 
     def _withdraws_change(self) -> bool:
         """Whether it withdraws a notice, or what a notice says, on a commencement."""
@@ -325,6 +326,21 @@ class Sentence:
             for name in names
             for says, day, former in self._turned_days()
         ]
+
+    def _stayed(self) -> list[Statement]:
+        """《A》…, 在新的日期公布前暂不施行: a stay that no rule tied to the only policy named."""
+
+        names = [name for name in dict.fromkeys(self._mentions(self.shape)) if not name.is_self]
+        softened = (w.PLANNED, w.TENTATIVE, w.IN_CASE, w.IF, w.PERMITTED, w.NOT_MOVED)
+        stays = [
+            clause
+            for clause in _CLAUSES.split(self.shape.rstrip("。；"))
+            if w.STAYED.search(clause) and not any(item.search(clause) for item in softened)
+        ]
+        told = self.hearsay or self.unit.question or w.DENIED.search(self.shape) is not None
+        if told or not stays or len(names) != 1 or names[0].act or names[0] in self.basis:
+            return []
+        return [Statement(names[0], Says.UNREAD, (self.evidence,))]
 
     def _moves_it(self) -> bool:
         """推迟至D施行 is said, not as a possibility, and not denied."""
