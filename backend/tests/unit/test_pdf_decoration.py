@@ -75,3 +75,22 @@ def test_area_boundary_on_a4(width, required):
 def test_unknown_image_geometry_is_not_a_decoration(monkeypatch, bbox):
     monkeypatch.setattr(pymupdf.Page, "get_image_info", lambda page: [{"bbox": bbox}])
     assert PdfParser().parse(signed_pdf([SEAL])).requires_ocr
+
+
+@pytest.mark.parametrize("side", [119, 142, 167])
+@pytest.mark.parametrize("rotation", [0, 90])
+@pytest.mark.parametrize("ink", [(0, 0, 0), (200, 0, 0)])
+def test_table_pixels_at_signature_are_not_a_seal(side, rotation, ink):
+    with pymupdf.open(
+        stream=signed_pdf([(350, 60, 350 + side, 60 + side)], rotation=rotation), filetype="pdf"
+    ) as doc:
+        page = doc[-1]
+        xref = page.get_images()[0][0]
+        table = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 120, 120), False)
+        table.set_rect(table.irect, (255, 255, 255))
+        for offset in range(0, 120, 20):
+            table.set_rect(pymupdf.IRect(0, offset, 120, offset + 2), ink)
+            table.set_rect(pymupdf.IRect(offset, 0, offset + 2, 120), ink)
+        page.replace_image(xref, pixmap=table)
+        payload = doc.tobytes()
+    assert PdfParser().parse(payload).requires_ocr

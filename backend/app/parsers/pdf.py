@@ -4,14 +4,14 @@ import re
 from collections import Counter
 from importlib import import_module
 from itertools import combinations
-from math import isfinite
+from math import ceil, isfinite
 from typing import Any
 
 from app.parsers.base import ParsedArtifact
 
 
 class PdfParser:
-    version = "4"
+    version = "5"
 
     def __init__(self, *, minimum_chars_per_page: int = 20) -> None:
         self.minimum_chars_per_page = minimum_chars_per_page
@@ -28,7 +28,7 @@ class PdfParser:
                 len(cleaned_pages) * self.minimum_chars_per_page
             )
             # A dense text page can hide a scanned annex in the average.
-            # Inspect displayed images on sparse pages, without extracting pixels.
+            # Check sparse page layout before bounded image inspection.
             if not requires_ocr:
                 requires_ocr = any(
                     _needs_page_ocr(document[index], text)
@@ -68,9 +68,6 @@ def _remove_repeated_headers_and_footers(pages: list[str]) -> list[str]:
 _Box = tuple[float, float, float, float]
 
 
-_DATE = re.compile(
-    r"(?:[12]\d{3}[年./-]\d{1,2}[月./-]\d{1,2}日?|[〇零一二三四五六七八九]{4}年[一二三四五六七八九十]{1,3}月[一二三四五六七八九十]{1,3}日)$"
-)
 _PAGE = re.compile(r"[-—]?\d{1,4}[-—]?")
 _POINTS_PER_MM = 72 / 25.4
 
@@ -83,7 +80,7 @@ def _separate(a: _Box, b: _Box) -> bool:
     return right < x or bottom < y or left > u or top > v
 
 
-def _decorations(boxes: list[_Box], text: str, area: float) -> bool:
+def _decorations(page: Any, boxes: list[_Box], text: str, area: float) -> bool:
     label = "".join(text.split())
     if not label or not boxes:
         return False
@@ -92,32 +89,78 @@ def _decorations(boxes: list[_Box], text: str, area: float) -> bool:
         not _separate(a, b) for a, b in combinations(boxes, 2)
     ):
         return False
-    return _marked_images(shapes, label, area)
+    small = _small_mark(shapes, label, area)
+    if small is not None:
+        return small
+    return _stamp_layout(page, boxes, area) and _red_impressions(page)
 
 
-def _marked_images(shapes: list[tuple[float, float]], label: str, area: float) -> bool:
-    letters = any(c.isalpha() for c in label)
+def _small_mark(shapes: list[tuple[float, float]], label: str, area: float) -> bool | None:
+    letters = sum(c.isalpha() for c in label)
     if all(max(w, h) <= 6 * _POINTS_PER_MM for w, h in shapes):
         return len(shapes) == 1 and bool(_PAGE.fullmatch(label) or letters)
-    if any(abs(w - h) > max(w, h) * 0.05 for w, h in shapes):
-        return False
     if len(shapes) == 1 and max(shapes[0]) <= 22 * _POINTS_PER_MM and letters:
-        return shapes[0][0] * shapes[0][1] < area * 0.03
-    return _signature(shapes, label, area)
-
-
-def _signature(shapes: list[tuple[float, float]], label: str, area: float) -> bool:
-    if not (
-        _DATE.search(label)
-        or label.endswith(("政府", "委员会", "办公室", "局", "厅", "部", "署", "院"))
-    ):
+        w, h = shapes[0]
+        return abs(w - h) <= max(w, h) * 0.05 and w * h < area * 0.03
+    if letters < 4 and not re.search(r"[12]\d{3}[./年-]\d{1,2}[./月-]\d{1,2}", label):
         return False
-    # An ordinary small stamp tolerates modest distortion. A larger stamp
-    # needs both a signature context and a square outline within one mm.
-    return all(
-        max(w, h) <= 60 * _POINTS_PER_MM and (w * h < area * 0.03 or abs(w - h) <= _POINTS_PER_MM)
-        for w, h in shapes
-    )
+    return None
+
+
+def _stamp_layout(page: Any, boxes: list[_Box], area: float) -> bool:
+    # A padded, non-square impression needs native text at its placement.
+    # A single aligned square can also be an adjacent co-signature.
+    words = page.get_text("words")
+    for box in boxes:
+        x, y, u, v = box
+        w, h = u - x, v - y
+        if max(w, h) > ceil(50 * _POINTS_PER_MM) or min(w, h) < 0.9 * max(w, h):
+            return False
+        if w * h < area * 0.03 and abs(w - h) <= max(w, h) * 0.05:
+            continue
+        if abs(w - h) > _POINTS_PER_MM and all(_separate(box, word[:4]) for word in words):
+            return False
+    return True
+
+
+def _red_impressions(page: Any) -> bool:
+    # Do not decode a full scan to classify a small placement. Unknown or
+    # excessive dimensions, masks and unsupported encodings require OCR.
+    if sum(i["width"] * i["height"] for i in page.get_image_info()) > 2_000_000:
+        return False
+    resources = page.get_images()
+    if not resources or sum(i[2] * i[3] for i in resources) > 2_000_000:
+        return False
+    if any(i[1] or i[4] != 8 for i in resources):
+        return False
+    try:
+        images = page.get_image_info(xrefs=True)
+        refs = {i["xref"] for i in images}
+        return (
+            bool(refs)
+            and refs <= {i[0] for i in resources}
+            and all(_red_ink(page.parent, ref) for ref in refs)
+        )
+    except (RuntimeError, ValueError, KeyError):
+        return False
+
+
+def _red_ink(document: Any, ref: int) -> bool:
+    import numpy as np
+
+    pix = import_module("pymupdf").Pixmap(document, ref)
+    if pix.n != 3 or pix.alpha:
+        return False
+    colors = np.frombuffer(pix.samples_mv, dtype=np.uint8).reshape(-1, 3)
+    ink = colors[colors.min(axis=1) < 210]
+    if not len(ink):
+        return False
+    red = ink[:, 0].astype(np.int16)
+    if not np.all(red - ink[:, 1:].max(axis=1) >= 40):
+        return False
+    # A monochrome grid is still a table. Check uninterrupted internal rules.
+    mask = colors.min(axis=1).reshape(pix.height, pix.width) < 210
+    return bool(mask.all() or not (mask.all(axis=0).any() or mask.all(axis=1).any()))
 
 
 def _needs_page_ocr(page: Any, text: str) -> bool:
@@ -142,4 +185,4 @@ def _needs_page_ocr(page: Any, text: str) -> bool:
         right, bottom = min(u, bounds.x1), min(v, bounds.y1)
         if left < right and top < bottom:
             boxes.append((left, top, right, bottom))
-    return not _decorations(list(dict.fromkeys(boxes)), text, area)
+    return not _decorations(page, list(dict.fromkeys(boxes)), text, area)

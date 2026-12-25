@@ -86,3 +86,43 @@ async def test_signed_notice_to_chat(
         assert any("5万元" in c["quote"] and c["page"] for c in result["citations"])
     else:
         assert result["refusal"] and not result["citations"] and "5万元" not in result["answer"]
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "海口市海洋局\n2025年3月1日\n3",
+        "海口市海洋局\n2025年3月1日\n第3页",
+        "海口市海洋局（公章）",
+        "2025年3月1日印发",
+        "海南大学",
+        "某渔业有限公司",
+        "市渔业技术中心",
+        "市渔业协会",
+        "二○二五年三月一日",
+    ],
+)
+async def test_native_signature_without_suffix_dictionary(
+    app, client, auth_headers, tmp_path, label
+):
+    await test_signed_notice_to_chat(
+        app, client, auth_headers, tmp_path, [SEAL], {"label": label}, True
+    )
+
+
+@pytest.mark.parametrize("box", [(350, 60, 469, 172), (350, 60, 478, 182)])
+async def test_padded_stamp_with_native_signature(app, client, auth_headers, tmp_path, box):
+    await test_signed_notice_to_chat(app, client, auth_headers, tmp_path, [box], {}, True)
+
+
+@pytest.mark.parametrize(
+    "boxes",
+    [
+        [(350, 60, 517, 227)],
+        [(350, 60, 517, 227), (150, 60, 317, 227)],
+    ],
+)
+async def test_unexplained_large_squares_do_not_disappear(
+    app, client, auth_headers, tmp_path, boxes
+):
+    await test_signed_notice_to_chat(app, client, auth_headers, tmp_path, boxes, {}, False)
