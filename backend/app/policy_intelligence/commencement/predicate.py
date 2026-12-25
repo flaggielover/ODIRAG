@@ -60,6 +60,7 @@ class Predicate:
     asks_day: bool = False  # a clause before was only "《A》的施行日期"
     past: bool = False  # the clauses so far tell what was decided before
     taken_back: bool = False  # an earlier change no longer holds
+    by: Mention | None = None  # 以《通知》为准
     known: str = ""  # 此前延期的, before the name: a change told of, not made here
 
     def read(self, subject: Subject) -> Statement | None:
@@ -294,6 +295,8 @@ class Predicate:
     def _without_day(self, body: str, touches: bool, moved: bool) -> None:
         if w.LEFT_OPEN.search(body):
             self.open = True
+            if another := w.BY_ANOTHER.search(body):
+                self.by = self.unit.mention(another[1])
         elif w.AFTER_EVENT.search(body):
             self.open = self.open or not self.carried
         elif _SAME_AS_BEFORE.search(body) and self._with_the_one_before(body):
@@ -360,7 +363,7 @@ class Predicate:
         if self.unread or len(days) > 1:
             return found
         if self.open or (self.vague and not days) or (self.scoped and (days or self.moved)):
-            return replace(found, says=Says.OPEN)
+            return replace(found, says=Says.OPEN, by=self.by)
         if days:
             given = Says.REPORTED if self.past and self.moved else Says.DAY
             return replace(found, says=given, day=days.pop(), bare=not self.effect)

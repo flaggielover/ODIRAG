@@ -41,6 +41,7 @@ class Statement:
     again: bool = False  # it says that this is not the first change
     unaffected: bool = False  # 不受《B》延期影响
     withdraws: bool = False  # the sentence withdraws a notice about the policy
+    by: Mention | None = None  # the day is the one that this other document gives
     if_notice: bool = False  # only when ``about`` turns out to be a notice of the corpus
     articles: tuple[str, ...] = ()  # PART: the articles that are named
     now: bool = False  # 现决定: what an earlier sentence tells was before

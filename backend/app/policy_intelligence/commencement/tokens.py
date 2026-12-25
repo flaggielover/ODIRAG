@@ -44,6 +44,8 @@ TAKING = r"(?:施行|实施|执行|生效)"
 _SELF_TIED = re.compile(
     rf"本(?P<genre>{ACT_GENRE})(?=(?:自|从|与|和|同|随)《|(?:同步|一并|同时|同日){TAKING})"
 )
+# 第十条“本通告自D起施行”: the words of the policy, in a document about it
+_SELF_QUOTED = re.compile(rf"本(?P<genre>{ACT_GENRE})(?=[自从于])")
 _MOVING = re.compile(r"延期|延迟|延后|推迟|推后|顺延|暂缓|提前|调整")
 _PRONOUN = re.compile(rf"(?:该|此|这一|上述|前述|以上|两[个份部项]?)(?P<genre>{GENRE}|文件)")
 _ATTACHED = re.compile(rf"(?:所附|印发)的?[{CJK}]{{0,6}}?{GENRE}")  # 甲发2024年3号文件所附细则
@@ -277,7 +279,7 @@ class _Names:
                     shape.append(raw[at])
                 stop = at + 1
             at = stop
-        unit.shape = _without_asides(_same_days(unit, _numbered(unit, "".join(shape))))
+        unit.shape = _plainly(_without_asides(_same_days(unit, _numbered(unit, "".join(shape)))))
         if not unit.mentions:
             self._bare(unit)
         self._remember(unit)
@@ -304,7 +306,7 @@ class _Names:
             stop = _skip(raw, _skip(raw, number.end, "文"), "件")
             attached = _ATTACHED.match(raw, stop)
             return attached.end() if attached else stop
-        if (word := _SELF_TIED.match(raw, at)) and self.subject.title.endswith(word["genre"]):
+        if word := self._itself(raw, at):
             shape.append(_mark(unit.mentions, self.subject, FIRST_MENTION))
             return word.end()
         if (word := _SELF.match(raw, at)) and self._own(word.group("genre")):
@@ -318,14 +320,21 @@ class _Names:
             return word.end()
         return None
 
+    def _itself(self, raw: str, at: int) -> re.Match[str] | None:
+        """本通知自《A》施行之日起施行, or “本通告自D起施行” as a policy is quoted."""
+
+        word = _SELF_TIED.match(raw, at)
+        if word and self.subject.title.endswith(word["genre"]):
+            return word
+        return _SELF_QUOTED.match(raw, at) if quoted_itself(raw, at) else None
+
     def _own(self, genre: str) -> bool:
         return genre in self.subject.title[-6:] or not re.search(GENRE, self.subject.title[-6:])
 
     def _put_off(self, raw: str, at: int, genre: str) -> Mention | None:
         """《A》延期施行。延期后, 本办法自D起施行: in a notice, 本办法 is the one put off."""
 
-        quoted = raw[:at].rstrip()[-1:] in {"“", '"', "：", ":"}
-        if quoted or genre in self.subject.title[-6:] or not self.moving:
+        if quoted_itself(raw, at) or genre in self.subject.title[-6:] or not self.moving:
             return None
         meant = [name for name in self.recent if name.title.endswith(genre) and not name.act]
         return meant[0] if len(meant) == 1 else None
@@ -534,6 +543,34 @@ _PLACE = re.compile(
 
 _NO_PLACE = re.compile(
     r"^[我全本各该]|(?:^.?|[城园景社辖片灌矿库]|开发|保护|示范|试验|功能|改革|合作|试点)区$"
+)
+
+
+def quoted_itself(raw: str, at: int) -> bool:
+    """Whether the words at ``at`` open a quotation."""
+
+    return raw[:at].rstrip()[-1:] in {"“", '"', "：", ":"}
+
+
+def _plainly(shape: str) -> str:
+    """暂缓组织施行 is 暂缓施行, 再行推迟 is 再次推迟, 变更前D and 变更后D are 由D调整为D."""
+
+    for written, plain in _SAID_PLAINLY:
+        shape = written.sub(plain, shape)
+    return shape
+
+
+_SAID_PLAINLY = (
+    (re.compile(rf"(暂缓|暂停|暂不|停止|推迟)(?:组织|启动|开展|安排|予以)(?={TAKING})"), r"\1"),
+    (re.compile(r"再行(?=推迟|延期|延后|顺延|调整|变更|提前)"), "再次"),
+    (
+        re.compile(
+            rf"(?P<f>{TAKING}(?:日期|时间))?(?:(?:变更|调整|更改|修改)情况)?(?:如下)?[：，]?"
+            rf"(?P<c>变更|调整|更改|修改|延期|推迟)前(?:的?(?P<g>{TAKING}(?:日期|时间)))?[为是：]?(?P<a>{D})[，；、]"
+            rf"(?P=c)后(?:的?{TAKING}(?:日期|时间))?[为是：]?(?P<b>{D})"
+        ),
+        lambda found: f"{found['f'] or found['g'] or ''}由{found['a']}调整为{found['b']}",
+    ),
 )
 
 

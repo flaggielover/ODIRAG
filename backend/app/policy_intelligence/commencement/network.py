@@ -531,7 +531,7 @@ class Library:
             for item in (
                 self._of_notice(said, text)
                 if self._is_notice(said)
-                else (said, *self._passed_on(said, text))
+                else (self._as_given(said, text), *self._passed_on(said, text))
             )
         )
 
@@ -559,6 +559,18 @@ class Library:
     def _through(self, item: Statement, text: _Text) -> Iterator[Statement]:
         for _, said in self._changed_by(item.about, text):
             yield replace(item, about=said.about, if_notice=False)
+
+    def _as_given(self, item: Statement, text: _Text) -> Statement:
+        """施行日期以《通知》为准: the day is the one in that notice, if the corpus has it."""
+
+        given = {
+            said.day
+            for _, said in (self._changed_by(item.by, text) if item.by else ())
+            if said.says is Says.DAY and self.policy(said.about) == self.policy(item.about)
+        }
+        if len(given) != 1:
+            return item
+        return replace(item, says=Says.DAY, day=given.pop(), plain=False)
 
     def _passed_on(self, item: Statement, text: _Text) -> Iterator[Statement]:
         """What is said of a document whose title does not tell that it changed others."""
