@@ -15,6 +15,7 @@ from time import perf_counter
 import httpx
 from ada_directory import SerialStore, promote, unique_numbers
 from ada_isolated import IsolatedStore
+from ada_transport import query_store
 from app.bm25 import BM25Document, BM25Index
 from app.rerank import RerankResult
 from app.retrieval import RetrievalEngine
@@ -155,11 +156,13 @@ def rows(name, digest):
     return list(map(json.loads, checked(DATA / name, digest).splitlines()))
 
 
-async def run(folder, *, reuse=False, identifiers=False):
+async def run(folder, *, reuse=False, identifiers=False, grpc_read=False):
+    if grpc_read and not reuse:
+        raise ValueError("--grpc-read requires --reuse")
     kind = SerialStore if reuse else IsolatedStore
     store = kind(url=URL, collection_name="isolated_" + uuid.uuid4().hex)
     try:
-        await _experiment(folder, store, identifiers)
+        await _experiment(folder, store, identifiers, grpc_read)
     finally:
         if reuse:
             await store.aclose()
@@ -175,7 +178,7 @@ async def run(folder, *, reuse=False, identifiers=False):
             )
 
 
-async def _experiment(folder, store, identifiers):
+async def _experiment(folder, store, identifiers, grpc_read):
     docs = rows(
         "candidate_corpus_v1/documents.metadata.jsonl",
         "d5a16aa1349657371112b17f070ded8e73d85334e06f9509c5308e162be9101f",
@@ -233,6 +236,11 @@ async def _experiment(folder, store, identifiers):
     index.rebuild(lexical)
     await store.ensure_collection(512)
     await store.upsert(points)
+    async with query_store(store, grpc_read) as reader:
+        await _measure(items, keys, untitled, index, embed, reader, rank)
+
+
+async def _measure(items, keys, untitled, index, embed, store, rank):
     engine = RetrievalEngine(
         bm25_index=index,
         embedding_provider=embed,
@@ -266,5 +274,13 @@ if __name__ == "__main__":
     cli.add_argument("folder", type=Path)
     cli.add_argument("--reuse", action="store_true")
     cli.add_argument("--identifiers", action="store_true")
+    cli.add_argument("--grpc-read", action="store_true")
     args = cli.parse_args()
-    asyncio.run(run(args.folder, reuse=args.reuse, identifiers=args.identifiers))
+    asyncio.run(
+        run(
+            args.folder,
+            reuse=args.reuse,
+            identifiers=args.identifiers,
+            grpc_read=args.grpc_read,
+        )
+    )
