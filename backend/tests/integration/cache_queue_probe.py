@@ -9,6 +9,25 @@ from app.cache import RedisEmbeddingCache
 from app.providers import ProviderUnavailableError
 
 
+async def healthy() -> None:
+    cache = RedisEmbeddingCache(os.environ["ODIRAG_TEST_REDIS_URL"])
+    key = f"burst-{uuid.uuid4().hex}"
+    client = cache._client()
+    pool = client.connection_pool
+    try:
+        await cache.set(key, [1.0])
+        held = [await pool.get_connection() for _ in range(16)]
+        reads = [asyncio.create_task(cache.get(key)) for _ in range(64)]
+        await asyncio.sleep(0.005)
+        for connection in held:
+            await pool.release(connection)
+        assert await asyncio.gather(*reads) == [[1.0]] * 64
+        assert not pool._in_use_connections
+    finally:
+        await client.delete(key)
+        await cache.close()
+
+
 async def probe(failure: str) -> None:
     from redis.exceptions import OutOfMemoryError, ResponseError
 
@@ -71,4 +90,4 @@ async def probe(failure: str) -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(probe(sys.argv[1]))
+    asyncio.run(healthy() if sys.argv[1] == "healthy" else probe(sys.argv[1]))

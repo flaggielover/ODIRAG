@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import subprocess
+import sys
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any, ClassVar
 
 import pytest
@@ -145,7 +148,18 @@ def test_one_redis_client_per_event_loop(monkeypatch: pytest.MonkeyPatch) -> Non
     assert FakeRedis.created[1].closed and not FakeRedis.created[0].closed
 
 
-async def test_cache_healthy_queue_drains_after_saturation_and_cancel(monkeypatch):
+def test_cache_healthy_queue_drains_after_saturation_and_cancel():
+    # Unrelated fixtures can stall the parent loop beyond the 125 ms
+    # checkout deadline. Keep both real cache budgets and the 2 s guard.
+    subprocess.run(
+        [sys.executable, "-E", "-m", "tests.unit.test_embedding_cache_batching"],
+        cwd=Path(__file__).resolve().parents[2],
+        check=True,
+        timeout=10,
+    )
+
+
+async def _probe_healthy_queue(monkeypatch):
     ready = asyncio.Event()
     release = asyncio.Event()
     in_use = peak = 0
@@ -183,3 +197,8 @@ async def test_cache_healthy_queue_drains_after_saturation_and_cancel(monkeypatc
                 assert in_use == 0
     finally:
         await cache.close()
+
+
+if __name__ == "__main__":
+    with pytest.MonkeyPatch.context() as patch:
+        asyncio.run(_probe_healthy_queue(patch))
