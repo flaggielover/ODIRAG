@@ -47,6 +47,8 @@ _AMENDED = re.compile(
     r"(?:[作做]出?了?(?:如下|以下)?(?:修改|调整|变更|更正)[，：]?)?"
     rf"(?:原)?(?:{w.FIELD}|{D}).*(?:{w.MOVE}|{w.HALT}|{D}|不再|取消|作废|另行|待定)"
 )
+# 原定D施行的《A》: the day only tells which policy is meant
+_KNOWN_BY = re.compile(rf"{D}起?[^，{D[1:-1]}]{{0,8}}的(?={M})")
 _ENDS_IN_NAME = re.compile(rf"{M}(?:须|应)?$")
 _LISTED = re.compile(rf"：(?={M}(?:[、，]?(?:和|与|及)?{M})*$)")
 
@@ -232,6 +234,7 @@ class Sentence:
     def _stirred(self, names: tuple[Mention, ...], left: str, right: str, behind: str) -> None:
         """《关于延期施行〈A〉的通知》暂缓施行: the notice itself; what that means is not said."""
 
+        taken_back = w.WITHDRAWS.match(right)
         right = re.split(M, right)[0]
         said = _about_the_act(right)
         turned = (
@@ -240,7 +243,7 @@ class Sentence:
             or w.NOT_IN_TIME.search(said)
             or (w.DAY_DROPPED.search(behind) and not re.search(M, behind))
         )
-        told = w.BASIS.search(left) or w.WITHDRAWN.search(left) or w.WITHDRAWS.match(right)
+        told = w.BASIS.search(left) or w.WITHDRAWN.search(left) or taken_back
         if turned and not told:
             quote = (self.evidence,)
             self.acts.extend(Statement(x, Says.UNREAD, quote) for x in names if x.act)
@@ -249,10 +252,7 @@ class Sentence:
     def statements(self) -> list[Statement]:
         if self.planned or w.DENIED.search(self.shape):
             return []
-        withdrawn = any(
-            item.withdraws and (not item.about.act or _on_commencement(item.about.title))
-            for item in self.acts
-        )
+        withdrawn = self._withdraws_change()
         found = [
             replace(
                 self._weighed(item),
@@ -266,7 +266,37 @@ class Sentence:
         ]
         found.extend(Statement(name, Says.KEPT, (self.evidence,)) for name in self.excepted)
         decided = {item.about.title for item in found if item.says in {Says.DAY, Says.ORIGINAL}}
-        return [*found, *(item for item in self.acts if item.about.title not in decided)]
+        acts = [item for item in self.acts if item.about.title not in decided]
+        return [*found, *acts, *self._unexplained(found, acts)]
+
+    def _withdraws_change(self) -> bool:
+        """Whether it withdraws a notice, or what a notice says, on a commencement."""
+
+        about_change = w.ITS_CHANGE.search(self.shape) is not None
+        return any(
+            item.withdraws
+            and (not item.about.act or about_change or _on_commencement(item.about.title))
+            for item in self.acts
+        )
+
+    def _unexplained(self, found: list[Statement], acts: list[Statement]) -> list[Statement]:
+        """What names a policy, a day and a change, and was read as none of its own.
+
+        Whether that matters depends on the day: it does when it is the one that holds.
+        """
+
+        read = self.hearsay or any(item.day or item.former for item in found)
+        if read or self.unit.question or w.TURNS.search(self.shape) is None:
+            return []
+        shape = _KNOWN_BY.sub("", self.shape)
+        told = {item.about for item in (*found, *acts) if item.says is not Says.CITED}
+        days = list(filter(None, (self.unit.day(mark) for mark in re.findall(D, shape))))
+        return [
+            Statement(name, Says.UNREAD, (self.evidence,), former=day, unexplained=True)
+            for name in dict.fromkeys(self.unit.mentions)
+            if name not in told and not name.is_self
+            for day in dict.fromkeys(days)
+        ]
 
     def _predicates(self) -> list[Statement]:
         found: list[Statement] = []

@@ -43,6 +43,7 @@ class Statement:
     withdraws: bool = False  # the sentence withdraws a notice about the policy
     articles: tuple[str, ...] = ()  # PART: the articles that are named
     now: bool = False  # 现决定: what an earlier sentence tells was before
+    unexplained: bool = False  # not understood; counts when ``former`` is the day that holds
     denies: bool = False  # KEPT: says that the day is the same, not only that it may not move
 
 

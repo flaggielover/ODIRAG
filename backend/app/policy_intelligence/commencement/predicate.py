@@ -80,8 +80,13 @@ class Predicate:
             verb, leading, self.former = "", None, self.unit.day(given_up["d"])
         if leading and w.AREA.fullmatch(subject.before[: leading.start()]):
             self.open = True  # 各县推迟施行《A》
+        if w.TIMED.search(subject.before) and w.TIMING.match("".join(subject.clauses[:1])):
+            self.elsewhere, subject.clauses[:1] = True, []
         self._before(subject)
-        for index, clause in enumerate(subject.clauses):
+        return self._clauses(subject.clauses, verb)
+
+    def _clauses(self, clauses: list[str], verb: str) -> Statement | None:
+        for index, clause in enumerate(clauses):
             if clause == STOP:
                 break
             self._clause(clause, verb if index == 0 else "")
@@ -98,6 +103,9 @@ class Predicate:
                 takes = w.TAKES.search(found.group() + subject.before + rest) is not None
                 if takes and not re.search(D, rest):
                     self._read(found.group(), touches=True)
+        self.moved = self.moved or any(
+            w.MISTAKE.search(text) or w.CORRECTS.match(text) for text in subject.ahead
+        )
         scoped = any(w.SCOPE.match(text) and not re.search(D, text) for text in subject.ahead)
         self.scoped = scoped and not subject.before.startswith(("现", "决定"))
 
@@ -129,6 +137,14 @@ class Predicate:
 
         if w.TAKEN_BACK.search(clause):
             self.taken_back = True
+            return True
+        if w.CORRECTS.match(clause):
+            if self.past and self.days:  # 此前误为D, 现予更正
+                self.former, self.past = self.days[-1], False
+                self.days.clear()
+            self.moved = True
+            return True
+        if w.ANNOUNCES.match(clause):
             return True
         supposed, self.supposed = self.supposed, False
         return supposed and not re.search(D, clause)
@@ -226,6 +242,8 @@ class Predicate:
     def _stirs(self, clause: str, touches: bool) -> bool:
         if (self.carried or self.days) and not w.TAKES.search(clause):
             return False  # 原定过渡安排同步顺延
+        if self.stays and not self.moved:
+            return False  # 《A》如期施行, 计量收费推迟至D起执行
         stirs = w.STIR.search(clause) or w.AFTER_EVENT.search(clause)
         return touches and stirs is not None
 
@@ -235,12 +253,7 @@ class Predicate:
         body = self._kept(clause)
         moved = bool(
             changes(body)
-            or w.NOT_YET.search(body)
-            or w.DAY_DROPPED.search(body)
-            or w.NOT_IN_TIME.search(body)
-            or w.RESTORED.search(body)
-            or w.BY_THIS.search(body)
-            or w.MISTAKE.search(body)
+            or any(said.search(body) for said in _MOVES)
             or (self.asks_day and w.CHANGE.search(body))
         )
         self.open = self.open or w.IN_STEPS.search(body) is not None
@@ -365,6 +378,17 @@ class Predicate:
             told = w.ALREADY.search(self.unit.shape.replace(self.known, "", 1))
             return Says.REPORTED if told else Says.MOVED
         return Says.PART if self.part else Says.REPORTED if self.known else None
+
+
+_MOVES = (
+    w.NOT_YET,
+    w.DAY_DROPPED,
+    w.NOT_IN_TIME,
+    w.RESTORED,
+    w.BY_THIS,
+    w.MISTAKE,
+    w.SHOULD_BE,
+)
 
 
 def _touches(clause: str) -> bool:

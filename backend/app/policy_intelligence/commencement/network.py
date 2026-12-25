@@ -35,7 +35,7 @@ from app.policy_intelligence.commencement.tokens import (
     title_key,
 )
 from app.policy_intelligence.commencement.wording import NOT_MOVED
-from app.policy_intelligence.fact_extraction.patterns import DOCUMENT_NUMBER
+from app.policy_intelligence.fact_extraction.patterns import CJK, DOCUMENT_NUMBER
 from app.policy_intelligence.identity import NATIONAL, document_number_key
 from app.policy_intelligence.models import EffectModality, Evidence, PolicyRecord, PolicyRelation
 
@@ -366,6 +366,10 @@ class _Leaders:
         self.changed = self.changed or found.changed
 
 
+# what a text may write before a 文号, which a longer 文号 (粤 before 财税) does not begin with
+_ISSUER = re.compile(rf"[{CJK}]{{3,}}|[{CJK}]*(?:文件|[局厅委部院办在由])")
+
+
 def _changes_others(text: _Text) -> bool:
     """Whether the document is one that changes the commencement of other policies."""
 
@@ -384,11 +388,48 @@ class Library:
     _policies: dict[tuple[str, str | None], Policy] = field(default_factory=dict)
     _near: dict[str, list[str]] = field(default_factory=dict)
 
+    def _renumbered(self, reading: Reading) -> Reading:
+        """With each 文号 as the corpus has it, without what some texts write before it."""
+
+        def said(item: Statement) -> Statement:
+            return replace(item, about=self._renamed(item.about))
+
+        def tied(item: Link) -> Link:
+            return replace(item, first=self._renamed(item.first), second=self._renamed(item.second))
+
+        return replace(
+            reading,
+            statements=tuple(said(item) for item in reading.statements),
+            links=tuple(tied(item) for item in reading.links),
+        )
+
+    def _renamed(self, name: Mention) -> Mention:
+        key = document_number_key(name.number)
+        if key is None or key in self._held:
+            return name
+        for cut in range(1, len(key)):
+            title = self._held.get(key[cut:])
+            if title is None or not _ISSUER.fullmatch(key[:cut]):
+                continue
+            if not name.title or name.act or name.title == title or nearly(name.title, title):
+                return replace(name, number=key[cut:])
+        return name
+
+    @cached_property
+    def _held(self) -> dict[str, str]:
+        """Every 文号 of the corpus, that of a notice included, and the title it stands for."""
+
+        return {
+            key: title_key(item.subject)
+            for item in self.records
+            if (key := document_number_key(number_of(item)))
+        }
+
     @cached_property
     def texts(self) -> list[_Text]:
         found = []
         for order, record in enumerate(self.records):
-            reading = reading_of(record)
+            reading = self._renumbered(reading_of(record))
             if reading.statements or reading.links:
                 title = record.context.title or record.subject
                 dated = _date_of(record)
@@ -589,6 +630,12 @@ class Library:
                 if (sure := self._names(item.about, policy, text.region)) is not False
                 and not self._known_act(item, text.order)
                 and not (sure is None and item.says in {Says.KEPT, Says.PART})
+            ]
+            held = {policy.base, *(x.statement.day for x in said)}
+            said = [
+                item
+                for item in said
+                if not item.statement.unexplained or item.statement.former in held
             ]
             said.sort(key=lambda item: item.order)
             self._settled[policy] = settle(policy.base, policy.evidence, said, policy.article)

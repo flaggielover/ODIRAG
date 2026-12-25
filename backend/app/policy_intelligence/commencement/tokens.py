@@ -60,7 +60,8 @@ _WHERE = re.compile(rf"[{CJK}]{{2,8}}(?:省|市|县|区|自治州|自治区|特�
 
 _NUMBER_LEAD = re.compile(
     r".*(?:决定|同意|批准|[把对以就]|将(?!乐))(?=.{2})"
-    r"|(?:发文字号|文号|编号)为?(?=.{2})"
+    r"|.*(?:发文字号|文号|编号)[为是]?(?=.{2})"
+    rf"|.*(?:[在由]|(?:人民政府|办公室|办公厅|委员会)(?:文件)?|文件)(?=[{CJK}]{{2}})"
     r"|.*(?:日起?|施行|实施|执行|生效|延期|推迟|暂缓|暂停|恢复|提前|撤销|废止|取消)(?=.{2})"
 )
 
@@ -225,7 +226,7 @@ class _Names:
                     shape.append(raw[at])
                 stop = at + 1
             at = stop
-        unit.shape = _without_asides(_numbered(unit, "".join(shape)))
+        unit.shape = _without_asides(_same_days(unit, _numbered(unit, "".join(shape))))
         if not unit.mentions:
             self._bare(unit)
         self._remember(unit)
@@ -404,6 +405,16 @@ _KNOWN_DAY = re.compile(
 )
 _ASIDE = re.compile(r"[（(]([^（）()]*)[）)]")
 _TELLS = re.compile(rf"原(?:定|为|是)?{D}|施行|实施|执行|生效|暂缓|延|推")
+
+
+def _same_days(unit: Unit, shape: str) -> str:
+    """明年6月1日(2024年6月1日): the day in brackets is the one before them, in full."""
+
+    def one(found: re.Match[str]) -> str:
+        return found["b"] if unit.day(found["a"]) is None else found["a"]
+
+    shape = re.sub(rf"(?P<a>{D})[（(](?:即|也就是)?(?P<b>{D})[）)]", one, shape)
+    return re.sub(rf"(?:[今明后次本当]年)?\d{{1,2}}月\d{{1,2}}日[（(]即?({D})[）)]", r"\1", shape)
 
 
 def _without_asides(shape: str) -> str:
