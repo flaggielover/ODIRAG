@@ -383,3 +383,40 @@ def test_numbered_issues_do_not_supply_a_missing_or_inconsistent_publication(whe
     analyzer = RetrievalQueryAnalyzer(idx.mentions_title, idx.publication_scope)
     query = f"2023以后发布的{name}有哪些？"
     assert analyzer.analyze(query).channel_filters()["_publication_ids"] == set()
+
+
+def test_year_scope_never_conflates_leading_zero_or_neighboring_issuer():
+    topic = "生态林管护补助办法"
+    records = [
+        ("a", "兰林规〔2022〕7号"),
+        ("z", "兰林规〔2022〕07号"),
+        ("b", "河林规〔2022〕7号"),
+    ]
+    docs = []
+    for k, n in records:
+        docs.extend(
+            [
+                BM25Document(
+                    k, k, topic, "原件", "", {"publish_date": "2022-06-01", "document_number": n}
+                ),
+                BM25Document(
+                    "n" + k,
+                    "n" + k,
+                    "调整通知",
+                    f"《{topic}》（{n}）延期实施。",
+                    "",
+                    {"publish_date": "2025-05-01"},
+                ),
+            ]
+        )
+    for order in (docs, docs[::-1]):
+        idx = BM25Index()
+        idx.rebuild(order)
+        analyzer = RetrievalQueryAnalyzer(idx.mentions_title, idx.publication_scope)
+        for k, n in records:
+            q = f"2024年以前发布的《{topic}》（{n}）"
+            assert analyzer.analyze(q + "何时执行？").channel_filters()["_publication_ids"] == {
+                k,
+                "n" + k,
+            }
+            assert analyzer.analyze(q + "有哪些？").channel_filters()["_publication_ids"] == {k}

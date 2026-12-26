@@ -63,7 +63,8 @@ class RetrievalQueryAnalyzer:
         re.I,
     )
     _temporal = re.compile(r"施行|生效|实施(?!细则)|有效|失效|废止|废除|延期|改期|撤销|推迟|暂缓")
-    _listing = re.compile(r"有哪些|哪些文件|哪几份|清单|目录|列出|列举|各地|各省|各市|各县|多少份")
+    _listing = re.compile(r"有哪些|哪些文件|哪几份|清单|目录|列出|列举|多少份")
+    _regional = re.compile(r"各地|各省|各市|各县")
     _regions = (
         ("四川", "四川省"),
         ("北京", "北京"),
@@ -119,7 +120,7 @@ class RetrievalQueryAnalyzer:
             effective = {key: str(supplied.get(key, value)) for key, value in bounds.items()}
             scope = self._publication_scope(query, effective)
             if scope is not None:
-                if listing:
+                if listing or (not scope.references and self._regional.search(unquoted)):
                     return bounds, scope.for_listing()
                 if len(bounds) == 2:
                     return bounds, PublicationScope(scope.originals)
@@ -133,7 +134,9 @@ class RetrievalQueryAnalyzer:
         return bounds, None
 
     def _is_listing(self, unquoted: str) -> bool:
-        return bool(self._listing.search(unquoted)) and not self._temporal.search(unquoted)
+        # A list followed by a separate factual question still needs notices.
+        last = re.split(r"[，,；;。]", unquoted.rstrip("，,；;。！？!? "))[-1]
+        return bool(self._listing.search(last)) and not self._temporal.search(unquoted)
 
     def _window(self, query: str) -> dict[str, str]:
         if self._unsafe_window.search(query) or self._nonpublication.search(query):

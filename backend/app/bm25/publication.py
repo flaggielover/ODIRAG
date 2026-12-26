@@ -32,12 +32,16 @@ _SPECIFIC_TITLE = re.compile(r"[《》号]|(?<!各)[省市县区]")
 _SERIES = re.compile(
     r"(.{4,}(?:解读|问答))([（(])第?[0-9０-９一二三四五六七八九十百]{1,4}期?([）)])"
 )
+_REVISION = re.compile(r"》?(?:（20\d{2}年修订）|\(20\d{2}年修订\))")
+_ORDINAL = re.compile(r"(?<=[〕\]】)）］﹞])第(?=[0-9０-９])")
 _ACTION = re.compile(r"(?:现将|决定将|现对|修改|更正|调整)")
 
 
 def _numbers(text: str, *, reference: bool = False) -> set[str]:
     if "号" not in text and "/" not in text and "／" not in text:
         return set()
+    if reference and "第" in text:
+        text = _ORDINAL.sub("", text)
     keys = set()
     for mention in document_number_mentions(text):
         if not mention.key:
@@ -77,8 +81,16 @@ def _issued_names(title: str, number: str | None) -> tuple[set[str], bool]:
     return names, contradictory
 
 
+def _revision_key(match: re.Match[str]) -> str:
+    # Same edition whether the year annotation is inside or outside 《》.
+    value = match[0]
+    year = value.removeprefix("》")[1:5]
+    return f"（{year}年修订）" + ("》" if value.startswith("》") else "")
+
+
 def _compact(text: str) -> str:
-    return "".join(text.split()).casefold()
+    compact = "".join(text.split()).casefold()
+    return _REVISION.sub(_revision_key, compact) if "年修订" in compact else compact
 
 
 def _topic_request(text: str, name: str) -> bool:
@@ -151,6 +163,7 @@ class PublicationIndex:
             self._by_number.setdefault(number, set()).add(key)
         names, contradictory = _issued_names(title, number)
         city = _compact(str(document.metadata.get("city") or ""))
+        qualified = set()
         for name in _aliases(names):
             # Only an actual numbered heading establishes membership. A
             # passage mentioning the topic cannot supply a series issue.
@@ -159,6 +172,7 @@ class PublicationIndex:
                 self._series.setdefault(issue[1], set()).add(key)
             self._owners(name).add(key)
             if city and name in names and not name.startswith(city):
+                qualified.add(city + name)
                 self._owners(city + name).add(key)
                 self._owners(f"{city}《{name}》").add(key)
         when = str(document.metadata.get("publish_date") or "")
@@ -168,7 +182,12 @@ class PublicationIndex:
         if contradictory:
             self._publications[key] = "", set()
         else:
-            self._publications[key] = when, names | ({number} if number else set())
+            # A constituent of a joint/labelled identifier can recover a
+            # challenge, but never grants ownership in _by_number.
+            if number:
+                names.update(_numbers(_ORDINAL.sub("", number)))
+                names.add(number)
+            self._publications[key] = when, names | qualified
 
     def _owners(self, name: str) -> set[str]:
         self._lengths.setdefault(name[:3], set()).add(len(name))
@@ -183,6 +202,38 @@ class PublicationIndex:
             if (name := text[i : i + length]) in self._by_name
         }
 
+    def _quoted_reference(self, quote: re.Match[str], numbers: set[str]) -> set[str]:
+        name = quote[1]
+        owners = self._by_name.get(name)
+        if not owners:
+            return self._matching_names(name)
+        # A number immediately qualifying a shared title may identify just
+        # one of its owners. The number itself is still linked separately.
+        # Bound the lookahead to the catalogue field's 255-character limit.
+        if len(owners) > 1:
+            tail = quote.string[quote.end() : quote.end() + 257]
+            if tail.startswith(("（", "(")):
+                end = "）" if tail.startswith("（") else ")"
+                number, close, _ = tail[1:].partition(end)
+                key = normalize_document_number(number)
+                if close and key in numbers and self._by_number.get(key, set()) & owners:
+                    return {key}
+        return {name}
+
+    def _reference_names(self, text: str, numbers: set[str]) -> set[str]:
+        if "《" not in text:
+            return self._matching_names(text)
+        # Keep separate mentions, but never project an unambiguous quoted
+        # edition or city onto every owner of a substring of the title.
+        names = set()
+        start = 0
+        for quote in _QUOTED.finditer(text):
+            names.update(self._matching_names(text[start : quote.start()]))
+            names.update(self._quoted_reference(quote, numbers))
+            start = quote.end()
+        names.update(self._matching_names(text[start:]))
+        return names
+
     def _link(self, document: BM25Document) -> None:
         key = document.document_id
         own = self._publications[key][1]
@@ -193,7 +244,8 @@ class PublicationIndex:
             for quoted in _QUOTED.findall(compact):
                 if len(quoted) >= 6 and not _GENERIC_NAME.fullmatch(quoted):
                     self._owners(quoted)
-            for name in (self._matching_names(compact) | _numbers(text, reference=True)) - own:
+            numbers = _numbers(text, reference=True)
+            for name in (self._reference_names(compact, numbers) | numbers) - own:
                 self._references.setdefault(name, set()).add(key)
 
     def _specific(self, query: str) -> set[str] | None:
@@ -209,6 +261,8 @@ class PublicationIndex:
         longest = max(matches, key=len)
         if not all(name in longest for name in matches):
             return None
+        if _REVISION.search(text) and not _REVISION.search(longest):
+            return set()
         if _REGION.search(text.partition(longest)[0]):
             return set()
         return self._by_name[longest]
@@ -260,6 +314,14 @@ class PublicationIndex:
             # Explicitly named originals and unknown/quarantined dates must
             # still fail closed, even if a regional sibling is in the window.
             return self._outside_scope(query, matches, numbers, start, end)
+        # A regional heading by itself asks for a catalogue listing. When
+        # a predicate follows the name, keep challenges to that fact.
+        heading = _PUBLICATION_PREFIX.sub("", _compact(query), count=1).rstrip("？?")
+        if (
+            heading.startswith(("各地", "各省", "各市", "各县"))
+            and heading[2:].strip("《》") in self._by_name
+        ):
+            return PublicationScope(frozenset(selected))
         references = {
             key for name in names for key in self._references.get(name, ()) if key not in selected
         }

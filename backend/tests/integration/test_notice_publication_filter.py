@@ -729,3 +729,122 @@ async def test_regional_issues_of_a_list_topic_keep_non_geographic_words(
         ):
             answer = await _publication_answer(client, auth_headers, prefix + question, set())
             assert answer["refusal"] and not answer["citations"]
+
+
+FOREST = "生态林管护补助办法"
+FOREST_CITY = "兰津市" + FOREST
+FOREST_ID = "兰林规〔2022〕7号"
+OTHER_ID = "河林规〔2022〕7号"
+DEFER = "施行日期推迟至2026年9月1日。"
+
+
+@pytest.mark.parametrize(
+    "catalogue,notice",
+    [
+        ("文号：" + FOREST_ID, FOREST_ID),
+        (FOREST_ID + "文", FOREST_ID),
+        (FOREST_ID + "、兰财规〔2022〕6号", FOREST_ID),
+        ("兰财规〔2022〕6号、" + FOREST_ID, FOREST_ID),
+        (FOREST_ID.replace("7号", "第7号"), FOREST_ID),
+        (FOREST_ID, FOREST_ID.replace("7号", "第7号")),
+    ],
+)
+async def test_catalogue_components_recall_a_challenge_only(
+    app, client, auth_headers, catalogue, notice
+):
+    rows = [
+        ("n", "调整有关事项的通知", date(2025, 1, 1), notice + DEFER),
+        ("x", "调整其他事项的公告", date(2025, 1, 1), OTHER_ID + DEFER),
+        ("a", FOREST_CITY, date(2022, 5, 1), f"本办法自{OLD}起施行。"),
+        ("b", "河屿市" + FOREST, date(2023, 5, 1), f"本办法自{OLD}起施行。"),
+    ]
+    metadata = {"a": {"document_number": catalogue}, "b": {"document_number": OTHER_ID}}
+    await _index_publications(app, client, auth_headers, rows, metadata=metadata)
+    for year in ("2024", "2024年"):
+        prefix = f"{year}以前发布的《{FOREST_CITY}》"
+        result = await _publication_answer(client, auth_headers, prefix + "何时施行？", {"a", "n"})
+        assert result["refusal"] and "conflicting_evidence" in result["refusal_reasons"]
+        assert OLD not in result["answer"] and not result["citations"]
+        listing = await _publication_answer(client, auth_headers, prefix + "有哪些？", {"a"})
+        assert [c["document_id"] for c in listing["citations"]] == ["a"]
+        if catalogue != FOREST_ID:
+            mismatch = await _publication_answer(
+                client, auth_headers, prefix + f"（{FOREST_ID}）有哪些？", set()
+            )
+            assert mismatch["refusal"] and not mismatch["citations"]
+
+
+@pytest.mark.parametrize("selector", ["city", "number"])
+@pytest.mark.parametrize("with_change", [False, True])
+async def test_same_title_separate_issuers_cannot_share_qualified_notice(
+    app, client, auth_headers, selector, with_change
+):
+    def mark(city, number):
+        return f"《{city}{FOREST}》" if selector == "city" else f"《{FOREST}》（{number}）"
+
+    original = f"本办法自{OLD}起施行。"
+    rows = [
+        ("a", FOREST, date(2022, 5, 1), original),
+        ("b", FOREST, date(2023, 5, 1), original),
+        ("x", "其他调整通知", date(2025, 1, 1), mark("河屿市", OTHER_ID) + DEFER),
+    ]
+    if with_change:
+        rows.append(("n", "本市调整通知", date(2025, 1, 1), mark("兰津市", FOREST_ID) + DEFER))
+    metadata = {
+        "a": {"city": "兰津市", "document_number": FOREST_ID},
+        "b": {"city": "河屿市", "document_number": OTHER_ID},
+    }
+    await _index_publications(app, client, auth_headers, rows, metadata=metadata)
+    query = f"2024年以前发布的《{FOREST}》（{FOREST_ID}）何时施行？"
+    expected = {"a", "n"} if with_change else {"a"}
+    answer = await _publication_answer(client, auth_headers, query, expected)
+    assert answer["refusal"] is with_change
+    assert (OLD in answer["answer"]) is not with_change
+
+
+@pytest.mark.parametrize("quoted", [False, True])
+async def test_revision_year_selects_one_original_and_its_notice(app, client, auth_headers, quoted):
+    title = f"《{FOREST_CITY}》" if quoted else FOREST_CITY
+    rows = []
+    for key, year in (("a", 2022), ("b", 2023)):
+        rows.extend(
+            [
+                (key, f"{title}（{year}年修订）", date(year, 5, 1), f"本办法自{OLD}起施行。"),
+                (
+                    "n" + key,
+                    "调整事项的通知",
+                    date(2025, 1, 1),
+                    f"《{FOREST_CITY}（{year}年修订）》" + DEFER,
+                ),
+            ]
+        )
+    await _index_publications(app, client, auth_headers, rows)
+    for name in (
+        f"《{FOREST_CITY}（2022年修订）》",
+        f"《{FOREST_CITY}》（2022年修订）",
+        f"{FOREST_CITY}(2022年修订)",
+    ):
+        prefix = f"2024年以前发布的{name}"
+        listing = await _publication_answer(client, auth_headers, prefix + "有哪些？", {"a"})
+        assert all(c["document_id"] == "a" for c in listing["citations"])
+        answer = await _publication_answer(client, auth_headers, prefix + "何时施行？", {"a", "na"})
+        assert answer["refusal"] and OLD not in answer["answer"]
+        missing = await _publication_answer(
+            client, auth_headers, prefix.replace("2022", "2021") + "有哪些？", set()
+        )
+        assert missing["refusal"] and not missing["citations"]
+
+
+async def test_regional_word_alone_does_not_make_a_fact_question_a_list(app, client, auth_headers):
+    rows = [
+        ("a", FOREST_CITY, date(2022, 5, 1), f"本办法自{OLD}起施行。"),
+        ("n", "后续调整公告", date(2025, 1, 1), f"《{FOREST_CITY}》" + DEFER),
+    ]
+    await _index_publications(app, client, auth_headers, rows)
+    for when in ("2024以前", "2024年以前"):
+        prefix = f"{when}发布的各地《{FOREST_CITY}》"
+        for question in ("何时执行？", "执行日期是什么时候？", "清单，何时执行？"):
+            answer = await _publication_answer(client, auth_headers, prefix + question, {"a", "n"})
+            assert answer["refusal"] and "conflicting_evidence" in answer["refusal_reasons"]
+        for suffix in ("有哪些？", "？"):
+            await _publication_answer(client, auth_headers, prefix + suffix, {"a"})
