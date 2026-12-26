@@ -191,3 +191,97 @@ def test_matching_chunks_can_differ_by_location_and_attachment(reverse):
         )
     index = PublicationIndex(rows[::-1] if reverse else rows)
     assert index.scope(QUERY + "何时执行？", BOUNDS).references == {"n"}
+
+
+DENIAL = CHANGE.rstrip("。") + "的说法不属实。"
+CORRECTION = CHANGE.replace(NEW, "2024年10月1日")
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        DENIAL + CORRECTION,
+        CORRECTION + DENIAL,
+        DENIAL.rstrip("。") + "；现将" + CORRECTION,
+        DENIAL.rstrip("。") + "，" + CORRECTION,
+        "关于" + DENIAL + "经重新核查。" + CORRECTION,
+        CHANGE + DENIAL + CORRECTION,
+        DENIAL + DENIAL,
+    ],
+)
+@pytest.mark.parametrize("reverse", [False, True])
+def test_repeated_local_mentions_retain_challenge_without_deciding_polarity(body, reverse):
+    docs = [document("a", FULL), document("n", "情况说明", body)]
+    index = PublicationIndex(docs[::-1] if reverse else docs)
+    scope = index.scope(QUERY + "何时执行？", BOUNDS)
+    assert scope.originals == {"a"} and scope.references == {"n"}
+    assert not scope.for_listing().references
+    assert not index.scope(QUERY + "何时执行？", {"publish_date_lte": "2021-12-31"}).references
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        "《绿化管护补助办法》调整施行日期。",
+        "河屿市" + CORRECTION,
+        "《河屿市" + LOCAL + "》调整施行日期。",
+        CORRECTION.replace("》", "》（试行）"),
+        CORRECTION.replace("》", "》（2024年修订）"),
+        CORRECTION.replace("》", "（2024年修订）》"),
+        CORRECTION.replace("》", "》实施细则"),
+        CORRECTION.replace("》", "》2024年修订版"),
+        CORRECTION.replace("》", "》河林规〔2024〕2号"),
+        CORRECTION.replace("》", "》（河林规〔2024〕2号）"),
+        "《未完整的标题。",
+        "《其他》",
+    ],
+)
+@pytest.mark.parametrize("reverse", [False, True])
+def test_mixed_mentions_do_not_supply_a_short_name_link(other, reverse):
+    body = other + DENIAL if reverse else DENIAL + other
+    docs = [document("a", FULL), document("n", "情况说明", body)]
+    scope = PublicationIndex(docs).scope(QUERY + "何时执行？", BOUNDS)
+    assert scope.originals == {"a"} and not scope.references
+
+
+@pytest.mark.parametrize("other", ["河屿市" + LOCAL, FULL + "（2024年修订）"])
+def test_repetition_cannot_resolve_competing_owners_or_promote_foreign_notice(other):
+    docs = [
+        document("a", FULL),
+        document("n", "情况说明", DENIAL + CORRECTION),
+        document("b", other),
+    ]
+    scope = PublicationIndex(docs).scope(QUERY + "何时执行？", BOUNDS)
+    assert scope.originals == {"a"} and not scope.references
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_explicit_full_name_keeps_its_own_link_when_another_city_is_mentioned(reverse):
+    actual = CORRECTION.replace(LOCAL, FULL)
+    foreign = DENIAL.replace(LOCAL, "河屿市" + LOCAL)
+    body = actual + foreign if reverse else foreign + actual
+    docs = [document("a", FULL), document("n", "情况说明", body)]
+    scope = PublicationIndex(docs).scope(QUERY + "何时执行？", BOUNDS)
+    assert scope.originals == {"a"} and scope.references == {"n"}
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_later_correction_and_denial_both_reach_the_gate(app, client, auth_headers, reverse):
+    body = CORRECTION + DENIAL if reverse else DENIAL + CORRECTION
+    await _index_publications(
+        app,
+        client,
+        auth_headers,
+        [
+            ("a", FULL, date(2022, 5, 1), f"第十条 本办法自{OLD}起施行。"),
+            ("n", "情况说明", date(2024, 3, 1), body),
+        ],
+        metadata={"a": {"document_number": "兰林规〔2022〕7号"}},
+    )
+    for prefix in (QUERY, "2024年以前发布的兰林规〔2022〕7号"):
+        answer = await _publication_answer(
+            client, auth_headers, prefix + "什么时候开始适用？", {"a", "n"}
+        )
+        assert all(c["document_id"] == "a" for c in answer["citations"])
+        assert NEW not in answer["answer"] and "2024年10月1日" not in answer["answer"]
+    await _publication_answer(client, auth_headers, QUERY + "有哪些？", {"a"})

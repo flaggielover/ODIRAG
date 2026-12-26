@@ -23,7 +23,9 @@ _EDITION = re.compile(r"[（(](?:20\d{2}年)?(?:试行|暂行|修订)[）)]$")
 _ISSUANCE = re.compile(r"(?:印发|颁发|颁布|发布|公布|下发)《([^《》]+)》")
 _QUOTED = re.compile(r"《([^《》]+)》")
 _REGION = re.compile(r"(?<!各)[省市县区]$")
-_NUMBERED = re.compile(r"^《([^《》]+)》[（(]?[一-鿿]{1,12}[〔【]\d{4}[〕】]\d+号[）)]?$")
+_PRINTED_NUMBER = r"[一-鿿]{1,12}[〔【]\d{4}[〕】]\d+号"
+_NUMBERED = re.compile(rf"^《([^《》]+)》[（(]?{_PRINTED_NUMBER}[）)]?$")
+_EXPLICIT_EDITION = re.compile(rf"》(?:20\d{{2}}年修订版|{_PRINTED_NUMBER})")
 _PUBLICATION_PREFIX = re.compile(r"20\d{2}\s*年?\s*(?:之前|以前|之后|以后)\s*发布的")
 _NAMED = re.compile(
     r"发布的(?!各|全省|全市|全国)[一-鿿]{1,6}[省市县区][一-鿿]{2,32}(?:办法|细则|条例|规定)"
@@ -38,6 +40,7 @@ _JURISDICTION = re.compile(r"^[一-鿿]{1,6}?[省市县区]")
 _SHORT_REFERENCE = re.compile(
     r"(?:现将|决定将|现对|关于|调整|修改|修订|更正|将|对)?《([^《》]{6,})》"
 )
+_BRACKET = re.compile(r"[《》]")
 _QUALIFIER = re.compile(r"[（(]|实施细则|配套|修订版|试行|附件")
 _ACTION = re.compile(r"(?:现将|决定将|现对|修改|更正|调整)")
 
@@ -137,6 +140,28 @@ def _full_names(title: str) -> set[str]:
 def _aliases(names: set[str]) -> set[str]:
     local = {_JURISDICTION.sub("", key) for key in names}
     return names | {key for key in local if len(key) >= 6 and not _GENERIC_NAME.fullmatch(key)}
+
+
+def _local_subject(text: str) -> str | None:
+    """A correction can repeat the subject after denying a different date.
+
+    Each mention must start its own clause. Reject unmatched brackets,
+    another title and qualifiers on *any* mention, regardless of order.
+    Identity is resolved here, assertion and negation by the evidence gate.
+    """
+    first = _SHORT_REFERENCE.match(text)
+    if not first or _QUALIFIER.match(text, first.end()):
+        return None
+    cursor = first.end()
+    for mention in _SHORT_REFERENCE.finditer(text, cursor):
+        if mention[1] != first[1] or text[mention.start() - 1] not in "。，,；;！？!?":
+            return None
+        if _BRACKET.search(text, cursor, mention.start()) or _QUALIFIER.match(text, mention.end()):
+            return None
+        cursor = mention.end()
+    if cursor != first.end() and _EXPLICIT_EDITION.search(text):
+        return None
+    return None if _BRACKET.search(text, cursor) else first[1]
 
 
 _IDENTITY_FIELDS = (
@@ -317,11 +342,9 @@ class PublicationIndex:
         # against the whole catalogue before selecting any publication window.
         if re.search(r"[省市县区《》]", notice.title or ""):
             return
-        text = _compact(notice.content)
-        match = _SHORT_REFERENCE.match(text)
-        if not match or "《" in text[match.end() :] or _QUALIFIER.match(text, match.end()):
+        local = _local_subject(_compact(notice.content))
+        if not local:
             return
-        local = match[1]
         candidates = self._by_name.get(local)
         if not candidates or len(candidates) != 1 or notice.document_id in candidates:
             return
