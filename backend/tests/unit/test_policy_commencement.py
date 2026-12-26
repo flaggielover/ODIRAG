@@ -18,6 +18,7 @@ import itertools
 import json
 import random
 import re
+import time
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import date, timedelta
@@ -27,7 +28,7 @@ from typing import Any
 
 import pytest
 
-from app.policy_intelligence.commencement import network, reading
+from app.policy_intelligence.commencement import network, reading, wording
 from app.policy_intelligence.commencement.network import nearly
 from app.policy_intelligence.extraction import PolicyFactExtractor
 from app.policy_intelligence.models import PolicyRecord
@@ -889,3 +890,14 @@ def test_no_word_list_replaces_another_one() -> None:
         names = re.findall(r"^(?:def |class )?(\w+)(?: = |\(|:)", path.read_text("utf-8"), re.M)
         twice = {name for name in names if names.count(name) > 1}
         assert twice == set(), path.name
+
+
+def test_a_long_list_of_bodies_is_read_in_time() -> None:
+    """A nested repetition took seconds for 24 characters, and twice as long for each more."""
+
+    started = time.perf_counter()
+    assert wording.leads_in("局" * 400)
+    assert not wording.leads_in("局" * 400 + "甲乙丙丁")
+    assert time.perf_counter() - started < 2
+    for lead, known in (("市政府会议决定将", True), ("会议", True), ("有单位宣称", False)):
+        assert wording.leads_in(lead) is known, lead

@@ -318,15 +318,21 @@ _LEADS_IN = re.compile(
     r"|再次|继续|进一步|前期|此前|日前|近日|上次|本次|此次|经研究|研究|关于|一是|二是|三是|[一二三四五六七八九十\d]+[月日、.]?"
     r"|[将把对就由经于自从已曾现兹再又原请仅的、中该本我各起在按和与及并特因拟初至到了且往]"
 )
-_BODIES = re.compile(
-    r"(?:[一-鿿]{0,14}?(?:[省市县区旗盟州镇乡局厅委部院府办室会处站队司社]|中心|机构|单位|会议))*"
-)
+_BODY_ENDS = re.compile(r"中心|机构|单位|会议|[省市县区旗盟州镇乡局厅委部院府办室会处站队司社]")
+_BODY_NAME = re.compile(r"[一-鿿]{0,14}")
+
+
+def _only_bodies(text: str) -> bool:
+    """县政府市场监管局: nothing but the names of bodies; split, as a nested pattern is slow."""
+
+    *names, rest = _BODY_ENDS.split(text)
+    return rest == "" and all(map(_BODY_NAME.fullmatch, names))
 
 
 def leads_in(lead: str) -> bool:
     """市政府决定将《A》…, not 不排除将《A》… or 有单位宣称《A》…."""
 
-    return _BODIES.fullmatch(_LEADS_IN.sub("", lead)) is not None
+    return _only_bodies(_LEADS_IN.sub("", lead))
 
 
 # what may stand between the policy, or its 施行日期, and 延期至D
@@ -346,7 +352,7 @@ def moved_by_unknown(clause: str) -> str | None:
     if found is None:
         return None
     between = _LEADS_IN.sub("", _ADVERBS.sub("", re.sub(FIELD, "", found["between"])))
-    return None if _BODIES.fullmatch(between) else found["day"]
+    return None if _only_bodies(between) else found["day"]
 
 
 NOT_DECIDED = re.compile(

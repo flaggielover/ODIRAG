@@ -15,9 +15,6 @@ from app.policy_intelligence.fact_extraction.patterns import (
 )
 from app.policy_intelligence.identity import document_number_key
 
-# 根据县政府2023年12月5日的批复: a body that the sentence refers to, not the one that signs
-_GOVERNED = re.compile(r"(?:根据|依据|依照|按照?|遵照|参照|由|据|经(?!济|贸|信|开|发|营))")
-
 
 def jurisdiction(issuers: list[str], number: str | None) -> str | None:
     """Region named by the issuing bodies or the 文号 prefix; national bodies give 全国."""
@@ -80,7 +77,7 @@ def issuer_prefix(text: str, end: int) -> tuple[int, list[str]] | None:
         names = split_issuers(tail)
         compact = _JOINER.sub("", re.sub(r"[\s、]", "", tail))
         if names and "".join(names) == compact:
-            return None if _GOVERNED.match(names[0]) else (offset + boundary, names)
+            return offset + boundary, names
     return None
 
 
