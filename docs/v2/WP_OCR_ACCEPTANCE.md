@@ -19,6 +19,10 @@
 
 在独立目录放置经授权、逐页校对的 JSONL，字段为 layer（clear、degraded、table、mixed、image）、file（清单目录内相对路径）、text（原文）、fields（包含标签、数值与单位的完整关键行列表）、human_checked（布尔）。每文件一页，不接受重复文件。不把原文或原图写入仓库。字段行按移除空白后整行匹配，拒识计删除，不能从分母剔除。清晰层无关键字段不得通过。脚本校验声明，人工校对来源及标注完整性仍须独立核对。
 
+**单页核对**。旧脚本只拒绝返回多页的结果。实际超出上限的 PDF 会返回空页数组，放在非清晰层时仍可能让整套清单通过。现在各层的 `pages` 保留清单行数，`unverified_pages` 统计未返回页数组或单页与全文不一致的行。这些行计入失败、拒识和删除，任一层出现即返回非零，不能用来补全配额。明确返回多页、路径为绝对路径或越界的输入仍按清单错误处理。已核对单页但因置信度不足而返回一个空字符串时，按原规则计拒识，保留所有分母和清晰层双重阈值。脚本只能核对引擎返回值，不能独立证明原文件质量、层别及人工授权。
+
+在 backend 运行 `python -m pytest -q tests/unit/test_ocr_sample.py`。合成清单覆盖五层的超页、超时和解码失败，另查无页正文、页文不一致、明确多页、相对路径约束、单页低置信度与并发评测隔离。合成数据不计入正式样本。
+
 ```bash
 ODIRAG_OCR_PROVIDER=local ODIRAG_OCR_LANGUAGES=chi_sim+eng \
 ODIRAG_OCR_TESSDATA=/usr/share/tesseract-ocr/5/tessdata \
