@@ -2,23 +2,32 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import InitVar, dataclass, field
 from datetime import date
 from typing import Any
 
 
-@dataclass(frozen=True, slots=True)
-class RetrievalQueryAnalysis:
+class _ChannelScope:
+    """Local dispatch constraints are not part of the public analysis dataclass."""
+
+    _publication_ids: frozenset[str]
+
+
+@dataclass(frozen=True)
+class RetrievalQueryAnalysis(_ChannelScope):
     original_query: str
     normalized_query: str
     terms: tuple[str, ...]
     inferred_filters: dict[str, Any] = field(default_factory=dict)
     applied_filters: dict[str, Any] = field(default_factory=dict)
-    publication_ids: frozenset[str] = frozenset()
+    scope: InitVar[frozenset[str]] = frozenset()
+
+    def __post_init__(self, scope: frozenset[str]) -> None:
+        object.__setattr__(self, "_publication_ids", scope)
 
     def channel_filters(self) -> dict[str, Any]:
-        if self.publication_ids:
-            return {**self.applied_filters, "_publication_ids": self.publication_ids}
+        if self._publication_ids:
+            return {**self.applied_filters, "_publication_ids": self._publication_ids}
         return self.applied_filters
 
 

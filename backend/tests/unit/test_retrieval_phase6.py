@@ -217,6 +217,9 @@ def test_title_identity_counts_documents_not_chunks_and_reloads(tmp_path):
 
 @pytest.mark.asyncio
 async def test_scoped_notices_respect_channel_filters_and_budget(tmp_path):
+    from copy import deepcopy
+    from dataclasses import asdict
+
     from qdrant_client import QdrantClient, models
 
     from app.vector_store.store import _qdrant_filter
@@ -258,6 +261,17 @@ async def test_scoped_notices_respect_channel_filters_and_budget(tmp_path):
         assert {h.document_id for h in hits} == {"a", "c"}
     assert trace.rerank_metadata["candidate_count"] == 2
     assert trace.filters == {"city": "one"}
+    # This scope includes a different city prior to explicit metadata filtering.
+    # Never persist those IDs, even when the publication window is active.
+    assert trace.analysis.channel_filters()["_publication_ids"] == {"a", "c", "e"}
+    assert deepcopy(trace.analysis).channel_filters() == trace.analysis.channel_filters()
+    assert asdict(trace.analysis) == {
+        "original_query": query,
+        "normalized_query": query,
+        "terms": trace.analysis.terms,
+        "inferred_filters": {},
+        "applied_filters": {"city": "one"},
+    }
     with pytest.raises(ValueError, match="unsupported metadata"):
         await engine.search(query, filters={"_publication_ids": ["b"]})
     explicit = {"publish_date_lte": "2023-12-31"}
