@@ -37,8 +37,8 @@ _OTHER_ACCOUNT = re.compile(
 _OTHER_TERM = re.compile(r"申请|申报|受理|材料|资格|范围|条件|对象|期限|日期|时间")
 _DRAFT = re.compile(r"草案|征求意见稿|建议稿|拟稿|拟修改|拟调整")
 _APPLICATION_END = re.compile(
-    r"截止|补报|(?:停止|终止|暂停)受理|受理申请[^，。]{0,48}结束|(?:申请|申报|受理)(?:时间|日期)?"
-    r"(?:截至|期限|时限|受理时间|时间延|至|延长至)|受理申请至"
+    r"截止|补报|(?:停止|终止|暂停|不再)受理|受理申请[^，。]{0,48}结束|(?:申请|申报|受理)(?:时间|日期)?"
+    r"(?:截至|期限|时限|受理时间|时间延|至|延长至)|受理申请至|(?:申请|申报)时间另见"
 )
 _OTHER_DATE = re.compile(r"培训|交付|说明会|审核|下载|拨付|验收|公示|评审|施工|项目完成")
 _CHANGE = re.compile(
@@ -318,7 +318,7 @@ def _field(clause: str, money: bool) -> _Subject | None:
     else:
         if _OTHER_DATE.search(clause):
             return None
-        match = _APPLICATION_END.search(clause) or re.search(r"(?:申请|申报)时间另见", clause)
+        match = _APPLICATION_END.search(clause)
     if match is None:
         return None
     unit = _UNIT.search(clause) if money else None
@@ -354,7 +354,12 @@ _SPECIFIC = re.compile(
     r"补[助贴]标准|补[助贴]金额|奖补标准|资助标准|申请期限|申报期限|截止(?:日期|时间|日)?"
 )
 _INCIDENTAL = re.compile(r"解读|宣传|培训|说明会|咨询|下载|印制|公示|问答|审核")
-_UNCHANGED = re.compile(r"不变|保持原|维持原|沿用原|按原")
+# A reference to the prior standard is not enough. It may be the base of
+# a multiplier or a percentage change. Require a complete preservation clause.
+_UNCHANGED = re.compile(
+    r"(?:照旧|维持现状|不作改变|(?:保持|维持|沿用|按照?)"
+    r"(?:原|现行)(?:补助|补贴)?(?:标准|数额|规定|安排|日期|期限|时间|金额)(?:执行|发放)?)$"
+)
 _LATE = re.compile(r"逾期(?:申报|申请)的$")
 _DEDUCTION = re.compile(r"(?:扣减|扣除|减发)")
 
@@ -372,7 +377,10 @@ def _unresolved(clause: str, money: bool) -> bool:
     topic = _SPECIFIC.search(clause)
     if topic:
         return bool(clause[topic.end() :].strip("：:的"))
-    return not money and bool(re.search(r"停止受理|另见|补报", clause))
+    if money:
+        # Per-unit terms may be expressed in fractions of the old amount.
+        return bool(_UNIT.search(clause) and _STANDARD.search(clause))
+    return bool(_APPLICATION_END.search(clause))
 
 
 def _values(clause: str, money: bool) -> tuple[Decimal | tuple[int, int, int], ...]:

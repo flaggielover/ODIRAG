@@ -203,3 +203,37 @@ def test_shorter_timing_alias_requires_a_bound_event(label, reference):
             assert not revised_fact(
                 subject + suffix, [fact], [notice(reference, "关于调整实施时间的通知")]
             )
+
+
+@pytest.mark.parametrize(
+    "body,money,time",
+    [
+        ("每艘发放标准已重新核定。", True, False),
+        ("每艘补贴按原数额的1.6倍发放。", True, False),
+        ("每艘补助标准按原标准的八成执行。", True, False),
+        ("每艘补助标准按原标准增加一成。", True, False),
+        ("每艘补贴按原标准上浮50%。", True, False),
+        ("每艘补助标准按原标准执行。", False, False),
+        ("每艘补助标准照旧。", False, False),
+        ("每艘补助标准维持现状。", False, False),
+        ("每艘补助标准不作改变。", False, False),
+        ("按照现行补助标准执行。", False, False),
+        ("每艘补助标准仍按原数额发放。", False, False),
+        ("每艘补助标准仍按现行规定执行。", False, False),
+        ("每艘补助标准沿用原标准。", False, False),
+        ("每艘补助标准照旧，培训经费改为8万元。", False, False),
+        ("申请期限仍按现行规定执行。", False, False),
+        ("申请截止时间照旧。", False, False),
+        ("申请截止日期维持原安排。", False, False),
+        ("本轮申请受理至三月十五日。", False, True),
+        ("自即日起暂停受理申报。", False, True),
+        ("本年度不再受理申请。", False, True),
+        ("申请受理截止日期以官网为准。", False, True),
+        ("每艘补助标准照旧，现调整为8万元。", True, False),
+        ("申请截止时间照旧，现延至2024年9月30日。", False, True),
+        ("每艘补助标准照旧，另每户补助8万元。", False, False),
+        ("申请延长至2024年9月30日的申请未获批准。", False, False),
+    ],
+)
+def test_unchanged_requires_a_complete_predicate(body, money, time):
+    check([notice(NAME + body)], money, time)
