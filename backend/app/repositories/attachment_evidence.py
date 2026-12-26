@@ -51,6 +51,7 @@ class AttachmentEvidence:
                 Chunk.page_number,
                 Chunk.content,
                 Source.official_status,
+                Source.name,
             )
             .select_from(Chunk)
             .join(Document, Document.id == Chunk.document_id)
@@ -78,7 +79,7 @@ class AttachmentEvidence:
             if hit.chunk_id not in ids:
                 return True
             metadata = hit.metadata
-            return current.get(hit.chunk_id) == (
+            expected = (
                 hit.document_id,
                 metadata.get("document_version"),
                 metadata.get("attachment_id"),
@@ -86,6 +87,12 @@ class AttachmentEvidence:
                 hit.content,
                 metadata.get("official_status"),
             )
+            # A source can be renamed without a document version change. Older
+            # hits that do not carry a name cannot replay a cached source label.
+            row = current.get(hit.chunk_id, ())
+            if "source_name" in metadata:
+                return row == (*expected, metadata["source_name"])
+            return row[: len(expected)] == expected
 
         left = [hit for hit in lexical if eligible(hit)]
         right = [hit for hit in dense if eligible(hit)]

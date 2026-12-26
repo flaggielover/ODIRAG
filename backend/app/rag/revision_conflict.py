@@ -1,0 +1,544 @@
+"""Veto superseded evidence, without selecting a replacement or resolving history."""
+
+from __future__ import annotations
+
+import re
+from collections import Counter
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass, replace
+from datetime import date
+from decimal import Decimal
+
+from app.policy_intelligence.identity import (
+    NumberMention,
+    document_number_key,
+    document_number_mentions,
+)
+from app.rag.timing import Timing, TimingKind, policy_timing, timing_conflict
+from app.retrieval.models import RetrievalHit
+
+_AMOUNT = re.compile(r"金额|补助标准|补贴标准|多少钱|多少万?元")
+_LIMIT = re.compile(r"截止|截至|申请期限|申报期限")
+_HISTORY = re.compile(r"(?:调整|变更|修订|修改)前")
+_OTHER_TOPIC = re.compile(r"申请|受理|申报|培训|项目|对象|范围|条件|资格|材料|部门")
+_MONEY = re.compile(r"(\d{1,16}(?:\.\d+)?)(亿|万|千)?元")
+_SCALE = {"亿": 100000000, "万": 10000, "千": 1000, None: 1}
+_DATE = re.compile(r"(\d{4})[年./-](\d{1,2})[月./-](\d{1,2})日?")
+_ARTICLE = re.compile(r"第[一二三四五六七八九十百零〇0-9]+条")
+_UNIT = re.compile(r"每(?:艘|户|人|台|家|辆|亩|吨|年|次|项|个)")
+_PROGRAM = re.compile(r"(?:培训|交通|住宿|伙食|保险|维修|安置)(?=费?(?:补助|补贴|奖补|资助|标准))")
+_STANDARD = re.compile(r"补[助贴]|奖[励补]|资助|金额|标准")
+_OTHER_ACCOUNT = re.compile(
+    r"总[额计]|合计|累计|共计|预算|经费|费用|罚款|违约金|管理费|资金(?!标准|金额)"
+)
+_OTHER_TERM = re.compile(r"申请|申报|受理|材料|资格|范围|条件|对象|期限|日期|时间")
+_DRAFT = re.compile(r"草案|征求意见稿|建议稿|拟稿|拟修改|拟调整")
+_APPLICATION_END = re.compile(
+    r"截止|(?:申请|申报|受理)(?:时间|日期)?"
+    r"(?:截至|期限|时限|受理时间|时间延|至|延长至)|受理申请至"
+)
+_OTHER_DATE = re.compile(r"培训|交付|说明会|审核|下载|拨付|验收|公示|评审|施工|项目完成")
+_CHANGE = re.compile(
+    r"调[整高低]|变更|更正|修[订改]|提高|上调|下调|降低|改为|延[长期至后]|提前|顺延|推迟|另行"
+)
+_BASIS = re.compile(r"(?:根据|依据|参照|按照|依照)$")
+_UNASSERTED = re.compile(
+    r"拟|建议|草案|征求意见|不属实|不实|谣言|误传|失实|不变|并非|并未|不予|暂不|"
+    r"是否|未获(?:批准|通过)|尚无定论|没有定论|(?:未|不)(?:作|予以)?(?:调整|变更|修改|提高|延长)"
+)
+_RETRACTION = re.compile(
+    r"(?:(?:该|此|这一|上述|以上)?(?:说法|消息|传言|表述|信息))?(?:并)?"
+    r"(?:不属实|失实|不实|(?:系|是|纯属)(?:谣言|误传))"
+)
+_CONNECTIVE = re.compile(r"(?:经(?:研究|审议|讨论)(?:决定|同意)?|决定|现决定)")
+_ADVERBIAL = re.compile(r"(?:现|后|再|已|将|决定|统一|一律|现决定|现将|由|从|自)?")
+_TITLES = re.compile(r"《([^《》]+)》")
+_CLAUSE = re.compile(r"[，,（()）]|并且|且|但是|但|同时|并(?=保持|维持)")
+_HEADING = re.compile(r"(?:修订|修改|调整|变更)(?:如下|情况)?[：:]?$")
+
+
+def _published(hit: RetrievalHit) -> date | None:
+    try:
+        return date.fromisoformat(str(hit.metadata.get("publish_date"))[:10])
+    except ValueError:
+        return None
+
+
+def _relevant(fact: RetrievalHit, notice: RetrievalHit) -> bool:
+    if notice.document_id == fact.document_id:
+        return False
+    old, new = _published(fact), _published(notice)
+    return old is None or new is None or old <= new
+
+
+def _notices(fact: RetrievalHit, context: Sequence[RetrievalHit]) -> Iterator[RetrievalHit]:
+    """Recover contiguous cuts only from a single, unambiguous source/version."""
+    groups: dict[tuple[object, ...], dict[int, list[RetrievalHit]]] = {}
+    for hit in context:
+        if not _relevant(fact, hit):
+            continue
+        index = hit.metadata.get("chunk_index")
+        if type(index) is not int or index < 0:
+            yield hit
+            continue
+        key = (
+            hit.document_id,
+            hit.title,
+            _published(hit),
+            hit.metadata.get("document_version"),
+            hit.metadata.get("attachment_id"),
+        )
+        groups.setdefault(key, {}).setdefault(index, []).append(hit)
+    for positions in groups.values():
+        yield from _contiguous(positions)
+
+
+def _contiguous(positions: dict[int, list[RetrievalHit]]) -> Iterator[RetrievalHit]:
+    run: list[RetrievalHit] = []
+    previous = -1
+    for index, parts in sorted(positions.items()):
+        if run and (index != previous + 1 or len(parts) != 1):
+            yield replace(run[0], content="".join(h.content for h in run))
+            run.clear()
+        if len(parts) == 1:
+            run.extend(parts)
+        else:
+            yield from parts
+        previous = index
+    if run:
+        yield replace(run[0], content="".join(h.content for h in run))
+
+
+def _owns_heading(heading: str, title: str) -> bool:
+    names = _TITLES.findall(heading)
+    return bool(
+        (names == [title] if names else title in heading)
+        and _CHANGE.search(heading.replace(title, ""))
+    )
+
+
+def _bind(clause: str, title: str, owner: bool) -> tuple[bool, str]:
+    """An explicit reference supersedes title/section ownership, even if foreign."""
+    if title not in clause:
+        return owner and "《" not in clause, clause
+    before, _, rest = clause.partition(title)
+    if before.endswith("《") and not rest.startswith("》"):
+        return False, ""
+    if "《" in before.removesuffix("《") or _UNASSERTED.search(before):
+        return False, ""
+    body = rest.removeprefix("》").partition("《")[0]
+    if _BASIS.search(before.removesuffix("《")) and not _HEADING.fullmatch(body):
+        return False, ""
+    return True, body
+
+
+def _parts(sentence: str) -> Iterator[str]:
+    """Parenthesis and comma boundaries inside a quoted title are literal."""
+    start = 0
+    for boundary in re.finditer(rf"{_TITLES.pattern}|{_CLAUSE.pattern}", sentence):
+        if boundary[0].startswith("《"):
+            continue
+        if boundary.start() > start:
+            yield sentence[start : boundary.start()]
+        start = boundary.end()
+    if start < len(sentence):
+        yield sentence[start:]
+
+
+def _sentences(content: str) -> Iterator[str]:
+    """An adjacent bare predicate may complete the previous sentence's subject."""
+    run: list[str] = []
+    for sentence in re.split(r"[。；;！？]", "".join(content.split())):
+        first = next(_parts(sentence), "")
+        if run and not _continuation(first):
+            yield "，".join(run)
+            run = []
+        run.append(sentence)
+    if run:
+        yield "，".join(run)
+
+
+_REVISION_FRAME = re.compile(r"(?:现将|决定将|现对|修改|更正|调整)")
+_ANNOTATED_TITLE = re.compile(r"《([^《》]+)》\s*$")
+
+
+def _reference_start(ref: NumberMention, key: str) -> tuple[int, bool]:
+    if ref.key == key:
+        return ref.start, True
+    # The query parser can include a leading revision verb in the issuer.
+    # Strip only a complete action, never search for a suffix of an issuer.
+    frame = _REVISION_FRAME.match(ref.raw)
+    if ref.key and frame and document_number_key(ref.raw[frame.end() :]) == key:
+        return ref.start + frame.end(), True
+    return ref.start, False
+
+
+def _owners(text: str, title: str, key: str | None) -> str:
+    """Resolve references only in a private view used for conflict detection."""
+    if not key:
+        return text
+    parts: list[str] = []
+    cursor = 0
+    for ref in document_number_mentions(text):
+        start, same = _reference_start(ref, key)
+        end = ref.end
+        # Preserve '依据' / negation immediately outside the parentheses.
+        if start and (text[start - 1], text[end : end + 1]) in (
+            ("（", "）"),
+            ("(", ")"),
+            ("《", "》"),
+        ):
+            start -= 1
+            end += 1
+        prefix = text[cursor:start]
+        if named := _ANNOTATED_TITLE.search(prefix):
+            same = same and "".join(named[1].split()) == title
+            prefix = prefix[: named.start()]
+        parts.extend((prefix, f"《{title if same else ref.raw}》"))
+        cursor = end
+    parts.append(text[cursor:])
+    return "".join(parts)
+
+
+def _sections(hit: RetrievalHit, title: str, key: str | None) -> Iterator[list[str]]:
+    """Inherit a revision heading, never a passing reference across sentences."""
+    heading = "".join(_owners(hit.title, title, key).split())
+    if _DRAFT.search(heading.replace(title, "")):
+        return
+    owner = hit.metadata.get("attachment_id") is None and _owns_heading(heading, title)
+    carry = False
+    for sentence in _sentences(_owners(hit.content, title, key)):
+        active = owner or carry
+        carry = False
+        section: list[str] = []
+        for clause in _parts(sentence):
+            active, body = _bind(clause, title, active)
+            if "《" in clause or title in clause:
+                yield section
+                section = []
+                owner &= active
+                carry = active and bool(_HEADING.search(body)) and not _UNASSERTED.search(body)
+            if active:
+                section.append(body)
+            if "《" in body or clause.count("《") > 1:
+                active = owner = carry = False
+        yield section
+
+
+def _continuation(clause: str) -> bool:
+    if clause.startswith("现为"):
+        return True
+    if not (change := _CHANGE.search(clause)):
+        return False
+    prefix = _DATE.sub("", clause[: change.start()], count=1)
+    return bool(_ADVERBIAL.fullmatch(prefix))
+
+
+def _disbursement(clause: str) -> bool:
+    # Reporting an expenditure does not set a per-recipient allowance.
+    return "发放" in clause and "标准" not in clause and not _UNIT.search(clause)
+
+
+@dataclass(frozen=True)
+class _Subject:
+    unit: str
+    program: str
+
+
+def _field(clause: str, money: bool) -> _Subject | None:
+    if money:
+        if _OTHER_ACCOUNT.search(clause) or _disbursement(clause):
+            return None
+        if _OTHER_TERM.search(clause) and not _MONEY.search(clause):
+            return None
+        match = _STANDARD.search(clause)
+    else:
+        if _OTHER_DATE.search(clause):
+            return None
+        match = _APPLICATION_END.search(clause)
+    if match is None:
+        return None
+    unit = _UNIT.search(clause) if money else None
+    program = _PROGRAM.search(clause) if money else None
+    return _Subject(unit[0] if unit else "", program[0] if program else "")
+
+
+@dataclass(frozen=True)
+class _Claim:
+    values: tuple[Decimal | tuple[int, int, int], ...]
+    article: str
+    subject: _Subject | None
+
+    def conflicts(self, original: _Claim, title: str) -> bool:
+        if self.subject and original.subject:
+            # A named auxiliary allowance may share the same currency and rate.
+            program = self.subject.program
+            if program and program != original.subject.program and program not in title:
+                return False
+            unit = self.subject.unit
+            if unit and original.subject.unit and unit != original.subject.unit:
+                return False
+        else:
+            # An unlabelled textual substitution must replace this very value.
+            if self.article and original.article and self.article != original.article:
+                return False
+            if len(self.values) != 2 or self.values[0] not in original.values:
+                return False
+        return not self.values or set(original.values) != {self.values[-1]}
+
+
+def _extract(clause: str, money: bool, field: _Subject | None) -> _Claim | None:
+    values: tuple[Decimal | tuple[int, int, int], ...]
+    if money:
+        values = tuple(Decimal(m[1]) * _SCALE[m[2]] for m in _MONEY.finditer(clause))
+    else:
+        values = tuple((int(m[1]), int(m[2]), int(m[3])) for m in _DATE.finditer(clause))
+    article = _ARTICLE.search(clause)
+    replacement = (
+        article
+        and len(values) == 2
+        and _CHANGE.search(clause)
+        and not (_OTHER_ACCOUNT if money else _OTHER_DATE).search(clause)
+    )
+    if not (field or replacement) or not (values or _CHANGE.search(clause)):
+        return None
+    return _Claim(values, article[0] if article else "", field)
+
+
+def _claims(parts: list[str], money: bool) -> Iterator[_Claim]:
+    """A bare predicate may inherit a field but never the preceding value."""
+    field: _Subject | None = None
+    for i, part in enumerate(parts):
+        following = parts[i + 1] if i + 1 < len(parts) else ""
+        if _UNASSERTED.search(part) or _RETRACTION.fullmatch(following):
+            # A denial may be followed by a correction. Retain only the named
+            # field for a new affirmative predicate, never its denied value.
+            field = _field(part, money) if "不变" in part else None
+            continue
+        if _CONNECTIVE.fullmatch(part):
+            continue
+        explicit = _field(part, money)
+        field = explicit or (field if _continuation(part) else None)
+        if claim := _extract(part, money, field):
+            yield claim
+
+
+def _contradicts(
+    fact: RetrievalHit, title: str, money: bool, context: Sequence[RetrievalHit]
+) -> bool:
+    source = "".join(fact.content.split())
+    originals = [
+        claim
+        for sentence in re.split(r"[。；;！？]", source)
+        for claim in _claims(_CLAUSE.split(sentence), money)
+        if claim.subject and claim.values
+    ]
+    if not originals:
+        return False
+    key = document_number_key(fact.metadata.get("document_number"))
+    return any(
+        update.conflicts(original, title)
+        for notice in _notices(fact, context)
+        for section in _sections(notice, title, key)
+        for update in _claims(section, money)
+        for original in originals
+    )
+
+
+_DATE_SUBSTITUTION = re.compile(
+    r"(?:的)?(?P<article>第[一二三四五六七八九十百零〇0-9]+条)(?:中|所列)?的?"
+    rf"[“‘'\x22]?(?P<old>{_DATE.pattern})[”’'\x22]?(?:更正|改|修改|调整|变更|应)为"
+    rf"[“‘'\x22]?(?P<new>{_DATE.pattern})[”’'\x22]?"
+)
+_EVENT_FIELD = r"(?:施行|生效|实施|执行|实行)(?:时间|日期)"
+_DATE_ACTION = rf"(?:将)?(?:调整|延期|延后|更改|改|推迟|变更)(?:为|至){_DATE.pattern}"
+_DENIED_EVENT = re.compile(
+    rf"(?:@{_EVENT_FIELD}{_DATE_ACTION}(?:的|，|,)?{_RETRACTION.pattern}"
+    rf"|(?:关于)?将@{_EVENT_FIELD}{_DATE_ACTION}的申请未获批准"
+    rf"|(?:决定)?不(?:调整|变更)@{_EVENT_FIELD})"
+)
+
+
+def _iso(value: str) -> str:
+    match = _DATE.fullmatch(value)
+    if not match:
+        return ""
+    try:
+        return date(int(match[1]), int(match[2]), int(match[3])).isoformat()
+    except ValueError:
+        return ""
+
+
+def _replaces_date(parts: list[str], article: str, old: str) -> bool:
+    for index, part in enumerate(parts):
+        change = _DATE_SUBSTITUTION.fullmatch(part)
+        if not change or change["article"] != article:
+            continue
+        if index + 1 < len(parts) and _RETRACTION.fullmatch(parts[index + 1]):
+            continue
+        if _iso(change["old"]) == old and _iso(change["new"]) != old:
+            return True
+    return False
+
+
+def _date_correction(
+    fact: RetrievalHit, title: str, timing: Timing, context: Sequence[RetrievalHit]
+) -> bool:
+    """A literal date substitution needs both the article and the actual start date."""
+    if timing.kind != TimingKind.ABSOLUTE or not timing.quote:
+        return False
+    prefix, quote, _ = "".join(fact.content.split()).partition(timing.quote)
+    articles = _ARTICLE.findall(prefix)
+    if not quote or not articles:
+        return False
+    key = document_number_key(fact.metadata.get("document_number"))
+    return any(
+        _replaces_date(parts, articles[-1], timing.values[0])
+        for notice in _notices(fact, context)
+        for parts in _sections(notice, title, key)
+    )
+
+
+def _single_denial(hit: RetrievalHit, title: str) -> bool:
+    """Only discount a complete, unambiguous denial in the additional veto."""
+    if hit.metadata.get("attachment_id") is not None:
+        return False
+    if _DATE.search(hit.title) or _CHANGE.search(hit.title) or "《" in hit.title:
+        return False
+    body = "".join(hit.content.split()).removesuffix("。")
+    name = f"《{title}》"
+    return name in body and bool(_DENIED_EVENT.fullmatch(body.replace(name, "@")))
+
+
+def _commencement_conflict(
+    fact: RetrievalHit, title: str, timing: Timing, context: Sequence[RetrievalHit]
+) -> bool:
+    if _date_correction(fact, title, timing, context):
+        return True
+    # A denial of one claim cannot undo a separate change. Retain all
+    # ambiguous evidence and multi-part notices for the existing resolver.
+    counts = Counter(hit.document_id for hit in context)
+    relevant = [
+        hit
+        for hit in context
+        if hit.document_id == fact.document_id
+        or counts[hit.document_id] != 1
+        or not _single_denial(hit, title)
+    ]
+    return timing_conflict([fact], relevant)
+
+
+def _veto(question: str, title: str, fact: RetrievalHit, context: Sequence[RetrievalHit]) -> bool:
+    money = bool(_AMOUNT.search(question))
+    if money or _LIMIT.search(question):
+        if _HISTORY.search(question):
+            return False
+        return _contradicts(fact, title, money, context)
+    if _OTHER_TOPIC.search(question):
+        return False
+    timing = policy_timing(fact)
+    return timing.supported and _commencement_conflict(fact, title, timing, context)
+
+
+def _query_name(text: str, title: str) -> str | None:
+    """An omitted region may trigger a veto, never establish notice identity."""
+    if len(title) < 3:
+        return None
+    if title in text:
+        return title
+    # Do not match a shared suffix inside a different jurisdiction's name.
+    local = re.sub(r"^[一-鿿]{1,6}?[省市县区]", "", title)
+    if local == title or len(local) < 6:
+        return None
+    prefix, found, _ = text.partition(local)
+    if found and (not prefix or prefix.endswith(("《", "，", ",", "发布的"))):
+        return local
+    return None
+
+
+_PUBLISHED_BEFORE_OR_AFTER = re.compile(r"^20\d{2}年?(?:以前|之前|以后|之后)发布的")
+
+
+def _display_name(hit: RetrievalHit) -> str:
+    """Read a heading for vetoes only. Never grant evidence or infer an issuer."""
+    raw = hit.title.strip()
+    # An edge annotation can disambiguate the displayed name, but the only
+    # key allowed to bind another notice remains the original metadata key.
+    refs = document_number_mentions(raw) if "号" in raw else []
+    if len(refs) == 1 and refs[0].key:
+        before, after = raw[: refs[0].start].strip(), raw[refs[0].end :].strip()
+        if not before and _TITLES.fullmatch(after):
+            raw = after
+        elif before and (before[-1], after) in (("（", "）"), ("(", ")")):
+            raw = before[:-1]
+    return "".join(raw.split()).strip("《》")
+
+
+def _number_subject(aspect: str) -> NumberMention | None:
+    """Require one full identifier at the subject boundary, before whitespace folding."""
+    if "《" in aspect or "号" not in aspect:
+        return None
+    text = _PUBLISHED_BEFORE_OR_AFTER.sub("", aspect.strip())
+    refs = document_number_mentions(text)
+    if len(refs) != 1 or not refs[0].key:
+        return None
+    ref = refs[0]
+    if text[: ref.start].strip() not in ("", "文件（", "文件(", "（", "("):
+        return None
+    return ref
+
+
+def direct_sources(aspect: str, hits: Sequence[RetrievalHit]) -> Sequence[RetrievalHit]:
+    """A document mentioned in the body cannot supply the numbered instrument's facts."""
+    if not (_AMOUNT.search(aspect) or _LIMIT.search(aspect)):
+        return hits
+    ref = _number_subject(aspect)
+    if ref:
+        return tuple(
+            h for h in hits if document_number_key(h.metadata.get("document_number")) == ref.key
+        )
+    # The normal subject pool may still contain other notices when the
+    # catalogue displays the policy name with its number attached.
+    text = "".join(aspect.split())
+    owners = [
+        h for h in hits if (title := _display_name(h)) and text.startswith((title, f"《{title}》"))
+    ]
+    if len({h.document_id for h in owners}) != 1:
+        return hits
+    first = owners[0]
+    if not document_number_key(first.metadata.get("document_number")):
+        return hits
+    if _display_name(first) == "".join(first.title.split()):
+        return hits
+    return tuple(h for h in hits if h.document_id == first.document_id)
+
+
+def _subject_name(
+    text: str, title: str, hit: RetrievalHit, ref: NumberMention | None
+) -> str | None:
+    if name := _query_name(text, title):
+        return name
+    if ref and ref.key == document_number_key(hit.metadata.get("document_number")):
+        return "".join(ref.raw.split())
+    return None
+
+
+def revised_fact(
+    aspect: str, hits: Sequence[RetrievalHit], context: Sequence[RetrievalHit]
+) -> bool:
+    text = "".join(aspect.split())
+    ref = _number_subject(aspect)
+    # An unresolved alias can leave the positive evidence pool empty. Diagnose
+    # a real conflict before returning "missing", without promoting any of
+    # those contextual hits into evidence for generation.
+    for hit in hits or context:
+        title = _display_name(hit)
+        name = _subject_name(text, title, hit, ref)
+        if not name or not title:
+            continue
+        if not hits and name == title:
+            continue
+        question = text.replace(f"《{name}》", "").replace(name, "").strip("，,")
+        if _veto(question, title, hit, context):
+            return True
+    return False

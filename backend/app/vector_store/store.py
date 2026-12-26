@@ -380,7 +380,10 @@ def _cosine(left: list[float], right: list[float]) -> float:
 
 def _matches(payload: dict[str, Any], filters: dict[str, Any]) -> bool:
     for key, expected in filters.items():
-        if key.endswith("_gte"):
+        if key == "_publication_ids":
+            if payload.get("document_id") not in expected:
+                return False
+        elif key.endswith("_gte"):
             if payload.get(key[:-4]) is None or str(payload[key[:-4]]) < str(expected):
                 return False
         elif key.endswith("_lte"):
@@ -405,7 +408,13 @@ def _qdrant_filter(models: Any, filters: dict[str, Any]) -> Any | None:
     conditions = []
     ranges: dict[str, dict[str, Any]] = {}
     for key, expected in filters.items():
-        if key.endswith(("_gte", "_lte")):
+        if key == "_publication_ids":
+            conditions.append(
+                models.FieldCondition(
+                    key="document_id", match=models.MatchAny(any=sorted(expected))
+                )
+            )
+        elif key.endswith(("_gte", "_lte")):
             field_name, bound = key.rsplit("_", 1)
             ranges.setdefault(field_name, {})[bound] = expected
         else:

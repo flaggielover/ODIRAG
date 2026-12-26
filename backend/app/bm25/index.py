@@ -15,6 +15,7 @@ import numpy as np
 from numpy.typing import NDArray
 from rank_bm25 import BM25Okapi
 
+from app.bm25.publication import PublicationIndex, PublicationScope
 from app.corpus.manifest import ChunkEntry, CorpusManifest, EmbeddingSpec, content_sha256
 from app.retrieval.models import RetrievalHit
 
@@ -93,6 +94,7 @@ class _PostingsScorer:
 class BM25Index:
     def __init__(self) -> None:
         self._documents: list[BM25Document] = []
+        self._titles = PublicationIndex()
         self._scorer: _PostingsScorer | None = None
         self._chunk_order: NDArray[np.intp] = np.empty(0, dtype=np.intp)
         self._content_hashes: dict[str, str] = {}
@@ -159,6 +161,7 @@ class BM25Index:
         ranks[sorted(range(len(documents)), key=lambda index: documents[index].chunk_id)] = (
             np.arange(len(documents), dtype=np.intp)
         )
+        self._titles = PublicationIndex(documents)
         self._documents = documents
         self._chunk_order = ranks
         self._scorer = scorer
@@ -167,6 +170,13 @@ class BM25Index:
             document.chunk_id: content_sha256(document.content) for document in self._documents
         }
         self._retrieval_fingerprint = None
+
+    def mentions_title(self, query: str) -> bool:
+        """Whether the most specific matching name identifies a single document."""
+        return self._titles.unique(query)
+
+    def publication_scope(self, query: str, bounds: dict[str, str]) -> PublicationScope | None:
+        return self._titles.scope(query, bounds)
 
     def content_hash(self, chunk_id: str) -> str | None:
         return self._content_hashes.get(chunk_id)
@@ -282,7 +292,12 @@ class BM25Index:
         candidates, scores = scorer.score(_tokenize(query))
         if filters:
             keep = np.fromiter(
-                (_matches(self._documents[index].metadata, filters) for index in candidates),
+                (
+                    _matches(
+                        self._documents[index].metadata, filters, self._documents[index].document_id
+                    )
+                    for index in candidates
+                ),
                 dtype=bool,
                 count=len(candidates),
             )
@@ -317,9 +332,14 @@ def _tokenize(text: str) -> list[str]:
     return [token.lower() for token in re.findall(r"[A-Za-z0-9]+|[\u4e00-\u9fff]", text)]
 
 
-def _matches(metadata: dict[str, Any], filters: dict[str, Any]) -> bool:
+def _matches(
+    metadata: dict[str, Any], filters: dict[str, Any], document_id: str | None = None
+) -> bool:
     for key, expected in filters.items():
-        if key.endswith("_gte"):
+        if key == "_publication_ids":
+            if document_id not in expected:
+                return False
+        elif key.endswith("_gte"):
             if metadata.get(key[:-4]) is None or str(metadata[key[:-4]]) < str(expected):
                 return False
         elif key.endswith("_lte"):

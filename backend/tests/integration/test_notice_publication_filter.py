@@ -1,0 +1,568 @@
+"""Publication metadata must not hide notices affecting the named policy."""
+
+from datetime import date
+
+import pytest
+
+from app.models import Document, Source
+from app.retrieval.analysis import RetrievalQueryAnalyzer
+
+TITLE = "甲市老旧渔船更新补助办法"
+OLD = "2024年1月1日"
+
+
+@pytest.mark.parametrize("year", ["2024", "2024年"])
+@pytest.mark.parametrize(
+    "question",
+    [
+        "之前发布的《{}》自什么时候起施行？",
+        "以前发布的《{}》施行日期是哪天？",
+        "之前发布的《{}》何时施行？",
+    ],
+)
+@pytest.mark.parametrize(
+    "change",
+    [
+        "延期至2024年7月1日施行",
+        "推迟至2024年7月1日施行",
+        "的施行日期调整为2024年7月1日",
+        "自即日起废止",
+    ],
+)
+async def test_later_notice_prevents_obsolete_answer(
+    app, client, auth_headers, year, question, change
+):
+    async with app.state.database.session_factory() as session:
+        source = Source(
+            source_key="notices",
+            name="市政府",
+            domain="example.gov",
+            homepage_url="https://example.gov",
+        )
+        for i, (name, when, body) in enumerate(
+            [
+                (TITLE, date(2023, 12, 1), f"本办法自{OLD}起施行。"),
+                ("关于调整有关工作的通知", date(2024, 3, 1), f"《{TITLE}》{change}。"),
+            ]
+        ):
+            doc = Document(
+                document_id=f"record-{i}",
+                title=name,
+                source=source,
+                content=body,
+                source_url=f"https://example.gov/{i}",
+                publish_date=when,
+                final_status="approved",
+            )
+            session.add(doc)
+            await session.commit()
+            response = await client.post(f"/api/documents/{doc.id}/reindex", headers=auth_headers)
+            response.raise_for_status()
+    query = year + question.format(TITLE)
+    response = await client.post("/api/chat", headers=auth_headers, json={"query": query})
+    response.raise_for_status()
+    result = response.json()
+    assert result["refusal"] and OLD not in result["answer"] and not result["citations"], result[
+        "answer"
+    ]
+    assert "conflicting_evidence" in result["refusal_reasons"]
+    trace = (
+        await client.get("/api/chat/traces/" + result["trace_id"], headers=auth_headers)
+    ).json()
+    for channel in ("bm25_results_json", "vector_results_json"):
+        assert {h["document_id"] for h in trace[channel]} == {"record-0", "record-1"}
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "不要2024年以后发布的文件",
+        "排除2024之前发布的办法",
+        "《2020年之前发布的文件清理目录》",
+        "2020年之前发布的《甲办法》有没有被2024年以后发布的公告废止",
+        "2020年之前发布的政策和2024年以后发布的通知",
+        "2022年之前发布的政策还有效吗",
+        "2022年前发布的政策是否失效",
+        "2020年之前发布的文件在2026年以后发布的公告中是否被撤销",
+    ],
+)
+def test_no_inferred_year_restriction_on_ambiguous_queries(query):
+    explicit = {"publish_date_gte": "2018-05-01"}
+    result = RetrievalQueryAnalyzer().analyze(query, explicit)
+    assert result.inferred_filters == {}
+    assert result.applied_filters == explicit
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "2021年以后发布的政策和2024年之前发布的通知",
+        "2021年以后发布的限额和2024年之前发布的通知",
+        "2021年之前发布的政策，限2024年以后发布的文件",
+        "2021年之后发布的和2023年之后发布的文件",
+    ],
+)
+def test_distinct_or_impossible_windows_are_not_combined(query):
+    assert not RetrievalQueryAnalyzer().analyze(query).inferred_filters
+
+
+@pytest.mark.parametrize(
+    "template", ["{t}（{b}发布的）", "{b}发布的，{t}", "{b}发布的文件里，{t}", "{t}是{b}发布的，"]
+)
+async def test_unquoted_policy(app, client, auth_headers, template):
+    async with app.state.database.session_factory() as session:
+        source = Source(
+            source_key="notices",
+            name="市政府",
+            domain="example.gov",
+            homepage_url="https://example.gov",
+        )
+        for i, (name, when, body) in enumerate(
+            [
+                (TITLE, date(2023, 12, 1), f"本办法自{OLD}起执行。"),
+                (
+                    "关于调整有关工作的通知",
+                    date(2024, 3, 1),
+                    f"《{TITLE}》延期至2024年7月1日起执行。",
+                ),
+            ]
+        ):
+            doc = Document(
+                document_id=f"record-{i}",
+                title=name,
+                source=source,
+                content=body,
+                source_url=f"https://example.gov/{i}",
+                publish_date=when,
+                final_status="approved",
+            )
+            session.add(doc)
+            await session.commit()
+            response = await client.post(f"/api/documents/{doc.id}/reindex", headers=auth_headers)
+            response.raise_for_status()
+    for boundary in ("2024年之前", "2024年以前", "2024之前", "2024以前"):
+        for phrase in ("什么时候开始执行", "从哪天起实行", "何时执行"):
+            query = template.format(b=boundary, t=TITLE) + phrase + "？"
+            response = await client.post("/api/chat", headers=auth_headers, json={"query": query})
+            response.raise_for_status()
+            result = response.json()
+            assert (
+                result["refusal"] and OLD not in result["answer"] and not result["citations"]
+            ), result["answer"]
+            assert "conflicting_evidence" in result["refusal_reasons"]
+            trace = (
+                await client.get("/api/chat/traces/" + result["trace_id"], headers=auth_headers)
+            ).json()
+            for channel in ("bm25_results_json", "vector_results_json"):
+                assert {h["document_id"] for h in trace[channel]} == {"record-0", "record-1"}
+
+
+def test_title_matching_tracks_current_snapshot_and_keeps_explicit_filters(tmp_path):
+    from app.bm25 import BM25Document, BM25Index
+
+    index = BM25Index()
+    query = f"2024年之前发布的{TITLE}从哪天算起？"
+    analyzer = RetrievalQueryAnalyzer(index.mentions_title)
+    inferred = {"publish_date_lte": "2023-12-31"}
+    assert analyzer.analyze(query).applied_filters == inferred
+    index.rebuild([BM25Document("c", "d", "《" + TITLE + "》", "正文", "https://example.gov", {})])
+    assert analyzer.analyze(query).applied_filters == {}
+    assert analyzer.analyze(query, inferred).applied_filters == inferred
+    assert analyzer.analyze("2024年之前发布的老旧渔船政策").applied_filters == inferred
+    snapshot = tmp_path / "index.json"
+    index.save(snapshot)
+    assert BM25Index.load(snapshot).mentions_title(query.replace("老旧", "老 旧"))
+    index.rebuild([])
+    assert analyzer.analyze(query).applied_filters == inferred
+
+
+@pytest.mark.parametrize(
+    "indexed,asked",
+    [
+        (f"关于印发《{TITLE}》的通知", TITLE),
+        (TITLE + "（试行）", TITLE),
+        (TITLE, TITLE.removeprefix("甲市")),
+        (f"关于印发《{TITLE}（试行）》的通知", TITLE.removeprefix("甲市")),
+    ],
+)
+def test_named_instruments_preserve_notice_recall(indexed, asked):
+    from app.bm25 import BM25Document, BM25Index
+
+    index = BM25Index()
+    index.rebuild([BM25Document("c", "d", indexed, "正文", "https://example.gov", {})])
+    analyzer = RetrievalQueryAnalyzer(index.mentions_title)
+    for phrasing in ("何时执行", "什么时候开始适用", "已经开始执行了吗"):
+        query = f"2024年以前发布的{asked}{phrasing}？"
+        assert not analyzer.analyze(query).applied_filters
+        exact = {"publish_date_lte": "2023-12-31"}
+        assert analyzer.analyze(query, exact).applied_filters == exact
+
+
+@pytest.mark.parametrize("title", ["通知", "办法", "公告", "文件", "管理办法", "实施细则"])
+def test_generic_snapshot_titles_do_not_cancel_year_filter(title):
+    from app.bm25 import BM25Document, BM25Index
+
+    index = BM25Index()
+    index.rebuild([BM25Document("c", "d", title, "正文", "https://example.gov", {})])
+    query = f"2024以后发布的渔船补助{title}有哪些？"
+    assert RetrievalQueryAnalyzer(index.mentions_title).analyze(query).applied_filters == {
+        "publish_date_gte": "2025-01-01"
+    }
+
+
+async def _index_publications(app, client, auth_headers, records, *, metadata=None):
+    async with app.state.database.session_factory() as session:
+        source = Source(
+            source_key="years",
+            name="政府",
+            domain="example.gov",
+            homepage_url="https://example.gov",
+        )
+        for key, title, when, body in records:
+            doc = Document(
+                document_id=key,
+                title=title,
+                source=source,
+                content=body,
+                source_url=f"https://example.gov/{key}",
+                publish_date=when,
+                **(metadata or {}).get(key, {}),
+                final_status="approved",
+            )
+            session.add(doc)
+            await session.commit()
+            (
+                await client.post(f"/api/documents/{doc.id}/reindex", headers=auth_headers)
+            ).raise_for_status()
+
+
+async def _publication_answer(client, auth_headers, query, expected):
+    response = await client.post("/api/chat", headers=auth_headers, json={"query": query})
+    response.raise_for_status()
+    result = response.json()
+    trace = (
+        await client.get("/api/chat/traces/" + result["trace_id"], headers=auth_headers)
+    ).json()
+    for channel in ("bm25_results_json", "vector_results_json"):
+        assert {h["document_id"] for h in trace[channel]} == expected, (query, channel)
+    return result
+
+
+SUBJECT = "渔船更新补助办法"
+REGIONAL = [
+    (key, region + SUBJECT, when, f"每艘渔船更新补助标准为{amount}万元。")
+    for key, region, when, amount in [
+        ("a", "甲市", date(2021, 12, 31), 6),
+        ("b", "乙市", date(2022, 1, 1), 7),
+        ("c", "丙县", date(2024, 1, 1), 9),
+    ]
+]
+
+
+@pytest.mark.parametrize("suffix", ["", "年"])
+async def test_regional_publication_window(app, client, auth_headers, suffix):
+    await _index_publications(app, client, auth_headers, REGIONAL)
+    for year, boundary, expected, amount in [
+        (2023, "以后", {"c"}, "9万元"),
+        (2022, "以前", {"a"}, "6万元"),
+        (2024, "以后", set(), None),
+        (2021, "之前", set(), None),
+    ]:
+        for question in ["有哪些", "中，每艘渔船更新补助标准是多少"]:
+            query = f"{year}{suffix}{boundary}发布的{SUBJECT}{question}？"
+            result = await _publication_answer(client, auth_headers, query, expected)
+            assert result["refusal"] == (not expected), (query, result["answer"])
+            assert {c["document_id"] for c in result["citations"]} == expected, query
+            if amount and "多少" in question:
+                assert amount in result["answer"]
+
+
+async def test_single_regional_policy_still_respects_list_window(app, client, auth_headers):
+    await _index_publications(app, client, auth_headers, REGIONAL[:1])
+    for question in [
+        f"{SUBJECT}有哪些",
+        f"各地{SUBJECT}",
+        f"《甲市{SUBJECT}》有哪些",
+        f"甲市{SUBJECT}清单",
+    ]:
+        result = await _publication_answer(
+            client, auth_headers, f"2024年以后发布的{question}？", set()
+        )
+        assert result["refusal"] and not result["citations"]
+
+
+async def test_regional_policy_with_later_notices(app, client, auth_headers):
+    records = [
+        (key, region + SUBJECT, date(year, 12, 1), f"本办法自{OLD}起执行。")
+        for key, region, year in [("a", "甲市", 2023), ("b", "乙市", 2024)]
+    ] + [
+        (
+            "change-" + key,
+            "关于调整有关工作的通知",
+            date(2025, 3, 1),
+            f"《{region}{SUBJECT}》延期至2025年7月1日起执行。",
+        )
+        for key, region in [("a", "甲市"), ("b", "乙市")]
+    ]
+    await _index_publications(app, client, auth_headers, records)
+    for year in ["2024", "2024年"]:
+        for title in [SUBJECT, "甲市" + SUBJECT, f"《甲市{SUBJECT}》"]:
+            query = f"{year}之前发布的，{title}何时执行？"
+            result = await _publication_answer(client, auth_headers, query, {"a", "change-a"})
+            assert result["refusal"] and OLD not in result["answer"] and not result["citations"]
+        query = f"{year}之前发布的{SUBJECT}有哪些？"
+        result = await _publication_answer(client, auth_headers, query, {"a"})
+        assert {c["document_id"] for c in result["citations"]} == {"a"}
+
+
+@pytest.mark.parametrize(
+    ("title", "body"),
+    [
+        ("丙县" + SUBJECT, f"参照《甲市{SUBJECT}》制定本办法。每艘渔船更新补助标准为9万元。"),
+        (f"关于学习《甲市{SUBJECT}》的通知", "丙县每艘渔船更新补助标准为9万元。"),
+    ],
+)
+async def test_incidental_reference_may_challenge_but_not_supply_amount(
+    app, client, auth_headers, title, body
+):
+    # Register the citing document first to catch order-dependent reference indexes.
+    await _index_publications(
+        app,
+        client,
+        auth_headers,
+        [("x", title, date(2025, 1, 1), body), REGIONAL[0], REGIONAL[2]],
+    )
+    for boundary in ("2023之前", "2023年之前"):
+        query = f"{boundary}发布的{SUBJECT}中，每艘渔船更新补助标准是多少？"
+        result = await _publication_answer(client, auth_headers, query, {"a", "x"})
+        assert not result["refusal"] and "6万元" in result["answer"]
+        assert "9万元" not in result["answer"]
+        assert [c["document_id"] for c in result["citations"]] == ["a"]
+
+
+@pytest.mark.parametrize("include_original", [True, False])
+async def test_empty_named_window_never_falls_back_to_sibling_or_reference(
+    app, client, auth_headers, include_original
+):
+    records = [
+        REGIONAL[2],
+        (
+            "n",
+            f"关于修改《甲市{SUBJECT}》的通知",
+            date(2025, 1, 1),
+            "每艘渔船更新补助标准调整为8万元。",
+        ),
+    ]
+    if include_original:
+        records.append(REGIONAL[0])
+    await _index_publications(app, client, auth_headers, records)
+    for boundary in ("2023以后", "2023年以后"):
+        for subject in ("甲市" + SUBJECT, f"《甲市{SUBJECT}》"):
+            for question in ("中，每艘渔船更新补助标准是多少", "有哪些"):
+                query = f"{boundary}发布的{subject}{question}？"
+                result = await _publication_answer(client, auth_headers, query, set())
+                assert result["refusal"] and not result["citations"]
+
+
+@pytest.mark.parametrize("sibling", [True, False])
+async def test_unquoted_notice_survives_even_with_a_distractor(app, client, auth_headers, sibling):
+    target = "甲市" + SUBJECT
+    distraction = (
+        REGIONAL[2]
+        if sibling
+        else ("x", f"关于学习《{target}》的通知", date(2024, 1, 1), "请及时宣传政策。")
+    )
+    records = [
+        ("n", "关于调整有关工作的通知", date(2024, 1, 1), f"{target}延期至2025年7月1日起执行。"),
+        distraction,
+        ("a", target, date(2022, 1, 1), f"本办法自{OLD}起执行。"),
+    ]
+    await _index_publications(app, client, auth_headers, records)
+    expected = {"a", "n"} if sibling else {"a", "n", "x"}
+    for boundary in ("2023之前", "2023年之前"):
+        for verb in ("执行", "施行"):
+            query = f"{boundary}发布的《{target}》何时{verb}？"
+            result = await _publication_answer(client, auth_headers, query, expected)
+            assert result["refusal"] and "conflicting_evidence" in result["refusal_reasons"]
+            assert OLD not in result["answer"] and not result["citations"]
+
+
+@pytest.mark.parametrize("cited", ["a", "x"])
+async def test_reference_excluded_from_generation_and_citations(cited):
+    from app.llm import AnswerResult
+    from tests.unit.test_chat_grounding import _service
+
+    title = "甲市" + SUBJECT
+    amount = "每艘渔船更新补助标准为5万元。"
+    service = await _service(
+        AnswerResult(answer=amount, cited_chunk_ids=[cited]),
+        documents=[
+            ("a", amount, title, "https://example.gov/a"),
+            (
+                "x",
+                "丙县每艘渔船更新补助标准为9万元。",
+                f"关于学习《{title}》的通知",
+                "https://example.gov/x",
+            ),
+        ],
+    )
+    query = f"2027之前发布的{SUBJECT}中，每艘渔船更新补助标准是多少？"
+    result = await service.answer(query)
+    assert set(result.evidence_sufficiency.supported_chunk_ids) == {"a", "x"}
+    assert service.orchestrator.calls == 1
+    assert [hit["chunk_id"] for hit in service.orchestrator.contexts[0]] == ["a"]
+    assert "9万元" not in str(service.orchestrator.contexts)
+    assert result.selected_context_chunk_ids == ("a",)
+    assert result.refusal == (cited == "x")
+    assert [c.chunk_id for c in result.citations] == (["a"] if cited == "a" else [])
+
+
+async def test_only_reference_passes_explicit_filter_never_calls_generation():
+    from app.llm import AnswerResult
+    from tests.unit.test_chat_grounding import _service
+
+    title = "甲市" + SUBJECT
+    amount = "每艘渔船更新补助标准为5万元。"
+    service = await _service(
+        AnswerResult(answer=amount, cited_chunk_ids=["x"]),
+        documents=[
+            ("a", amount, title, "https://example.gov/a"),
+            ("x", amount, f"关于学习《{title}》的通知", "https://example.gov/x"),
+        ],
+    )
+    query = f"2027之前发布的{SUBJECT}中，每艘渔船更新补助标准是多少？"
+    result = await service.answer(query, explicit_filters={"document_id": "document-x"})
+    assert {h.document_id for h in result.retrieval_trace.final_results} == {"document-x"}
+    assert result.refusal and not result.citations and service.orchestrator.calls == 0
+
+
+async def test_reference_does_not_reinstate_policy_excluded_by_grounding():
+    from dataclasses import replace
+
+    from app.llm import AnswerResult
+    from tests.unit.test_chat_grounding import _service
+
+    title = "甲市" + SUBJECT
+    amount = "每艘渔船更新补助标准为5万元。"
+    service = await _service(
+        AnswerResult(answer=amount, cited_chunk_ids=["a"]),
+        documents=[
+            ("a", amount, title, "https://example.gov/a"),
+            ("x", amount, f"关于修改《{title}》的决定", "https://example.gov/x"),
+        ],
+    )
+    query = f"2027之前发布的{SUBJECT}中，每艘渔船更新补助标准是多少？"
+    trace = await service.retrieval_engine.search(query)
+    hits = [
+        replace(
+            hit,
+            metadata={
+                **hit.metadata,
+                "policy_key": "shared",
+                "publish_date": "2022-01-01" if hit.chunk_id == "a" else "2026-02-01",
+            },
+        )
+        for hit in trace.final_results
+    ]
+    first = service.grounding.assess(query, hits)
+    assert first.sufficient and first.outdated and [c.chunk_id for c in first.citations] == ["x"]
+    selected = service._ground_publication(query, trace, hits)
+    assert not selected.sufficient and selected.outdated == first.outdated
+    assert not selected.citations
+
+
+RENT = "创业场租补贴办法"
+YUN = "云岚市" + RENT
+NUMBER = "云人社〔2021〕36号"
+RENT_QUESTION = "每户创业场租补贴标准是多少？"
+RENT_META = {
+    "a": {"city": "云岚市", "document_number": NUMBER},
+    "b": {"city": "金梧市", "document_number": "金人社〔2021〕36号"},
+    "v": {"city": "云岚市", "document_number": "云人社〔2022〕41号"},
+}
+
+
+@pytest.mark.parametrize("title", [RENT, f"{YUN}（{NUMBER}）", f"{NUMBER} 《{YUN}》"])
+async def test_name_and_exact_issuer_resolve_independently(app, client, auth_headers, title):
+    records = [
+        ("a", title, date(2021, 5, 1), "每户创业场租补贴标准为3600元。"),
+        ("b", RENT, date(2021, 5, 1), "每户创业场租补贴标准为7800元。"),
+    ]
+    await _index_publications(app, client, auth_headers, records, metadata=RENT_META)
+    for when in ("2024以前发布的", "2024年以前发布的"):
+        for name in (YUN, f"《{YUN}》", f"《{RENT}》（云人社【2021】36号）", NUMBER):
+            result = await _publication_answer(
+                client, auth_headers, when + name + RENT_QUESTION, {"a"}
+            )
+            assert not result["refusal"] and "3600元" in result["answer"]
+            assert [c["document_id"] for c in result["citations"]] == ["a"]
+
+
+@pytest.mark.parametrize("when", [None, date(2021, 5, 1)])
+async def test_year_in_number_never_supplies_missing_publication_date(
+    app, client, auth_headers, when
+):
+    records = [
+        ("a", YUN, when, "每户创业场租补贴标准为3600元。"),
+        ("v", YUN, date(2022, 7, 1), "每户创业场租补贴标准为6500元。"),
+        ("b", "金梧市" + RENT, date(2021, 1, 1), "每户创业场租补贴标准为7800元。"),
+    ]
+    await _index_publications(app, client, auth_headers, records, metadata=RENT_META)
+    for name in (f"《{YUN}》（{NUMBER}）", f"文件（{NUMBER}）", NUMBER):
+        query = f"2024年以前发布的{name}{RENT_QUESTION}"
+        expected = {"a"} if when else set()
+        result = await _publication_answer(client, auth_headers, query, expected)
+        assert {c["document_id"] for c in result["citations"]} == expected
+        assert result["refusal"] == (not expected)
+    wrong = f"2024以前发布的《{YUN}》（金人社〔2021〕36号）{RENT_QUESTION}"
+    assert (await _publication_answer(client, auth_headers, wrong, set()))["refusal"]
+
+
+@pytest.mark.parametrize("published", [None, date(2025, 1, 1)])
+async def test_full_document_number_alone_links_a_postponement(
+    app, client, auth_headers, published
+):
+    records = [
+        ("n", "关于调整有关事项的通知", published, f"（{NUMBER}）施行日期推迟至2026年1月1日。"),
+        ("a", YUN, date(2021, 5, 1), "本办法自2024年6月1日起施行。"),
+    ]
+    await _index_publications(app, client, auth_headers, records, metadata=RENT_META)
+    for when in ("2024以前发布的", "2024年以前发布的"):
+        result = await _publication_answer(
+            client, auth_headers, f"{when}《{YUN}》何时施行？", {"a", "n"}
+        )
+        assert result["refusal"] and "conflicting_evidence" in result["refusal_reasons"]
+        assert not result["citations"] and "2024年6月1日" not in result["answer"]
+
+
+async def test_reference_only_in_body_is_never_a_numbered_original(app, client, auth_headers):
+    records = [
+        (
+            "x",
+            "创业场租实施方案",
+            date(2022, 5, 1),
+            f"参照{YUN}（{NUMBER}），本区每户创业场租补贴标准为9000元。",
+        ),
+    ]
+    await _index_publications(app, client, auth_headers, records)
+    for name in (YUN, f"《{YUN}》", NUMBER, f"文件（{NUMBER}）"):
+        result = await _publication_answer(
+            client, auth_headers, f"2024年以前发布的{name}{RENT_QUESTION}", set()
+        )
+        assert result["refusal"] and not result["citations"]
+
+
+async def test_effective_window_is_not_a_publication_window(app, client, auth_headers):
+    await _index_publications(
+        app,
+        client,
+        auth_headers,
+        [
+            ("a", YUN, date(2021, 5, 1), "本办法自2024年6月1日起施行。"),
+        ],
+    )
+    for when in ("2023以后施行的", "2023年以后施行的", "2023以后执行的"):
+        result = await _publication_answer(
+            client, auth_headers, f"{when}《{YUN}》何时施行？", {"a"}
+        )
+        assert not result["refusal"] and "2024年6月1日" in result["answer"]
