@@ -122,16 +122,13 @@ class RetrievalQueryAnalyzer:
         bounds = self._window(unquoted)
         if not bounds:
             return {}, None
-        listing = self._is_listing(unquoted)
+        field = self._requests_field(unquoted)
+        listing = not field and bool(self._listing.search(unquoted))
         if self._publication_scope:
             effective = {key: str(supplied.get(key, value)) for key, value in bounds.items()}
             scope = self._publication_scope(query, effective)
             if scope is not None:
-                if listing or (not scope.references and self._regional.search(unquoted)):
-                    return bounds, scope.for_listing()
-                if len(bounds) == 2:
-                    return bounds, PublicationScope(scope.originals)
-                return {}, scope
+                return self._scoped_filters(unquoted, scope, bounds, listing, field)
         if listing:
             return bounds, None
         if unquoted != query or self._temporal.search(query):
@@ -140,11 +137,25 @@ class RetrievalQueryAnalyzer:
             return {}, None
         return bounds, None
 
-    def _is_listing(self, unquoted: str) -> bool:
+    def _requests_field(self, unquoted: str) -> bool:
         # A trailing source/format instruction must not change the search pool.
-        return bool(self._listing.search(unquoted)) and not (
-            self._temporal.search(unquoted) or self._field_request.search(unquoted)
-        )
+        return bool(self._temporal.search(unquoted) or self._field_request.search(unquoted))
+
+    def _scoped_filters(
+        self,
+        unquoted: str,
+        scope: PublicationScope,
+        bounds: dict[str, str],
+        listing: bool,
+        field: bool,
+    ) -> tuple[dict[str, str], PublicationScope | None]:
+        if listing or (not scope.references and self._regional.search(unquoted)):
+            return bounds, scope.for_listing()
+        # Two bounds still select the originals. Do not suppress later
+        # challenges to a requested field. Caller filters apply in analyze().
+        if len(bounds) == 2 and not field:
+            return bounds, PublicationScope(scope.originals)
+        return {}, scope
 
     def _window(self, query: str) -> dict[str, str]:
         if self._unsafe_window.search(query) or self._nonpublication.search(query):

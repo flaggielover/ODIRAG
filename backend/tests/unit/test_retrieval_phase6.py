@@ -445,3 +445,34 @@ def test_catalogue_qualifiers_do_not_hide_separate_field_requests():
         "清单，申请什么时候截止？",
     ):
         assert analyzer.analyze(prefix + q).channel_filters()["_publication_ids"] == {"a", "n"}
+
+
+def test_two_publication_bounds_select_originals_without_suppressing_revision_evidence():
+    title = "生态林管护补助办法"
+    idx = BM25Index()
+    documents = [
+        BM25Document(k, k, name, text, "", {"publish_date": when})
+        for k, name, text, when in (
+            ("a", title, "原文", "2022-01-01"),
+            ("b", title, "原文", "2023-12-31"),
+            ("c", title, "原文", "2024-01-01"),
+            ("n", "补助变更", f"《{title}》补助标准调整。", "2025-02-01"),
+        )
+    ]
+    idx.rebuild(documents)
+    analyzer = RetrievalQueryAnalyzer(idx.mentions_title, idx.publication_scope)
+    query = f"2021年以后发布的《{title}》，限2024年以前发布的文件"
+    for suffix in ("", "有哪些？", "清单，请提供来源。"):
+        listing = analyzer.analyze(query + suffix)
+        assert listing.channel_filters()["_publication_ids"] == {"a", "b"}
+        assert not listing.can_cite("n")
+    for suffix in ("每户补助标准是多少？", "列出申请截止日期。", "何时执行？"):
+        question = query + "，" + suffix
+        analysis = analyzer.analyze(question)
+        assert analysis.channel_filters() == {"_publication_ids": {"a", "b", "n"}}
+        assert analysis.can_cite("a") and analysis.can_cite("b")
+        assert not analysis.can_cite("n") and not analysis.can_cite("c")
+        explicit = {"publish_date_lte": "2022-12-31", "city": "兰津市"}
+        limited = analyzer.analyze(question, explicit)
+        assert limited.applied_filters == explicit
+        assert limited.channel_filters() == {**explicit, "_publication_ids": {"a", "n"}}

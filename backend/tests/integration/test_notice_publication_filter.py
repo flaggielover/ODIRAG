@@ -880,3 +880,30 @@ async def test_listing_with_format_or_fact_requests(app, client, auth_headers, s
             assert not result["refusal"] and {c["document_id"] for c in result["citations"]} == {
                 "a"
             }
+
+
+@pytest.mark.parametrize("year", ["", "年"])
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_bounded_publications_keep_later_challenges_only_for_fields(
+    app, client, auth_headers, year, reverse
+):
+    original = f"本办法自{OLD}起施行。"
+    rows = [
+        ("early", "湖州市" + FOREST, date(2021, 12, 31), original),
+        ("a", FOREST_CITY, date(2022, 1, 1), original),
+        ("late", "河屿市" + FOREST, date(2024, 1, 1), original),
+        ("n", "本地调整通知", date(2025, 1, 1), f"《{FOREST_CITY}》{DEFER}"),
+        ("x", "外地调整通知", date(2025, 1, 1), f"《河屿市{FOREST}》{DEFER}"),
+    ]
+    await _index_publications(app, client, auth_headers, rows[::-1] if reverse else rows)
+    bounds = [f"2021{year}以后发布的", f"2024{year}以前发布的"]
+    if reverse:
+        bounds.reverse()
+    for name in (f"《{FOREST_CITY}》", FOREST):
+        prefix = f"{bounds[0]}{name}，限{bounds[1]}文件"
+        await _publication_answer(client, auth_headers, prefix + "有哪些？", {"a"})
+        for question in ("何时施行？", "请列出清单并说明何时施行？"):
+            result = await _publication_answer(
+                client, auth_headers, prefix + "，" + question, {"a", "n"}
+            )
+            assert result["refusal"] and OLD not in result["answer"] and not result["citations"]
