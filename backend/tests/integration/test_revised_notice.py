@@ -490,3 +490,78 @@ async def test_date_substitution_and_controls(
         else:
             assert _OLD in answer["answer"]
             assert any(_OLD in cite["quote"] for cite in answer["citations"])
+
+
+_RENT_TITLE = "云岚市创业场租补贴办法"
+_NUMBER = "云人社〔2021〕36号"
+_PRICE_CHANGE = "每户创业场租补贴标准由3600元调整为9600元"
+_DEADLINE_CHANGE = "申请截止日期由2024年3月31日调整为2024年9月1日"
+
+
+@pytest.mark.parametrize("issued", [date(2025, 1, 1), None])
+@pytest.mark.parametrize(
+    "body,amount,deadline",
+    [
+        (f"{_NUMBER}{_PRICE_CHANGE}。", True, False),
+        (f"（云人社【２０２１】３６号）{_DEADLINE_CHANGE}。", False, True),
+        (f"{_NUMBER}{_PRICE_CHANGE}，{_DEADLINE_CHANGE}。", True, True),
+        (f"现将{_NUMBER}第三条中“3600元”修改为“9600元”。", True, False),
+        (f"金人社〔2021〕36号{_PRICE_CHANGE}。", False, False),
+        (f"依据{_NUMBER}，金梧市{_PRICE_CHANGE}。", False, False),
+        (f"{_NUMBER}{_DEADLINE_CHANGE}的说法不属实。", False, False),
+        (f"{_NUMBER}{_PRICE_CHANGE}，金人社〔2021〕36号{_DEADLINE_CHANGE}。", True, False),
+    ],
+)
+async def test_number_only_notice_is_veto_evidence_only(
+    body, amount, deadline, issued, app, client, auth_headers
+):
+    original = "第三条 每户创业场租补贴标准为3600元。\n\n第五条 申请截止日期为2024年3月31日。"
+    docs = [
+        (_RENT_TITLE, _NUMBER, date(2021, 5, 1), original),
+        ("关于修订创业场租补贴的通知", None, issued, body),
+    ]
+    async with app.state.database.session_factory() as session:
+        source = Source(
+            source_key="rent",
+            name="市政府",
+            domain="example.gov",
+            homepage_url="https://example.gov",
+            official_status="official",
+        )
+        for i, (title, number, published, content) in enumerate(docs):
+            doc = Document(
+                document_id=f"rent-{i}",
+                source=source,
+                title=title,
+                document_number=number,
+                publish_date=published,
+                content=content,
+                source_url=f"https://example.gov/{i}",
+                final_status="approved",
+            )
+            session.add(doc)
+            await session.commit()
+            (
+                await client.post(f"/api/documents/{doc.id}/reindex", headers=auth_headers)
+            ).raise_for_status()
+    for question, old, veto in [
+        ("每户创业场租补贴标准是多少", "3600元", amount),
+        ("申请截止日期是哪天", "2024年3月31日", deadline),
+    ]:
+        response = await client.post(
+            "/api/chat", headers=auth_headers, json={"query": _RENT_TITLE + question + "？"}
+        )
+        response.raise_for_status()
+        answer = response.json()
+        trace = (
+            await client.get("/api/chat/traces/" + answer["trace_id"], headers=auth_headers)
+        ).json()
+        for key in ("bm25_results_json", "vector_results_json"):
+            assert {hit["document_id"] for hit in trace[key]} == {"rent-0", "rent-1"}
+        assert answer["refusal"] is veto, (question, answer)
+        if veto:
+            assert "conflicting_evidence" in answer["refusal_reasons"]
+            assert not answer["citations"] and old not in answer["answer"]
+        else:
+            assert old in answer["answer"]
+            assert {cite["document_id"] for cite in answer["citations"]} == {"rent-0"}

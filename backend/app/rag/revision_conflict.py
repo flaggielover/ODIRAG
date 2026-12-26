@@ -9,6 +9,11 @@ from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal
 
+from app.policy_intelligence.identity import (
+    NumberMention,
+    document_number_key,
+    document_number_mentions,
+)
 from app.rag.timing import Timing, TimingKind, policy_timing, timing_conflict
 from app.retrieval.models import RetrievalHit
 
@@ -153,14 +158,56 @@ def _sentences(content: str) -> Iterator[str]:
         yield "，".join(run)
 
 
-def _sections(hit: RetrievalHit, title: str) -> Iterator[list[str]]:
+_REVISION_FRAME = re.compile(r"(?:现将|决定将|现对|修改|更正|调整)")
+_ANNOTATED_TITLE = re.compile(r"《([^《》]+)》\s*$")
+
+
+def _reference_start(ref: NumberMention, key: str) -> tuple[int, bool]:
+    if ref.key == key:
+        return ref.start, True
+    # The query parser can include a leading revision verb in the issuer.
+    # Strip only a complete action, never search for a suffix of an issuer.
+    frame = _REVISION_FRAME.match(ref.raw)
+    if ref.key and frame and document_number_key(ref.raw[frame.end() :]) == key:
+        return ref.start + frame.end(), True
+    return ref.start, False
+
+
+def _owners(text: str, title: str, key: str | None) -> str:
+    """Resolve references only in a private view used for conflict detection."""
+    if not key:
+        return text
+    parts: list[str] = []
+    cursor = 0
+    for ref in document_number_mentions(text):
+        start, same = _reference_start(ref, key)
+        end = ref.end
+        # Preserve '依据' / negation immediately outside the parentheses.
+        if start and (text[start - 1], text[end : end + 1]) in (
+            ("（", "）"),
+            ("(", ")"),
+            ("《", "》"),
+        ):
+            start -= 1
+            end += 1
+        prefix = text[cursor:start]
+        if named := _ANNOTATED_TITLE.search(prefix):
+            same = same and "".join(named[1].split()) == title
+            prefix = prefix[: named.start()]
+        parts.extend((prefix, f"《{title if same else ref.raw}》"))
+        cursor = end
+    parts.append(text[cursor:])
+    return "".join(parts)
+
+
+def _sections(hit: RetrievalHit, title: str, key: str | None) -> Iterator[list[str]]:
     """Inherit a revision heading, never a passing reference across sentences."""
-    heading = "".join(hit.title.split())
+    heading = "".join(_owners(hit.title, title, key).split())
     if _DRAFT.search(heading.replace(title, "")):
         return
     owner = hit.metadata.get("attachment_id") is None and _owns_heading(heading, title)
     carry = False
-    for sentence in _sentences(hit.content):
+    for sentence in _sentences(_owners(hit.content, title, key)):
         active = owner or carry
         carry = False
         section: list[str] = []
@@ -288,10 +335,11 @@ def _contradicts(
     ]
     if not originals:
         return False
+    key = document_number_key(fact.metadata.get("document_number"))
     return any(
         update.conflicts(original, title)
         for notice in _notices(fact, context)
-        for section in _sections(notice, title)
+        for section in _sections(notice, title, key)
         for update in _claims(section, money)
         for original in originals
     )
@@ -343,10 +391,11 @@ def _date_correction(
     articles = _ARTICLE.findall(prefix)
     if not quote or not articles:
         return False
+    key = document_number_key(fact.metadata.get("document_number"))
     return any(
         _replaces_date(parts, articles[-1], timing.values[0])
         for notice in _notices(fact, context)
-        for parts in _sections(notice, title)
+        for parts in _sections(notice, title, key)
     )
 
 

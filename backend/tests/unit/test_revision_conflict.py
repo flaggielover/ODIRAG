@@ -326,3 +326,81 @@ def test_disputed_one_change_cannot_reinstate_an_older_date(denial, reverse):
         assert revised_fact(q, [source], pool)
         both = RetrievalHit("m", "u", denial + notice.content, "情况说明", "", 1.0)
         assert revised_fact(q, [source], [both])
+
+
+_IDENT = "云人社〔2021〕36号"
+_RENT = "云岚市创业场租补贴办法"
+_COST = "每户创业场租补贴标准由3600元调整为9600元"
+_END = "申请截止日期由2024年3月31日延长至2024年9月1日"
+
+
+@pytest.mark.parametrize(
+    "text,amount,deadline",
+    [
+        (f"{_IDENT}{_COST}。", True, False),
+        (f"（云人社【２０２１】３６号）{_END}。", False, True),
+        (f"云人社[2021]36号{_COST}，{_END}。", True, True),
+        (f"现将{_IDENT}第三条中“3600元”更正为“9600元”。", True, False),
+        (f"{_IDENT}第五条中的“2024年3月31日”调整为“2024年9月1日”。", False, True),
+        (f"{_IDENT}第九条中的“3600元”改为“9600元”。", False, False),
+        (f"{_IDENT}申请期限不变，{_COST}。", True, False),
+        (f"{_IDENT}{_COST}的说法不属实。", False, False),
+        (f"建议将（{_IDENT}）{_END}。", False, False),
+        (f"依据{_IDENT}，另将{_COST}。", False, False),
+        (f"参照《{_RENT}》（{_IDENT}）另行制定本须知，{_COST}。", False, False),
+        (f"根据（{_IDENT}）另行制定其他办法，{_END}。", False, False),
+        (f"《金梧市创业场租补贴办法》（{_IDENT}）{_COST}。", False, False),
+        (f"《{_RENT}》（金人社〔2021〕36号）{_COST}。", False, False),
+        (f"金人社〔2021〕36号{_COST}，{_END}。", False, False),
+        (f"东云人社〔2021〕36号{_COST}。", False, False),
+        (f"云人社〔2022〕36号{_END}。", False, False),
+        (f"云人社〔2021〕136号{_COST}。", False, False),
+        (f"云人社〔2021〕3 6号{_COST}。", False, False),
+        (f"{_IDENT}{_COST}，金人社〔2021〕36号{_END}。", True, False),
+        (f"金人社〔2021〕36号{_COST}，{_IDENT}{_END}。", False, True),
+    ],
+)
+@pytest.mark.parametrize("issued", ["2025-01-01", None])
+def test_number_only_amendments_compare_full_identity_and_field(text, amount, deadline, issued):
+    source = RetrievalHit(
+        "c",
+        "a",
+        "第三条 每户创业场租补贴标准为3600元。第五条 申请截止日期为2024年3月31日。",
+        _RENT,
+        "",
+        1.0,
+        metadata={"document_number": _IDENT, "publish_date": "2021-01-01"},
+    )
+    notice = RetrievalHit("n", "b", text, "修订通知", "", 1.0, metadata={"publish_date": issued})
+    assert revised_fact(_RENT + "每户创业场租补贴标准是多少", [source], [notice]) is amount
+    assert revised_fact(_RENT + "申请截止日期是哪天", [source], [notice]) is deadline
+    # A reference within a notice is never the original source.
+    assert not revised_fact(_RENT + "每户创业场租补贴标准是多少", [notice], [notice])
+
+
+@pytest.mark.parametrize(
+    "metadata,when,expected",
+    [
+        ({"document_number": _IDENT}, "2025-01-01", True),
+        ({"document_number": "云人社【２０２１】３６号"}, None, True),
+        ({"document_number": _IDENT, "publish_date": "2022-05-10"}, "2020-01-01", False),
+        ({"document_number": _IDENT, "publish_date": "2022-05-10"}, None, True),
+        ({"document_number": "云人社〔2022〕36号"}, None, False),
+        ({"document_number": "金人社〔2021〕36号"}, "2025-01-01", False),
+        ({}, None, False),
+    ],
+)
+def test_revision_heading_needs_verified_number_and_respects_publication(metadata, when, expected):
+    source = RetrievalHit(
+        "c", "a", "每户创业场租补贴标准为3600元。", _RENT, "", 1.0, metadata=metadata
+    )
+    notice = RetrievalHit(
+        "n",
+        "b",
+        _COST + "。",
+        f"关于修订（{_IDENT}）的通知",
+        "",
+        1.0,
+        metadata={"publish_date": when},
+    )
+    assert revised_fact(_RENT + "每户创业场租补贴标准是多少", [source], [notice]) is expected
