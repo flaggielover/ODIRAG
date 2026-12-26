@@ -1,0 +1,64 @@
+"""Public development counterexamples for #57, not independent holdout data."""
+
+from datetime import date
+from itertools import product
+
+import pytest
+
+from tests.integration.test_revised_notice import (
+    _DEADLINE_CHANGE,
+    _NUMBER,
+    _PRICE_CHANGE,
+    _RENT_TITLE,
+    _index_rent,
+)
+
+
+@pytest.mark.parametrize("ref", [_NUMBER, "金人社〔2021〕36号"])
+async def test_numbered_notice_prefix_does_not_change_authority(app, client, auth_headers, ref):
+    docs = [
+        (
+            _RENT_TITLE,
+            _NUMBER,
+            date(2021, 5, 1),
+            "每户创业场租补贴标准为3600元。申请截止日期为2024年3月31日。",
+        ),
+        (
+            "关于修订创业场租补贴的通知",
+            None,
+            date(2025, 1, 1),
+            ref + _PRICE_CHANGE + "，" + _DEADLINE_CHANGE + "。",
+        ),
+    ]
+    await _index_rent(app, client, auth_headers, docs)
+    prefixes = [_NUMBER, f"请问，{_NUMBER}", f"根据{_NUMBER}，", f"请问，文件（{_NUMBER}）"]
+    fields = [("每户创业场租补贴标准是多少", "3600元"), ("申请什么时候截止", "2024年3月31日")]
+    errors = []
+    for prefix, (field, expected) in product(prefixes, fields):
+        query = prefix + field + "？"
+        response = await client.post("/api/chat", headers=auth_headers, json={"query": query})
+        response.raise_for_status()
+        answer = response.json()
+        trace = await client.get("/api/chat/traces/" + answer["trace_id"], headers=auth_headers)
+        trace.raise_for_status()
+        for key in ("bm25_results_json", "vector_results_json"):
+            assert {h["document_id"] for h in trace.json()[key]} == {"rent-0", "rent-1"}
+        cited = {c["document_id"] for c in answer["citations"]}
+        if ref == _NUMBER:
+            correct = (
+                answer["refusal"]
+                and "conflicting_evidence" in answer["refusal_reasons"]
+                and not cited
+                and expected not in answer["answer"]
+            )
+        else:
+            correct = (
+                not answer["refusal"]
+                and cited == {"rent-0"}
+                and expected in answer["answer"]
+                and "9600元" not in answer["answer"]
+                and "2024年9月1日" not in answer["answer"]
+            )
+        if not correct:
+            errors.append((query, answer["refusal"], sorted(cited)))
+    assert not errors, (ref, len(errors), errors)
