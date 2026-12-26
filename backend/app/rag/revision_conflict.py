@@ -948,11 +948,22 @@ def _date_correction(
     )
 
 
+# A generic subject carries no independent claim about a policy, date or event.
+# A named instrument, date, cessation, field or second action cannot fit this
+# entire heading. The body must still retract exactly one identified claim.
+_GENERIC_UPDATE = re.compile(
+    r"关于(?:调整|变更)(?:有关|相关|部分|若干)(?:工作)?事项的(?:通知|公告|通告)"
+)
+_IMPLICIT_START = re.compile(r"开始(?:适用|执行)|哪天启用")
+
+
 def _single_denial(hit: RetrievalHit, names: tuple[str, ...]) -> bool:
     """A complete single-statement denial cannot supply a positive date."""
     if hit.metadata.get("attachment_id") is not None:
         return False
-    if _DATE.search(hit.title) or _CHANGE.search(hit.title) or "《" in hit.title:
+    if _DATE.search(hit.title) or "《" in hit.title:
+        return False
+    if _CHANGE.search(hit.title) and not _GENERIC_UPDATE.fullmatch(hit.title.strip()):
         return False
     # Do not join separate serial digits to manufacture a matching number.
     if re.search(r"(?<=\d)\s+(?=\d)", hit.content):
@@ -963,9 +974,43 @@ def _single_denial(hit: RetrievalHit, names: tuple[str, ...]) -> bool:
     )
 
 
+def _retracted_claim(hit: RetrievalHit) -> bool:
+    """Remove a complete denial from lexical support, never identify an owner with it."""
+    text = "".join(hit.content.split())
+    names = tuple(m[0] for m in _TITLES.finditer(text))
+    # Read the issuer after the denial's introducer, never as part of it.
+    plain = re.sub(r"^(?:(?:关于)?将|(?:决定)?不(?:调整|变更))", "", text)
+    numbers = tuple(m.raw for m in document_number_mentions(plain) if m.key)
+    return _single_denial(hit, names + numbers)
+
+
+def _local_reference(
+    fact: RetrievalHit, notice: RetrievalHit, context: Sequence[RetrievalHit]
+) -> str:
+    """Use one provenance and competition test for both changes and denials."""
+    split = _LOCAL_TITLE.fullmatch(_timing_titles(fact)[-1])
+    if not split or not _compatible_origin(fact, notice, split[1]):
+        return ""
+    name = f"《{split[2]}》"
+    if name not in "".join(notice.content.split()) or _CITY.search(notice.title):
+        return ""
+    policies = tuple(replace(h, title=_timing_titles(h)[-1]) for h in context)
+    return "" if _another_copy(split[2], fact, policies) else name
+
+
+def _denial_for(
+    fact: RetrievalHit, hit: RetrievalHit, names: tuple[str, ...], context: Sequence[RetrievalHit]
+) -> bool:
+    if _single_denial(hit, names):
+        return True
+    if _retracted_claim(hit) and (local := _local_reference(fact, hit, context)):
+        return _single_denial(hit, (local,))
+    return False
+
+
 def _denied_documents(fact: RetrievalHit, title: str, context: Sequence[RetrievalHit]) -> set[str]:
-    # Use only the full title or the exact printed identifier. A denial in
-    # one chunk cannot cancel a change in another part of the same document.
+    # A denial in one chunk cannot cancel a change elsewhere in the document.
+    # A city omission additionally requires a unique local reference.
     names: tuple[str, ...] = (f"《{title}》",)
     number = fact.metadata.get("document_number")
     if isinstance(number, str) and "号" in number:
@@ -983,7 +1028,7 @@ def _denied_documents(fact: RetrievalHit, title: str, context: Sequence[Retrieva
         for hit in context
         if hit.document_id != fact.document_id
         and counts[hit.document_id] == 1
-        and _single_denial(hit, names)
+        and _denial_for(fact, hit, names, context)
     }
 
 
@@ -1338,6 +1383,10 @@ def _numbered_sources(
 def provision_evidence(aspect: str, hits: Sequence[RetrievalHit]) -> Sequence[RetrievalHit]:
     """Apply a detached article qualifier to the selected instrument as well."""
     owners = direct_sources(aspect, hits)
+    # Implicit start queries skip commencement_evidence. A retraction can
+    # neither supply a date on its own nor ride along with the real source.
+    if _IMPLICIT_START.search(aspect):
+        owners = tuple(hit for hit in owners if not _retracted_claim(hit))
     money = bool(_AMOUNT.search(aspect))
     if not owners or not (money or _LIMIT.search(aspect)) or not _number_subject(aspect):
         return owners
@@ -1436,16 +1485,18 @@ def _local_event(
     target: RetrievalHit, notice: RetrievalHit, timing: Timing, context: Sequence[RetrievalHit]
 ) -> bool:
     """An isolated notice can omit the city only for a unique, same-source policy."""
-    split = _LOCAL_TITLE.fullmatch(target.title)
-    if not split or not _compatible_origin(target, notice, split[1]):
+    name = _local_reference(target, notice, context)
+    if not name:
         return False
-    body = _local_transition(notice, split[2])
-    if not body or not _changes_event(body, timing):
+    body = _local_transition(notice, name[1:-1])
+    if body:
+        return _changes_event(body, timing)
+    # A partial denial, double negation or additional clause cannot retract
+    # an otherwise explicit change. Do not infer a change from a heading.
+    lead, found, rest = "".join(notice.content.split()).partition(name)
+    if not found or not _LOCAL_FRAME.fullmatch(lead):
         return False
-    # Apply the same view to *all* candidate policies. An issuing wrapper
-    # or a separate edition mark cannot make a competing title disappear.
-    policies = tuple(replace(h, title=_timing_titles(h)[-1]) for h in context)
-    return not _another_copy(split[2], target, policies)
+    return bool(re.match(_EVENT_FIELD + _DATE_ACTION, rest))
 
 
 def _bound_event(
@@ -1471,7 +1522,7 @@ def _alias_conflict(hit: RetrievalHit, title: str, context: Sequence[RetrievalHi
         return False
     if _date_correction(target, title, timing, context):
         return True
-    denied = _denied_documents(target, title, context)
+    denied = _denied_documents(target, title, context) if timing.supported else set()
     changes = [
         notice
         for notice in _notices(target, context)
@@ -1482,7 +1533,7 @@ def _alias_conflict(hit: RetrievalHit, title: str, context: Sequence[RetrievalHi
 
 def _timing_alias(aspect: str, hit: RetrievalHit, context: Sequence[RetrievalHit]) -> bool:
     """A shortened heading may veto a date, never supply affirmative support."""
-    if not re.search(r"开始(?:适用|执行)|哪天启用", aspect):
+    if not _IMPLICIT_START.search(aspect):
         return False
     titles = _timing_titles(hit)
     name = _query_name(_REQUEST.sub("", aspect), titles[-1])
