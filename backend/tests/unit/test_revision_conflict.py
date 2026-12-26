@@ -507,6 +507,9 @@ def test_numbered_direct_sources_are_subsets_and_do_not_choose_a_display_variant
         ("请问, 2024年以前发布的{}", True),
         ("请问，根据文件（{}），", True),
         ("依据{}第三条，", True),
+        ("依据{}第三条规定的其他办法", False),
+        ("依据{}第三条，另行制定的创业办法", False),
+        ("{}的第三条规定的《乙市办法》", False),
         ("{}文件中规定的", True),
         ("{}文件规定的", True),
         ("{}文件规定的所引用文件的", False),
@@ -543,7 +546,18 @@ def test_document_subject_frames_keep_authority_and_reference_roles(frame, bind)
     pool = (fact, change)
     q = frame.format(_IDENT) + "每户创业场租补贴标准是多少"
     assert revised_fact(q, [fact], pool) is bind
-    if bind:
+    if bind and "第三条" in frame:
+        from dataclasses import replace
+
+        # The original unlocated amount can trigger the veto above, but
+        # cannot establish the requested article as affirmative evidence.
+        assert direct_sources(q, pool) == ()
+        located = replace(fact, content="第三条 " + fact.content)
+        assert revised_fact(q, [located], (located, change))
+        assert direct_sources(q, (located, change)) == (located,)
+        other = replace(fact, content="第五条 " + fact.content)
+        assert direct_sources(q, (other, change)) == ()
+    elif bind:
         assert direct_sources(q, pool) == (fact,)
 
 
@@ -621,6 +635,7 @@ def test_conflicting_heading_cannot_become_direct_evidence(name, veto):
         ("每户创业场租补贴标准为3600元。", False),
         ("第四条 每户创业场租补贴标准为3600元。", False),
         ("第三条之一 每户创业场租补贴标准为3600元。", False),
+        ("第三条 之一 每户创业场租补贴标准为3600元。", False),
         ("参见第三条 每户创业场租补贴标准为3600元。", False),
         ("第三条 适用范围。第四条 每户创业场租补贴标准为3600元。", False),
     ],
@@ -638,7 +653,17 @@ def test_numbered_file_article_requires_a_single_explicit_heading(body, located)
 
 @pytest.mark.parametrize(
     "frame",
-    ["文件中规定的", "文件所规定的", "文件 第三条 规定的", "所规定的", "的规定，", "的规定中"],
+    [
+        "文件中规定的",
+        "文件所规定的",
+        "文件 第三条 规定的",
+        "所规定的",
+        "的规定，",
+        "的规定中",
+        "第三条规定的",
+        "第三条中规定的",
+        "的规定",
+    ],
 )
 def test_provision_terms_never_remove_another_policy_or_field_constraints(frame):
     from app.rag.revision_conflict import provision_terms

@@ -900,7 +900,8 @@ def _numbered_sources(
     return tuple(
         h
         for h in owners
-        if re.match(rf"^\s*{article}\s+", h.content) and _ARTICLE.findall(h.content) == [article]
+        if re.match(rf"^\s*{article}(?!\s*之)\s+", h.content)
+        and _ARTICLE.findall(h.content) == [article]
     )
 
 
