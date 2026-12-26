@@ -931,6 +931,56 @@ def _partial_retractions(
             yield action
 
 
+def _framed_fields(local: str, text: str) -> list[str]:
+    """Read a closed list of decisions without widening general subject matching."""
+    if re.search(r"上述|以上|前述|均|全部", text):
+        return []
+    name = f"《{local}》"
+    fields = []
+    inherited = other = False
+    for part in re.split("[。；;]", text):
+        lead = re.split("[，,]", part, maxsplit=1)
+        if len(lead) == 2 and _CONNECTIVE.fullmatch(lead[0]) and lead[1].startswith("《"):
+            part = lead[1]
+        if _independent_subject(part):
+            if name not in part:
+                other = True
+                continue
+            fields.append(part.split(name, 1)[1])
+        elif fields and (field := _local_field_clause(local, part)) != part:
+            inherited = True
+            fields.append(field)
+        else:
+            return []
+    # Even an explicit "this measure" is ambiguous after a topic switch.
+    if inherited and other:
+        return []
+    return fields
+
+
+def _framed_changes(fact: RetrievalHit, notice: RetrievalHit, local: str) -> Iterator[str]:
+    """Veto only. Each local statement must have a known field and disposition."""
+    if re.search(r"(?<=\d)\s+(?=\d)", notice.content):
+        return
+    if any(k in notice.metadata for k in ("target_document_number", "target_document_version")):
+        return
+    text = "".join(notice.content.split()).removesuffix("。")
+    fields = _framed_fields(local, text)
+    changes = []
+    for field in fields:
+        if _declined_clause(field):
+            continue
+        event = _EVENT_DECISION.fullmatch(field)
+        change = event["action"] if event else (_disputed_transition(field) or field)
+        if not event and not _original_label(change, fact):
+            return
+        scoped = replace(notice, content=f"《{local}》{change}")
+        if not (body := _local_transition(scoped, local)):
+            return
+        changes.append(body)
+    yield from changes
+
+
 def _local_transitions(
     fact: RetrievalHit, notice: RetrievalHit, city: str, local: str, context: Sequence[RetrievalHit]
 ) -> Iterator[str]:
@@ -938,16 +988,18 @@ def _local_transitions(
         yield body
         return
 
-    # A standalone retraction or an unqualified continuation can change
-    # the interpretation of the entire paragraph. Split only when *every*
-    # sentence names its own subject in a matching local publication.
+    # A standalone retraction can govern the entire paragraph. Only
+    # recognize complete decisions from a matching local publication.
     if fact.metadata.get("city") != city or notice.metadata.get("city") != city:
         return
     text = "".join(notice.content.split()).removesuffix("。")
     parts = text.split("。")
-    if not all(_independent_subject(part) for part in parts):
-        return
     if _competing_heading(local, fact, context):
+        return
+    independent = all(_independent_subject(part) for part in parts)
+    if not independent or re.search("[；;]", text):
+        yield from _framed_changes(fact, notice, local)
+    if not independent:
         return
     for part in parts:
         if body := _local_transition(replace(notice, content=part), local):
@@ -1051,6 +1103,9 @@ _DATE_SUBSTITUTION = re.compile(
 )
 _EVENT_FIELD = r"(?:施行|生效|实施|执行|实行)(?:时间|日期)"
 _DATE_ACTION = rf"(?:将)?(?:调整|延期|延后|更改|改|推迟|变更)(?:为|至){_DATE.pattern}"
+_EVENT_DECISION = re.compile(
+    rf"(?P<action>{_EVENT_FIELD}{_DATE_ACTION})(?:{_DISPUTED_REPORT.pattern})?"
+)
 _DENIED_EVENT = re.compile(
     rf"(?:@{_EVENT_FIELD}{_DATE_ACTION}(?:的|，|,)?{_RETRACTION.pattern}"
     rf"|(?:关于)?将@{_EVENT_FIELD}{_DATE_ACTION}的申请未获批准"
@@ -1418,6 +1473,33 @@ def commencement_evidence(
     )
 
 
+def _continued_start(
+    fact: RetrievalHit, title: str, timing: Timing, context: Sequence[RetrievalHit]
+) -> bool:
+    # A rejected deadline can otherwise shadow the next commencement date.
+    # Recheck that event alone with the original notice's metadata.
+    split = _LOCAL_TITLE.fullmatch(title)
+    if not split or fact.metadata.get("city") != split[1]:
+        return False
+    for notice in _notices(fact, context):
+        if notice.metadata.get("city") != split[1] or "本" + title[-2:] not in "".join(
+            notice.content.split()
+        ):
+            continue
+        if _local_reference(fact, notice, context) != f"《{split[2]}》":
+            continue
+        for field in _framed_changes(fact, notice, split[2]):
+            if not _EVENT_DECISION.fullmatch(field):
+                continue
+            when = _DATE.search(field)
+            if when and timing.kind == TimingKind.ABSOLUTE and timing.values == (_iso(when[0]),):
+                continue
+            scoped = replace(notice, content=f"《{split[2]}》{field}。")
+            if notice_conflict(fact, timing, [scoped]):
+                return True
+    return False
+
+
 def _commencement_conflict(
     fact: RetrievalHit, title: str, timing: Timing, context: Sequence[RetrievalHit]
 ) -> bool:
@@ -1427,7 +1509,7 @@ def _commencement_conflict(
     # ambiguous evidence and multi-part notices for the existing resolver.
     denied = _denied_documents(fact, title, context)
     relevant = [hit for hit in context if hit.document_id not in denied]
-    return timing_conflict([fact], relevant)
+    return timing_conflict([fact], relevant) or _continued_start(fact, title, timing, relevant)
 
 
 # Classify an implicit value request by the operation, answer unit and
