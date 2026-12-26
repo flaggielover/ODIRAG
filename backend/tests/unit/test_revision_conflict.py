@@ -231,3 +231,41 @@ def test_local_name_never_transfers_an_amendment(
     for prefix in ("", "2024年以前发布的", "2024以前发布的，"):
         query = f"{prefix}{name}中，{question}？"
         assert revised_fact(query, [source], [notice, source]) is expected
+
+
+@pytest.mark.parametrize(
+    "title,statement,veto",
+    [
+        (TITLE, "每户补助标准原为5万元。现调整为8万元。", False),
+        (TITLE, "每艘补助标准为5万元。现为8万元。", True),
+        (TITLE, "每艘补助标准为5万元。交通补助标准调整为8万元。", False),
+        (TITLE, "培训补助标准原为5万元；现为8万元。", False),
+        ("甲市船员培训补助办法", "培训补助标准原为5万元；现为8万元。", True),
+        (TITLE, "每艘补助标准由5万元提高到8万元并购买保险。", True),
+        (TITLE, "现按每艘8万元发放补助。", True),
+        (TITLE, "每艘补助标准不变，培训经费原为5万元；现提高至8万元。", False),
+        (TITLE, "每艘补助标准原为5万元；《乙市办法》现为8万元。", False),
+        (TITLE, "每艘补助标准不变，培训安排，现调整为8万元。", False),
+        (TITLE, "每艘补助标准由5万元调整到8万元并维持申报条件不变。", True),
+    ],
+)
+def test_implicit_predicate_preserves_subject_and_unit(title, statement, veto):
+    source = RetrievalHit("c", "d", "第三条每艘补助标准为5万元。", title, "", 1.0)
+    notice = RetrievalHit("n", "u", f"《{title}》{statement}", "情况说明", "", 1.0)
+    assert revised_fact(title + "每艘补助金额是多少", [source], [notice]) is veto
+
+
+@pytest.mark.parametrize(
+    "statement,veto",
+    [
+        ("受理申请截至2024年9月30日。", True),
+        ("申请日期截至2024年9月30日。", True),
+        ("截至2024年9月30日，申请已受理。", False),
+        ("申请截止时间为2024年3月31日；现为2024年9月30日。", True),
+        ("申请截止时间不变。项目施工截止日期现为2024年9月30日。", False),
+    ],
+)
+def test_statistics_and_process_dates_are_not_application_deadlines(statement, veto):
+    source = RetrievalHit("c", "d", "申请截止日期为2024年3月31日。", TITLE, "", 1.0)
+    notice = RetrievalHit("n", "u", f"《{TITLE}》{statement}", "情况说明", "", 1.0)
+    assert revised_fact(TITLE + "申请截止日是哪天", [source], [notice]) is veto

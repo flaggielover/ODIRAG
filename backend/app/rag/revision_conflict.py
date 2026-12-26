@@ -20,6 +20,7 @@ _SCALE = {"亿": 100000000, "万": 10000, "千": 1000, None: 1}
 _DATE = re.compile(r"(\d{4})[年./-](\d{1,2})[月./-](\d{1,2})日?")
 _ARTICLE = re.compile(r"第[一二三四五六七八九十百零〇0-9]+条")
 _UNIT = re.compile(r"每(?:艘|户|人|台|家|辆|亩|吨|年|次|项|个)")
+_PROGRAM = re.compile(r"(?:培训|交通|住宿|伙食|保险|维修|安置)(?=费?(?:补助|补贴|奖补|资助|标准))")
 _STANDARD = re.compile(r"补[助贴]|奖[励补]|资助|金额|标准")
 _OTHER_ACCOUNT = re.compile(
     r"总[额计]|合计|累计|共计|预算|经费|费用|罚款|违约金|管理费|资金(?!标准|金额)"
@@ -27,25 +28,26 @@ _OTHER_ACCOUNT = re.compile(
 _OTHER_TERM = re.compile(r"申请|申报|受理|材料|资格|范围|条件|对象|期限|日期|时间")
 _DRAFT = re.compile(r"草案|征求意见稿|建议稿|拟稿|拟修改|拟调整")
 _APPLICATION_END = re.compile(
-    r"截止|截至|(?:申请|申报|受理)(?:期限|时限|截止|受理时间|时间延|至|延长至)|受理申请至"
+    r"截止|(?:申请|申报|受理)(?:时间|日期)?"
+    r"(?:截至|期限|时限|受理时间|时间延|至|延长至)|受理申请至"
 )
-_OTHER_DATE = re.compile(r"培训|交付|说明会|审核|下载|拨付|验收|公示|评审")
+_OTHER_DATE = re.compile(r"培训|交付|说明会|审核|下载|拨付|验收|公示|评审|施工|项目完成")
 _CHANGE = re.compile(
     r"调[整高低]|变更|修[订改]|提高|上调|下调|降低|改为|延[长期至后]|提前|顺延|推迟|另行"
 )
 _BASIS = re.compile(r"(?:根据|依据|参照|按照|依照)$")
 _UNASSERTED = re.compile(
     r"拟|建议|草案|征求意见|不属实|不实|谣言|误传|失实|不变|并非|并未|不予|暂不|"
-    r"是否|尚无定论|没有定论|(?:未|不)(?:作|予以)?(?:调整|变更|修改|提高|延长)"
+    r"是否|未获(?:批准|通过)|尚无定论|没有定论|(?:未|不)(?:作|予以)?(?:调整|变更|修改|提高|延长)"
 )
 _RETRACTION = re.compile(
-    r"(?:(?:该|此|这一|上述)?(?:说法|消息|传言|表述|信息))?(?:并)?"
+    r"(?:(?:该|此|这一|上述|以上)?(?:说法|消息|传言|表述|信息))?(?:并)?"
     r"(?:不属实|失实|不实|(?:系|是|纯属)(?:谣言|误传))"
 )
 _CONNECTIVE = re.compile(r"(?:经(?:研究|审议|讨论)(?:决定|同意)?|决定|现决定)")
 _ADVERBIAL = re.compile(r"(?:现|后|再|已|将|决定|统一|一律|现决定|现将|由|从|自)?")
 _TITLES = re.compile(r"《([^《》]+)》")
-_CLAUSE = re.compile(r"[，,（()）]|并且|且|但是|但|同时")
+_CLAUSE = re.compile(r"[，,（()）]|并且|且|但是|但|同时|并(?=保持|维持)")
 _HEADING = re.compile(r"(?:修订|修改|调整|变更)(?:如下|情况)?[：:]?$")
 
 
@@ -137,6 +139,19 @@ def _parts(sentence: str) -> Iterator[str]:
         yield sentence[start:]
 
 
+def _sentences(content: str) -> Iterator[str]:
+    """An adjacent bare predicate may complete the previous sentence's subject."""
+    run: list[str] = []
+    for sentence in re.split(r"[。；;！？]", "".join(content.split())):
+        first = next(_parts(sentence), "")
+        if run and not _continuation(first):
+            yield "，".join(run)
+            run = []
+        run.append(sentence)
+    if run:
+        yield "，".join(run)
+
+
 def _sections(hit: RetrievalHit, title: str) -> Iterator[list[str]]:
     """Inherit a revision heading, never a passing reference across sentences."""
     heading = "".join(hit.title.split())
@@ -144,7 +159,7 @@ def _sections(hit: RetrievalHit, title: str) -> Iterator[list[str]]:
         return
     owner = hit.metadata.get("attachment_id") is None and _owns_heading(heading, title)
     carry = False
-    for sentence in re.split(r"[。；;！？]", "".join(hit.content.split())):
+    for sentence in _sentences(hit.content):
         active = owner or carry
         carry = False
         section: list[str] = []
@@ -163,37 +178,59 @@ def _sections(hit: RetrievalHit, title: str) -> Iterator[list[str]]:
 
 
 def _continuation(clause: str) -> bool:
+    if clause.startswith("现为"):
+        return True
     if not (change := _CHANGE.search(clause)):
         return False
     prefix = _DATE.sub("", clause[: change.start()], count=1)
     return bool(_ADVERBIAL.fullmatch(prefix))
 
 
-def _field(clause: str, money: bool) -> str:
+def _disbursement(clause: str) -> bool:
+    # Reporting an expenditure does not set a per-recipient allowance.
+    return "发放" in clause and "标准" not in clause and not _UNIT.search(clause)
+
+
+@dataclass(frozen=True)
+class _Subject:
+    unit: str
+    program: str
+
+
+def _field(clause: str, money: bool) -> _Subject | None:
     if money:
-        if _OTHER_ACCOUNT.search(clause):
-            return ""
+        if _OTHER_ACCOUNT.search(clause) or _disbursement(clause):
+            return None
         if _OTHER_TERM.search(clause) and not _MONEY.search(clause):
-            return ""
+            return None
         match = _STANDARD.search(clause)
     else:
         if _OTHER_DATE.search(clause):
-            return ""
+            return None
         match = _APPLICATION_END.search(clause)
-    return match[0] if match else ""
+    if match is None:
+        return None
+    unit = _UNIT.search(clause) if money else None
+    program = _PROGRAM.search(clause) if money else None
+    return _Subject(unit[0] if unit else "", program[0] if program else "")
 
 
 @dataclass(frozen=True)
 class _Claim:
     values: tuple[Decimal | tuple[int, int, int], ...]
     article: str
-    unit: str
-    typed: bool
+    subject: _Subject | None
 
-    def conflicts(self, original: _Claim) -> bool:
-        if self.unit and original.unit and self.unit != original.unit:
-            return False
-        if not self.typed:
+    def conflicts(self, original: _Claim, title: str) -> bool:
+        if self.subject and original.subject:
+            # A named auxiliary allowance may share the same currency and rate.
+            program = self.subject.program
+            if program and program != original.subject.program and program not in title:
+                return False
+            unit = self.subject.unit
+            if unit and original.subject.unit and unit != original.subject.unit:
+                return False
+        else:
             # An unlabelled textual substitution must replace this very value.
             if self.article and original.article and self.article != original.article:
                 return False
@@ -202,14 +239,13 @@ class _Claim:
         return not self.values or set(original.values) != {self.values[-1]}
 
 
-def _extract(clause: str, money: bool, field: str) -> _Claim | None:
+def _extract(clause: str, money: bool, field: _Subject | None) -> _Claim | None:
     values: tuple[Decimal | tuple[int, int, int], ...]
     if money:
         values = tuple(Decimal(m[1]) * _SCALE[m[2]] for m in _MONEY.finditer(clause))
     else:
         values = tuple((int(m[1]), int(m[2]), int(m[3])) for m in _DATE.finditer(clause))
     article = _ARTICLE.search(clause)
-    unit = _UNIT.search(clause) if money else None
     replacement = (
         article
         and len(values) == 2
@@ -218,21 +254,23 @@ def _extract(clause: str, money: bool, field: str) -> _Claim | None:
     )
     if not (field or replacement) or not (values or _CHANGE.search(clause)):
         return None
-    return _Claim(values, article[0] if article else "", unit[0] if unit else "", bool(field))
+    return _Claim(values, article[0] if article else "", field)
 
 
 def _claims(parts: list[str], money: bool) -> Iterator[_Claim]:
     """A bare predicate may inherit a field but never the preceding value."""
-    field = ""
+    field: _Subject | None = None
     for i, part in enumerate(parts):
         following = parts[i + 1] if i + 1 < len(parts) else ""
         if _UNASSERTED.search(part) or _RETRACTION.fullmatch(following):
-            field = ""
+            # A denial may be followed by a correction. Retain only the named
+            # field for a new affirmative predicate, never its denied value.
+            field = _field(part, money) if "不变" in part else None
             continue
         if _CONNECTIVE.fullmatch(part):
             continue
         explicit = _field(part, money)
-        field = explicit or (field if _continuation(part) else "")
+        field = explicit or (field if _continuation(part) else None)
         if claim := _extract(part, money, field):
             yield claim
 
@@ -245,12 +283,12 @@ def _contradicts(
         claim
         for sentence in re.split(r"[。；;！？]", source)
         for claim in _claims(_CLAUSE.split(sentence), money)
-        if claim.typed and claim.values
+        if claim.subject and claim.values
     ]
     if not originals:
         return False
     return any(
-        update.conflicts(original)
+        update.conflicts(original, title)
         for notice in _notices(fact, context)
         for section in _sections(notice, title)
         for update in _claims(section, money)
