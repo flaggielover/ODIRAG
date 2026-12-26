@@ -1613,35 +1613,48 @@ def _followup_veto(
     return False
 
 
-def _quoted_transition(request: str, body: str) -> bool:
-    if _BARE_START.fullmatch(request):
-        field = _OTHER_EVENT
-    elif _BARE_LIMIT.fullmatch(request):
-        field = _APPLICATION_END
-    else:
-        field = _STANDARD
-    if "《" not in body:
+def _quoted_transition(request: str, sentence: str, competing: bool) -> bool:
+    """Only exclude an isolated report, never a provision with a reference."""
+    mention = _TITLES.match(sentence)
+    if not mention:
         return False
-    transition = False
-    other_field = False
-    for sentence in re.split(r"[。；;！？]", "".join(body.split())):
-        content = _TITLES.sub("", sentence)
-        if sentence != content and (_CHANGE.search(content) or _UNASSERTED.search(content)):
-            if field.search(content):
-                return True
-            transition = True
-        elif field.search(content):
-            other_field = True
-    return transition and not other_field
+    statement = sentence[mention.end() :]
+    if _RETRACTION.search(statement) or _DENIED_EVENT.fullmatch("@" + statement):
+        return True
+    if not competing or not _CHANGE.search(statement):
+        return False
+    # A direct new value is still eligible. An old-to-new transition or
+    # a change to a different field must not join an independent original
+    # solely on the strength of words in the quoted instrument's title.
+    if _BARE_START.fullmatch(request):
+        return not (_OTHER_EVENT.search(statement) and len(_values(statement, False)) == 1)
+    return not _single_value(statement, _asks_benefit(request), request)
+
+
+def _followup_original(request: str, hit: RetrievalHit) -> bool:
+    if _BARE_START.fullmatch(request):
+        return policy_timing(hit).supported
+    money = _asks_benefit(request)
+    if not _single_value("".join(hit.content.split()), money, request):
+        return False
+    return any(
+        claim.subject and _requested_field(request, hit, claim.subject)
+        for claim in _assertions(hit, money)
+    )
 
 
 def _followup_sources(aspect: str, hits: Sequence[RetrievalHit]) -> Sequence[RetrievalHit]:
     request = _bare_predicate("".join(aspect.split()))
     if not request:
         return hits
-    # A quoted transition (including a denial) is veto context, not a
-    # direct source for the field when a bare request precedes its subject.
-    return tuple(h for h in hits if not _quoted_transition(request, h.content))
+    originals = {h.document_id for h in hits if _followup_original(request, h)}
+    result = []
+    for hit in hits:
+        competing = bool(originals) and originals != {hit.document_id}
+        parts = "".join(hit.content.split()).removesuffix("。").split("。")
+        if not all(_quoted_transition(request, part, competing) for part in parts):
+            result.append(hit)
+    return result
 
 
 def _start_retraction(hit: RetrievalHit) -> bool:
