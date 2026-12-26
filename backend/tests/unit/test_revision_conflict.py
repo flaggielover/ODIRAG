@@ -30,11 +30,29 @@ DEADLINE = "申请截止日期延长至2024年9月30日"
 )
 @pytest.mark.parametrize("reverse", [False, True])
 def test_require_direct_change_of_requested_fact(suffix, body, veto, reverse):
-    fact = RetrievalHit("c", "d", "本办法自2024年1月1日起执行。", TITLE, "", 1.0)
+    # Include the actual price and deadline the original parameterized
+    # assertions compare. A commencement-only hit must not own those facts.
+    timing = RetrievalHit("c", "d", "本办法自2024年1月1日起执行。", TITLE, "", 1.0)
+    fact = RetrievalHit(
+        "t",
+        "d",
+        "每艘补助标准为5万元。申请截止日期为2024年3月31日。" + timing.content,
+        TITLE,
+        "",
+        1.0,
+    )
     change = RetrievalHit("n", "u", body, "调整通知", "", 1.0)
     query = f"《{TITLE}》{suffix}？"
     assert not revised_fact(query, [fact], [fact])
     assert revised_fact(query, [fact], [change, fact] if reverse else [fact, change]) is veto
+    terms = RetrievalHit(
+        "t", "d", "每艘补助标准为5万元。申请截止日期为2024年3月31日。", TITLE, "", 1.0
+    )
+    pool = [terms, timing] if reverse else [timing, terms]
+    context = [change, *pool] if reverse else [*pool, change]
+    assert revised_fact(query, pool, context) is veto
+    if "补助" in suffix or "截止" in suffix:
+        assert not revised_fact(query, [timing], context)
 
 
 @pytest.mark.parametrize(
@@ -101,3 +119,85 @@ def test_deadline_scope_across_clauses(update, expected):
     fact = RetrievalHit("c", "d", "申请截止日期为2024年3月31日。", TITLE, "", 1.0)
     notice = RetrievalHit("n", "u", f"《{TITLE}》{update}", "新通知", "", 1.0)
     assert revised_fact(TITLE + "申请截止日期是哪天", [fact], [notice]) is expected
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    "meta,expected",
+    [
+        ({"chunk_index": 4}, True),
+        ({"chunk_index": 3}, False),
+        ({"chunk_index": 5}, False),
+        ({"chunk_index": 4, "document_version": "2"}, False),
+        ({"chunk_index": 4, "attachment_id": 1}, False),
+        ({"chunk_index": True}, False),
+        ({}, False),
+    ],
+)
+def test_projection_only_across_adjacent_source_parts(reverse, meta, expected):
+    source = RetrievalHit("c", "d", "第三条每艘补助标准5万元。", TITLE, "", 1.0)
+    heading = RetrievalHit(
+        "h",
+        "u",
+        f"对《{TITLE}》修改如下：",
+        "通知",
+        "",
+        1.0,
+        metadata={"chunk_index": 3, "document_version": "1"},
+    )
+    terms = RetrievalHit(
+        "n",
+        "u",
+        "第三条中的“5万元”修改为“8万元”。",
+        "通知",
+        "",
+        1.0,
+        metadata={"document_version": "1", **meta},
+    )
+    context = [heading, terms] if not reverse else [terms, heading]
+    assert revised_fact(TITLE + "补助金额是多少", [source], context) is expected
+
+
+@pytest.mark.parametrize(
+    "body,veto",
+    [
+        ("本次建议调整为8万元。", False),
+        ("每人补助标准改为8万元。", False),
+        ("每艘补助标准仍为50000元。", False),
+        ("第三条中‘5万元’修改为‘8万元’。", True),
+        ("第五条中‘5万元’修改为‘8万元’。", False),
+        ("第三条中‘2万元’修改为‘8万元’。", False),
+        ("《乙市办法》补助标准改为8万元。", False),
+        ("《乙市办法》已修改。补助标准改为8万元。", False),
+        ("每艘补助标准调整为8万元的说法不属实。每艘补助标准应为6万元。", True),
+        ("每艘补助标准由5万元调整为8万元，其他事项没有调整。", True),
+        ("每艘补助标准，现提高至8万元。", True),
+        ("每艘补助标准，现提高至8万元，系误传。", False),
+        ("每艘补助标准提高至8万元，培训安排的消息系误传。", True),
+        ("经征求意见，调整每艘补助标准为8万元。", True),
+        ("将申请截止日期调整为2024年9月30日，补助标准不变。", False),
+    ],
+)
+def test_document_scope_and_replacement_binding(body, veto):
+    original = RetrievalHit("c", "d", "第三条每艘补助标准5万元。", TITLE, "", 1.0)
+    notice = RetrievalHit("n", "u", body, f"关于修改《{TITLE}》的决定", "", 1.0)
+    assert revised_fact(TITLE + "每艘补助标准是多少", [original], [notice]) is veto
+
+
+@pytest.mark.parametrize("title", [TITLE, TITLE + "（试行）"])
+@pytest.mark.parametrize(
+    "update,veto",
+    [
+        ("延长补助申请截止日期至2024年8月31日。", False),
+        ("调整补助申请条件。", False),
+        ("第三条培训经费由5万元改为8万元。", False),
+        ("补助资金标准调整为8万元。", True),
+        ("补助标准将另行公布。", True),
+        ("每艘补助由5万元调整为6万元。", True),
+        ("补助总额调整为100万元。", False),
+    ],
+)
+def test_fact_kind_survives_policy_title_modifiers(title, update, veto):
+    original = RetrievalHit("c", "d", "第三条每艘补助标准5万元。", title, "", 1.0)
+    notice = RetrievalHit("n", "u", f"《{title}》{update}", "情况说明", "", 1.0)
+    assert revised_fact(title + "每艘补助标准是多少", [original], [notice]) is veto

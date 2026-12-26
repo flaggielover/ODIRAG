@@ -218,3 +218,105 @@ async def test_non_conflicting_notification_keeps_supported_answer(
     answer = response.json()
     assert not answer["refusal"] and "5万元" in answer["answer"]
     assert any("5万元" in cite["quote"] for cite in answer["citations"])
+
+
+_AMENDMENT = f"关于修改《{TITLE}》的决定"
+_EXTENSION = f"关于延长《{TITLE}》申请期限的通知"
+_A = "每艘补助标准由5万元调整为8万元"
+_D = "申请截止日期延长至2024年9月30日"
+_R = f"《{TITLE}》"
+_ORIGINAL = (
+    "第三条 每艘补助标准为5万元。\n\n第五条 申请截止日期为2024年3月31日。"
+    "\n\n第十条 本办法自2024年1月1日起执行。"
+)
+_QUESTIONS = {
+    "5万元": ["每艘补助标准是多少", "每艘补助金额是多少"],
+    "2024年3月31日": ["申请截止日期是哪天", "申请什么时候截止"],
+    "2024年1月1日": ["什么时候开始适用", "现在开始执行了吗"],
+}
+
+
+@pytest.mark.parametrize(
+    "title,change,old,veto",
+    [
+        ("调整通知", f"根据各县建议，{_R}{_A}。", "5万元", True),
+        ("调整通知", f"经征求意见，决定将{_R}{_A}。", "5万元", True),
+        ("调整通知", f"{_R}{_A}（其他条款不变）。", "5万元", True),
+        ("调整通知", f"{_R}{_A}且申请条件不变。", "5万元", True),
+        ("调整通知", f"{_R}已经修改。每艘补助标准调整为8万元。", "5万元", True),
+        ("调整通知", f"对{_R}修改如下：\n第三条修改为：“每艘补助标准为8万元。”", "5万元", True),
+        ("调整通知", f"按照{_R}修订情况，每艘补助标准现为8万元。", "5万元", True),
+        (_AMENDMENT, "将第三条修改为：“每艘补助标准为8万元。”", "5万元", True),
+        (_AMENDMENT, "将第三条中的“5万元”修改为“8万元”。", "5万元", True),
+        ("调整通知", f"根据群众建议，{_R}{_D}。", "2024年3月31日", True),
+        ("调整通知", f"{_R}{_D}（其他要求不变）。", "2024年3月31日", True),
+        (_EXTENSION, f"{_D}。", "2024年3月31日", True),
+        (_AMENDMENT, "将第五条中的“2024年3月31日”修改为“2024年9月30日”。", "2024年3月31日", True),
+        ("调整通知", f"{_R}延期至2024年7月1日起执行。", "2024年1月1日", True),
+        *[
+            ("情况说明", f"{_R}{body}。", "5万元", False)
+            for body in (
+                "每艘补助标准仍为5万元",
+                "每艘补助5万元，请尽快拨付",
+                "实施以来，累计发放补助300万元",
+                "2024年度预算为2000万元",
+                "首批补助资金1200万元已经下达",
+                "宣传资料印制费用为2万元",
+                "补助标准调整为8万元的消息系误传",
+                "补助标准是否提高到8万元，目前没有定论",
+                "补助标准为50000元，另有培训经费8万元",
+                "第三条补助标准不变，其他费用调整为8万元",
+            )
+        ],
+        *[
+            ("情况说明", f"{_R}{body}为2024年9月30日。", "2024年3月31日", False)
+            for body in (
+                "申请材料下载日期",
+                "申请政策说明会日期",
+                "首批申请审核完毕日期",
+                "培训截止日期",
+                "申请开始日期",
+            )
+        ],
+    ],
+)
+async def test_multi_field_amendments(app, client, auth_headers, title, change, old, veto):
+    async with app.state.database.session_factory() as session:
+        source = Source(
+            source_key="multi-field",
+            name="市政府",
+            domain="example.gov",
+            homepage_url="https://example.gov",
+            official_status="official",
+        )
+        for i, (name, content) in enumerate([(TITLE, _ORIGINAL), (title, change)]):
+            doc = Document(
+                document_id=f"field-{i}",
+                title=name,
+                publish_date=date(2023 + i, 3, 1),
+                source=source,
+                content=content,
+                source_url=f"https://example.gov/{i}",
+                final_status="approved",
+            )
+            session.add(doc)
+            await session.commit()
+            (
+                await client.post(f"/api/documents/{doc.id}/reindex", headers=auth_headers)
+            ).raise_for_status()
+    for suffix in _QUESTIONS[old]:
+        response = await client.post(
+            "/api/chat", headers=auth_headers, json={"query": TITLE + suffix + "？"}
+        )
+        response.raise_for_status()
+        a = response.json()
+        trace = (await client.get("/api/chat/traces/" + a["trace_id"], headers=auth_headers)).json()
+        for channel in ("bm25_results_json", "vector_results_json"):
+            assert {hit["document_id"] for hit in trace[channel]} == {"field-0", "field-1"}
+        assert a["refusal"] is veto, (suffix, a["answer"], a["refusal_reasons"])
+        if veto:
+            assert not a["citations"] and old not in a["answer"]
+            assert "conflicting_evidence" in a["refusal_reasons"]
+        else:
+            assert old in a["answer"]
+            assert any(old in cite["quote"] for cite in a["citations"])

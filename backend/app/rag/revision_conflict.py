@@ -1,9 +1,10 @@
-"""Veto conflicting evidence. Do not choose a new value or resolve policy history."""
+"""Veto superseded evidence, without selecting a replacement or resolving history."""
 
 from __future__ import annotations
 
 import re
 from collections.abc import Iterator, Sequence
+from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal
 
@@ -12,27 +13,40 @@ from app.retrieval.models import RetrievalHit
 
 _AMOUNT = re.compile(r"金额|补助标准|补贴标准|多少钱|多少万?元")
 _LIMIT = re.compile(r"截止|截至|申请期限|申报期限")
+_HISTORY = re.compile(r"(?:调整|变更|修订|修改)前")
+_OTHER_TOPIC = re.compile(r"申请|受理|申报|培训|项目|对象|范围|条件|资格|材料|部门")
 _MONEY = re.compile(r"(\d{1,16}(?:\.\d+)?)(亿|万|千)?元")
 _SCALE = {"亿": 100000000, "万": 10000, "千": 1000, None: 1}
 _DATE = re.compile(r"(\d{4})[年./-](\d{1,2})[月./-](\d{1,2})日?")
-_APPLICATION = re.compile(r"截止|截至|受理|申请|申报")
-_CHANGE = re.compile(
-    r"调[整高低]|变更|修改|提高|上调|下调|降低|改为|延[长期至后]|提前|顺延|推迟|另行"
+_ARTICLE = re.compile(r"第[一二三四五六七八九十百零〇0-9]+条")
+_UNIT = re.compile(r"每(?:艘|户|人|台|家|辆|亩|吨|年|次|项|个)")
+_STANDARD = re.compile(r"补[助贴]|奖[励补]|资助|金额|标准")
+_OTHER_ACCOUNT = re.compile(
+    r"总[额计]|合计|累计|共计|预算|经费|费用|罚款|违约金|管理费|资金(?!标准|金额)"
 )
-_UNASSERTED = re.compile(
-    r"拟|建议|草案|征求意见|不属实|不实|谣言|失实|不变|并非|并未|不予|暂不|未(?:作|予以)?(?:调整|变更|修改|提高|延长)"
+_OTHER_TERM = re.compile(r"申请|申报|受理|材料|资格|范围|条件|对象|期限|日期|时间")
+_DRAFT = re.compile(r"草案|征求意见稿|建议稿|拟稿|拟修改|拟调整")
+_APPLICATION_END = re.compile(
+    r"截止|截至|(?:申请|申报|受理)(?:期限|时限|截止|受理时间|时间延|至|延长至)|受理申请至"
+)
+_OTHER_DATE = re.compile(r"培训|交付|说明会|审核|下载|拨付|验收|公示|评审")
+_CHANGE = re.compile(
+    r"调[整高低]|变更|修[订改]|提高|上调|下调|降低|改为|延[长期至后]|提前|顺延|推迟|另行"
 )
 _BASIS = re.compile(r"(?:根据|依据|参照|按照|依照)$")
-_OTHER_ACCOUNT = re.compile(r"培训经费|管理费|预算总额|罚款|违约金")
-_OTHER_TOPIC = re.compile(r"申请|受理|申报|培训|项目|对象|范围|条件|资格|材料|部门")
-_HISTORY = re.compile(r"(?:调整|变更|修订|修改)前")
-
-
-# Only a stand-alone denial can retract the immediately preceding claim.
-# "Other terms remain unchanged" and denials about other topics must not.
-_RETRACTION = re.compile(
-    r"(?:(?:该|此|这一|上述)?(?:说法|消息|传言|表述|信息))?(?:并)?(?:不属实|失实|不实|(?:系|是|纯属)谣言)"
+_UNASSERTED = re.compile(
+    r"拟|建议|草案|征求意见|不属实|不实|谣言|误传|失实|不变|并非|并未|不予|暂不|"
+    r"是否|尚无定论|没有定论|(?:未|不)(?:作|予以)?(?:调整|变更|修改|提高|延长)"
 )
+_RETRACTION = re.compile(
+    r"(?:(?:该|此|这一|上述)?(?:说法|消息|传言|表述|信息))?(?:并)?"
+    r"(?:不属实|失实|不实|(?:系|是|纯属)(?:谣言|误传))"
+)
+_CONNECTIVE = re.compile(r"(?:经(?:研究|审议|讨论)(?:决定|同意)?|决定|现决定)")
+_ADVERBIAL = re.compile(r"(?:现|后|再|已|将|决定|统一|一律|现决定|现将|由|从|自)?")
+_TITLES = re.compile(r"《([^《》]+)》")
+_CLAUSE = re.compile(r"[，,（()）]|并且|且|但是|但|同时")
+_HEADING = re.compile(r"(?:修订|修改|调整|变更)(?:如下|情况)?[：:]?$")
 
 
 def _published(hit: RetrievalHit) -> date | None:
@@ -46,82 +60,202 @@ def _relevant(fact: RetrievalHit, notice: RetrievalHit) -> bool:
     if notice.document_id == fact.document_id:
         return False
     old, new = _published(fact), _published(notice)
-    # Tied or unknown publication order cannot justify ignoring a conflict.
     return old is None or new is None or old <= new
 
 
-# Only a predicate without its own subject may borrow the preceding field.
-_CONNECTIVE = re.compile(r"(?:经(?:研究|审议|讨论)(?:决定|同意)?|决定|现决定)")
-_ADVERBIAL = re.compile(r"(?:现|后|再|已|将|决定|统一|一律|现决定|现将|由|从|自)?")
+def _notices(fact: RetrievalHit, context: Sequence[RetrievalHit]) -> Iterator[RetrievalHit]:
+    """Recover contiguous cuts only from a single, unambiguous source/version."""
+    groups: dict[tuple[object, ...], dict[int, list[RetrievalHit]]] = {}
+    for hit in context:
+        if not _relevant(fact, hit):
+            continue
+        index = hit.metadata.get("chunk_index")
+        if type(index) is not int or index < 0:
+            yield hit
+            continue
+        key = (
+            hit.document_id,
+            hit.title,
+            _published(hit),
+            hit.metadata.get("document_version"),
+            hit.metadata.get("attachment_id"),
+        )
+        groups.setdefault(key, {}).setdefault(index, []).append(hit)
+    for positions in groups.values():
+        yield from _contiguous(positions)
+
+
+def _contiguous(positions: dict[int, list[RetrievalHit]]) -> Iterator[RetrievalHit]:
+    run: list[RetrievalHit] = []
+    previous = -1
+    for index, parts in sorted(positions.items()):
+        if run and (index != previous + 1 or len(parts) != 1):
+            yield replace(run[0], content="".join(h.content for h in run))
+            run.clear()
+        if len(parts) == 1:
+            run.extend(parts)
+        else:
+            yield from parts
+        previous = index
+    if run:
+        yield replace(run[0], content="".join(h.content for h in run))
+
+
+def _owns_heading(heading: str, title: str) -> bool:
+    names = _TITLES.findall(heading)
+    return bool(
+        (names == [title] if names else title in heading)
+        and _CHANGE.search(heading.replace(title, ""))
+    )
+
+
+def _bind(clause: str, title: str, owner: bool) -> tuple[bool, str]:
+    """An explicit reference supersedes title/section ownership, even if foreign."""
+    if title not in clause:
+        return owner and "《" not in clause, clause
+    before, _, rest = clause.partition(title)
+    if before.endswith("《") and not rest.startswith("》"):
+        return False, ""
+    if "《" in before.removesuffix("《") or _UNASSERTED.search(before):
+        return False, ""
+    body = rest.removeprefix("》").partition("《")[0]
+    if _BASIS.search(before.removesuffix("《")) and not _HEADING.fullmatch(body):
+        return False, ""
+    return True, body
+
+
+def _parts(sentence: str) -> Iterator[str]:
+    """Parenthesis and comma boundaries inside a quoted title are literal."""
+    start = 0
+    for boundary in re.finditer(rf"{_TITLES.pattern}|{_CLAUSE.pattern}", sentence):
+        if boundary[0].startswith("《"):
+            continue
+        if boundary.start() > start:
+            yield sentence[start : boundary.start()]
+        start = boundary.end()
+    if start < len(sentence):
+        yield sentence[start:]
+
+
+def _sections(hit: RetrievalHit, title: str) -> Iterator[list[str]]:
+    """Inherit a revision heading, never a passing reference across sentences."""
+    heading = "".join(hit.title.split())
+    if _DRAFT.search(heading.replace(title, "")):
+        return
+    owner = hit.metadata.get("attachment_id") is None and _owns_heading(heading, title)
+    carry = False
+    for sentence in re.split(r"[。；;！？]", "".join(hit.content.split())):
+        active = owner or carry
+        carry = False
+        section: list[str] = []
+        for clause in _parts(sentence):
+            active, body = _bind(clause, title, active)
+            if "《" in clause or title in clause:
+                yield section
+                section = []
+                owner &= active
+                carry = active and bool(_HEADING.search(body)) and not _UNASSERTED.search(body)
+            if active:
+                section.append(body)
+            if "《" in body or clause.count("《") > 1:
+                active = owner = carry = False
+        yield section
 
 
 def _continuation(clause: str) -> bool:
-    change = _CHANGE.search(clause)
-    if not change:
+    if not (change := _CHANGE.search(clause)):
         return False
     prefix = _DATE.sub("", clause[: change.start()], count=1)
     return bool(_ADVERBIAL.fullmatch(prefix))
 
 
-def _claims(body: str) -> Iterator[str]:
-    """Keep an application subject across commas, never across a new topic."""
-    clauses = [part for part in re.split("[，,]", body) if part]
-    subject = ""
-    for i, clause in enumerate(clauses):
-        following = clauses[i + 1] if i + 1 < len(clauses) else ""
-        if _UNASSERTED.search(clause) or _RETRACTION.fullmatch(following):
-            subject = ""
-            continue
-        application = _APPLICATION.search(clause)
-        if application:
-            subject = application[0]
-        elif subject and not _CONNECTIVE.fullmatch(clause):
-            # Carry only the field name, never an earlier date or amount.
-            if _continuation(clause):
-                clause = subject + clause
-            subject = ""
-        yield clause
-
-
-def _statements(content: str, title: str) -> Iterator[str]:
-    """Bound ownership to the named instrument, not the whole notice."""
-    text = "".join(content.split())
-    for sentence in re.split(r"[。；;！？]", text):
-        before, found, rest = sentence.partition(title)
-        if not found or _BASIS.search(before.removesuffix("《")) or _UNASSERTED.search(before):
-            continue
-        if "《" in before and not before.endswith("《"):
-            continue
-        # Do not borrow values from a following instrument or treat a
-        # different (longer) quoted title as a reference to this one.
-        if before.endswith("《") and not rest.startswith("》"):
-            continue
-        body = rest.removeprefix("》").partition("《")[0]
-        yield from _claims(body)
-
-
-def _money(text: str) -> list[Decimal]:
-    return [Decimal(m[1]) * _SCALE[m[2]] for m in _MONEY.finditer(text)]
-
-
-def _dates(text: str) -> list[tuple[int, int, int]]:
-    return [(int(m[1]), int(m[2]), int(m[3])) for m in _DATE.finditer(text)]
-
-
-def _contradicts(body: str, statement: str, money: bool) -> bool:
+def _field(clause: str, money: bool) -> str:
     if money:
-        if _OTHER_ACCOUNT.search(statement):
+        if _OTHER_ACCOUNT.search(clause):
+            return ""
+        if _OTHER_TERM.search(clause) and not _MONEY.search(clause):
+            return ""
+        match = _STANDARD.search(clause)
+    else:
+        if _OTHER_DATE.search(clause):
+            return ""
+        match = _APPLICATION_END.search(clause)
+    return match[0] if match else ""
+
+
+@dataclass(frozen=True)
+class _Claim:
+    values: tuple[Decimal | tuple[int, int, int], ...]
+    article: str
+    unit: str
+    typed: bool
+
+    def conflicts(self, original: _Claim) -> bool:
+        if self.unit and original.unit and self.unit != original.unit:
             return False
-        amounts = _money(statement)
-        if amounts:
-            return set(_money(body)) != {amounts[-1]}
-        return bool(_AMOUNT.search(statement) and _CHANGE.search(statement))
-    if not _APPLICATION.search(statement):
+        if not self.typed:
+            # An unlabelled textual substitution must replace this very value.
+            if self.article and original.article and self.article != original.article:
+                return False
+            if len(self.values) != 2 or self.values[0] not in original.values:
+                return False
+        return not self.values or set(original.values) != {self.values[-1]}
+
+
+def _extract(clause: str, money: bool, field: str) -> _Claim | None:
+    values: tuple[Decimal | tuple[int, int, int], ...]
+    if money:
+        values = tuple(Decimal(m[1]) * _SCALE[m[2]] for m in _MONEY.finditer(clause))
+    else:
+        values = tuple((int(m[1]), int(m[2]), int(m[3])) for m in _DATE.finditer(clause))
+    article = _ARTICLE.search(clause)
+    unit = _UNIT.search(clause) if money else None
+    replacement = (
+        article
+        and len(values) == 2
+        and _CHANGE.search(clause)
+        and not (_OTHER_ACCOUNT if money else _OTHER_DATE).search(clause)
+    )
+    if not (field or replacement) or not (values or _CHANGE.search(clause)):
+        return None
+    return _Claim(values, article[0] if article else "", unit[0] if unit else "", bool(field))
+
+
+def _claims(parts: list[str], money: bool) -> Iterator[_Claim]:
+    """A bare predicate may inherit a field but never the preceding value."""
+    field = ""
+    for i, part in enumerate(parts):
+        following = parts[i + 1] if i + 1 < len(parts) else ""
+        if _UNASSERTED.search(part) or _RETRACTION.fullmatch(following):
+            field = ""
+            continue
+        if _CONNECTIVE.fullmatch(part):
+            continue
+        explicit = _field(part, money)
+        field = explicit or (field if _continuation(part) else "")
+        if claim := _extract(part, money, field):
+            yield claim
+
+
+def _contradicts(
+    fact: RetrievalHit, title: str, money: bool, context: Sequence[RetrievalHit]
+) -> bool:
+    source = "".join(fact.content.split())
+    originals = [
+        claim
+        for sentence in re.split(r"[。；;！？]", source)
+        for claim in _claims(_CLAUSE.split(sentence), money)
+        if claim.typed and claim.values
+    ]
+    if not originals:
         return False
-    days = _dates(statement)
-    if days:
-        return set(_dates(body)) != {days[-1]}
-    return bool(_CHANGE.search(statement))
+    return any(
+        update.conflicts(original)
+        for notice in _notices(fact, context)
+        for section in _sections(notice, title)
+        for update in _claims(section, money)
+        for original in originals
+    )
 
 
 def _veto(question: str, title: str, fact: RetrievalHit, context: Sequence[RetrievalHit]) -> bool:
@@ -129,14 +263,7 @@ def _veto(question: str, title: str, fact: RetrievalHit, context: Sequence[Retri
     if money or _LIMIT.search(question):
         if _HISTORY.search(question):
             return False
-        return any(
-            _contradicts("".join(fact.content.split()), statement, money)
-            for notice in context
-            if _relevant(fact, notice)
-            for statement in _statements(notice.content, title)
-        )
-    # Look at the evidence for the named document, not the wording or
-    # word order of the question. A separate process has its own dates.
+        return _contradicts(fact, title, money, context)
     if _OTHER_TOPIC.search(question) or not policy_timing(fact).supported:
         return False
     return timing_conflict([fact], context)
