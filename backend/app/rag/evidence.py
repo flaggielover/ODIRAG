@@ -27,6 +27,12 @@ from app.rag.requirements import (
     scope_requested,
     separate_qualification,
 )
+from app.rag.revision_conflict import (
+    commencement_evidence,
+    provision_evidence,
+    provision_terms,
+    revised_fact,
+)
 from app.rag.timing import asks_effective_date, timing_conflict
 from app.retrieval import RetrievalHit
 
@@ -466,10 +472,13 @@ class EvidenceSufficiencyGate:
             _relation_failure(aspect, _searchable_text(hit).lower()) is None for hit in hits
         ):
             return _AspectAssessment(aspect, False, 0.0, "evidence_missing_required_relation", ())
-        if asks_effective_date(question) and timing_conflict(hits, context):
+        commencement = asks_effective_date(question)
+        if commencement:
+            hits, context = commencement_evidence(aspect, hits, context)
+        if (commencement and timing_conflict(hits, context)) or revised_fact(aspect, hits, context):
             return _AspectAssessment(aspect, False, 0.0, "conflicting_evidence", ())
-        candidates = hits
-        hits = tuple(hit for hit in hits if fact_in_body(question, hit))
+        candidates = provision_evidence(aspect, hits)
+        hits = tuple(hit for hit in candidates if fact_in_body(question, hit))
         if not hits:
             return _AspectAssessment(
                 aspect, False, 0.0, "evidence_missing_required_answer_shape", ()
@@ -477,7 +486,7 @@ class EvidenceSufficiencyGate:
         # A bare field question has no named subject. Normalize the field only
         # when a single document supplies an explicit recipient construction.
         bare_scope = generic_scope(aspect) and len({h.document_id for h in hits}) == 1
-        cleaned = _clean_for_matching(aspect)
+        cleaned = _clean_for_matching(provision_terms(aspect))
         terms = _weighted_terms(cleaned)
         if not terms:
             return _AspectAssessment(aspect, False, 0.0, "query_aspect_has_no_anchor", ())
@@ -654,7 +663,12 @@ def _groups(query: str, hits: Sequence[RetrievalHit]) -> list[list[Requirement]]
     groups = []
     previous = None
     for aspect in _query_aspects(query):
-        group = requirements(aspect, hits)
+        terms = provision_terms(aspect)
+        group = requirements(terms, hits)
+        if terms != aspect:
+            # Suppress a spurious policy name ("文件中规定") during parsing only.
+            # Restore the entire question for revision and article checks.
+            group = [Requirement(aspect, req.hits, req.subject) for req in group]
         if previous and len(group) == 1 and not group[0].subject:
             group = [Requirement(aspect, req.hits, req.subject) for req in previous]
         if group[0].subject:
