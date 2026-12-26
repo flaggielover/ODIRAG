@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import hashlib
 import json
@@ -12,6 +13,7 @@ from pathlib import Path
 from time import perf_counter
 
 import httpx
+from ada_directory import SerialStore, promote, unique_numbers
 from ada_isolated import IsolatedStore
 from app.bm25 import BM25Document, BM25Index
 from app.rerank import RerankResult
@@ -126,6 +128,7 @@ class MaxSim:
 
     def __init__(self, encoder, documents, features):
         self.encoder = encoder
+        self.numbers = {}
         self.index = dict(zip(documents, features, strict=True))
 
     def _rank(self, query, documents, top_k):
@@ -135,7 +138,10 @@ class MaxSim:
             similarity = tokens @ self.index[doc].T
             score = float(similarity.max(axis=1).mean())
             scores.append(RerankResult(i, score))
-        return sorted(scores, key=lambda r: (-r.score, r.index))[:top_k]
+        ranked = sorted(scores, key=lambda r: (-r.score, r.index))
+        if self.numbers:
+            ranked = promote(query, documents, ranked, self.numbers)
+        return ranked[:top_k]
 
     async def rerank(self, query, documents, top_k):
         if not 1 <= top_k <= len(documents) <= 60:
@@ -149,7 +155,27 @@ def rows(name, digest):
     return list(map(json.loads, checked(DATA / name, digest).splitlines()))
 
 
-async def run(folder):
+async def run(folder, *, reuse=False, identifiers=False):
+    kind = SerialStore if reuse else IsolatedStore
+    store = kind(url=URL, collection_name="isolated_" + uuid.uuid4().hex)
+    try:
+        await _experiment(folder, store, identifiers)
+    finally:
+        if reuse:
+            await store.aclose()
+            print(
+                json.dumps(
+                    {
+                        "closed": store.closed,
+                        "borrows": store.borrows,
+                        "returns": store.returns,
+                    }
+                ),
+                file=sys.stderr,
+            )
+
+
+async def _experiment(folder, store, identifiers):
     docs = rows(
         "candidate_corpus_v1/documents.metadata.jsonl",
         "d5a16aa1349657371112b17f070ded8e73d85334e06f9509c5308e162be9101f",
@@ -168,7 +194,6 @@ async def run(folder):
         )
         for d in docs
     ]
-    store = IsolatedStore(url=URL, collection_name="isolated_" + uuid.uuid4().hex)
     await store.verify_server()
     async with httpx.AsyncClient(trust_env=False, timeout=0.4) as client:
         response = await client.get(URL + "/collections")
@@ -178,6 +203,8 @@ async def run(folder):
     embed = LocalEncoder(folder)
     vectors, features = embed.encode(texts)
     rank = MaxSim(embed, texts, features)
+    if identifiers:
+        rank.numbers = unique_numbers(texts, docs)
     print(
         json.dumps(
             {
@@ -185,6 +212,8 @@ async def run(folder):
                 "token_bytes": sum(x.nbytes for x in rank.index.values()),
                 "documents": len(docs),
                 "ranker": rank.model_name,
+                "identifiers": identifiers,
+                "reuse": isinstance(store, SerialStore),
             }
         ),
         file=sys.stderr,
@@ -233,4 +262,9 @@ async def run(folder):
 
 
 if __name__ == "__main__":
-    asyncio.run(run(Path(sys.argv[1])))
+    cli = argparse.ArgumentParser()
+    cli.add_argument("folder", type=Path)
+    cli.add_argument("--reuse", action="store_true")
+    cli.add_argument("--identifiers", action="store_true")
+    args = cli.parse_args()
+    asyncio.run(run(args.folder, reuse=args.reuse, identifiers=args.identifiers))
