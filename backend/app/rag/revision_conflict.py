@@ -2064,6 +2064,38 @@ def _amount_parts(text: str, names: set[str]) -> Iterator[str]:
                 yield sentence.removeprefix("实际")
 
 
+_AMOUNT_HEADING = re.compile(r"关于(?:调整|变更)《([^《》]+)》的(?:通知|公告)")
+_AMOUNT_BASIS = re.compile(r"(?:根据|依据)《([^《》]+)》(?:有关)?规定[，,]")
+_EXPLICIT_AMOUNT = re.compile(
+    rf"(?:{_UNIT.pattern})?(?P<item>[一-鿿]{{0,18}}?补[贴助])(?:标准|金额)"
+    rf"(?:为|(?:由{_MONEY.pattern})?(?:调整为|变更为|改为)){_MONEY.pattern}"
+)
+
+
+def _authority_amount(hit: RetrievalHit, names: set[str], request: str, text: str) -> bool:
+    """Require a complete field, a sole authority and no unparsed remainder."""
+    heading = "".join(hit.title.split())
+    target = _AMOUNT_HEADING.fullmatch(heading)
+    basis = _AMOUNT_BASIS.match(text)
+    if basis:
+        if heading not in ("情况说明", "情况公告", "说明"):
+            return False
+        target = basis
+        text = text[basis.end() :]
+    field = _EXPLICIT_AMOUNT.fullmatch(text)
+    if not target or target[1] not in names or not field or field["item"] not in target[1]:
+        return False
+    return _affirmative_clause(hit, request, text)
+
+
+def _affirmative_clause(hit: RetrievalHit, request: str, body: str) -> bool:
+    claims = [c for c in _claims(_original_parts(body), True) if c.values]
+    if len(claims) != 1 or claims[0].values != _values(body, True):
+        return False
+    field = claims[0].subject
+    return bool(field and _requested_field(request, hit, field))
+
+
 def _affirmed_amount(hit: RetrievalHit, names: set[str], request: str) -> bool:
     """A notice can state a new value, but cannot lend it from a different decision."""
     if _DRAFT.search(hit.title) or re.search(r"(?<=\d)\s+(?=\d)", hit.content):
@@ -2071,6 +2103,8 @@ def _affirmed_amount(hit: RetrievalHit, names: set[str], request: str) -> bool:
     text = "".join(hit.content.split()).removesuffix("。")
     if re.search(r"(?:以上|上述|前述|均|全部)", text) and _UNASSERTED.search(text):
         return False
+    if _authority_amount(hit, names, request, text):
+        return True
     parts = []
     for part in re.split("[。；;]", text):
         if _RETRACTION.fullmatch(part):
@@ -2091,11 +2125,7 @@ def _sole_amount(hit: RetrievalHit, names: set[str], request: str, text: str) ->
         covered += len(_values(body, True))
         if _declined_clause(body):
             continue
-        claims = [c for c in _claims(_original_parts(body), True) if c.values]
-        if len(claims) != 1 or claims[0].values != _values(body, True):
-            return False
-        field = claims[0].subject
-        if not field or not _requested_field(request, hit, field):
+        if not _affirmative_clause(hit, request, body):
             return False
         valid += 1
     return valid == 1 and covered == len(_values(text, True))
