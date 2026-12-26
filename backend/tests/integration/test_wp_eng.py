@@ -21,6 +21,7 @@ from app.services.evaluation import (
     EvaluationNotClaimableError,
 )
 
+from .lease_clock import lease_clock
 from .test_evaluation_execution_lease import _load, _queued_run
 from .test_evaluation_reproducibility import _index_documents, _questions
 from .test_evaluation_stale_sweep import _set
@@ -336,16 +337,22 @@ async def test_heartbeat_postgres_startup_sqlstate(app, monkeypatch, error, retr
 
     from app.services.evaluation import EvaluationApplicationService
 
+    # Check SQLSTATE classification with time left for one retry. A late
+    # first wakeup is a separate outcome, even for a retryable error.
+    elapsed = lease_clock(monkeypatch)
+    times = []
+    lost = EvaluationLeaseLostError("owner changed")
     attempts = []
     fault = getattr(asyncpg, error)()
     if wrapped:
         fault = OperationalError(None, None, fault)
 
     async def renew(self, run_id, token):
+        times.append(elapsed())
         attempts.append((run_id, token))
         if len(attempts) == 1:
             raise fault
-        raise EvaluationLeaseLostError("owner changed")
+        raise lost
 
     monkeypatch.setattr(EvaluationApplicationService, "_renew_heartbeat", renew)
     async with app.state.database.session_factory() as session, asyncio.timeout(3):
@@ -354,8 +361,42 @@ async def test_heartbeat_postgres_startup_sqlstate(app, monkeypatch, error, retr
         with pytest.raises(EvaluationLeaseLostError if retry else type(fault)) as caught:
             await service._heartbeat(42, "holder")
         assert attempts == [(42, "holder")] * (2 if retry else 1)
+        assert times == pytest.approx([1 / 3, 1 / 2] if retry else [1 / 3])
+        if retry:
+            assert caught.value is lost
         if not retry:
             assert caught.value is fault
+
+
+@pytest.mark.parametrize("wrapped", [False, True], ids=["asyncpg", "sqlalchemy"])
+@pytest.mark.parametrize("error", ["CannotConnectNowError", "TooManyConnectionsError"])
+@pytest.mark.parametrize("wakeup", [0.91, 1.01])
+async def test_heartbeat_startup_fault_cannot_extend_lease(
+    app, monkeypatch, error, wrapped, wakeup
+):
+    import asyncpg
+    from sqlalchemy.exc import OperationalError
+
+    from app.services.evaluation import EvaluationApplicationService
+
+    elapsed = lease_clock(monkeypatch, first_wakeup=wakeup)
+    fault = getattr(asyncpg, error)()
+    if wrapped:
+        fault = OperationalError(None, None, fault)
+    attempts = []
+
+    async def renew(self, run_id, token):
+        attempts.append((run_id, token, elapsed()))
+        raise fault
+
+    monkeypatch.setattr(EvaluationApplicationService, "_renew_heartbeat", renew)
+    async with app.state.database.session_factory() as session, asyncio.timeout(3):
+        service = build_evaluation_service(session, app.state.settings, app.state.runtime)
+        service.stale_after_seconds = 1
+        with pytest.raises(EvaluationLeaseLostError, match="deadline elapsed"):
+            await service._heartbeat(42, "holder")
+        assert attempts == ([(42, "holder", wakeup)] if wakeup < 1 else [])
+        assert 1 <= elapsed() < 1.1
 
 
 async def test_http_error_returns_session_before_response_finishes(app, client, auth_headers):
