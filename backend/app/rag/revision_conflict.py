@@ -56,8 +56,12 @@ _UNASSERTED = re.compile(
     r"拟|建议|草案|征求意见|不属实|不实|谣言|误传|失实|不变|并非|并未|不予|暂不|"
     r"是否|未获(?:批准|通过)|尚无定论|没有定论|(?:未|不)(?:作|予以)?(?:调整|变更|修改|提高|延长|取消|删除|删去)"
 )
+_REPORT_NOUN = r"(?:说法|消息|传言|表述|信息)"
+_DISPUTED_REPORT = re.compile(
+    rf"的{_REPORT_NOUN}(?:(?:并)?(?:非|不是)(?:不属实|失实|不实|谣言|误传)|(?:尚无|没有)定论)"
+)
 _RETRACTION = re.compile(
-    r"(?:(?:该|此|这一|上述|以上)?(?:说法|消息|传言|表述|信息))?(?:并)?"
+    rf"(?:(?:该|此|这一|上述|以上)?{_REPORT_NOUN})?(?:并)?"
     r"(?:不属实|失实|不实|(?:系|是|纯属)(?:谣言|误传))"
 )
 _CONNECTIVE = re.compile(r"(?:经(?:研究|审议|讨论)(?:决定|同意)?|决定|现决定)")
@@ -753,6 +757,37 @@ def _other_period(section: list[str], requested: str, originals: list[_Claim]) -
     )
 
 
+def _disputed_transition(clause: str) -> str:
+    """A denied retraction or inconclusive verdict cannot confirm the old value."""
+    match = _DIRECT_SUBSTITUTION.match(clause)
+    if not match or _UNASSERTED.search(match[0]):
+        return ""
+    return match[0] if _DISPUTED_REPORT.fullmatch(clause[match.end() :]) else ""
+
+
+def _original_label(proposal: str, fact: RetrievalHit) -> bool:
+    match = _DIRECT_SUBSTITUTION.fullmatch(proposal)
+    return bool(match and match["label"] + "为" in "".join(fact.content.split()))
+
+
+def _reported_conflict(
+    section: list[str], fact: RetrievalHit, title: str, money: bool, originals: list[_Claim]
+) -> bool:
+    # Do not change the assertion parser. The disputed proposal can only
+    # challenge a matching original, never supply an answer of its own.
+    for clause in section:
+        proposal = _disputed_transition(_local_field_clause(title, clause))
+        if not proposal or not _original_label(proposal, fact):
+            continue
+        if any(
+            _replaces_value(update, original, title)
+            for update in _claims([proposal], money)
+            for original in originals
+        ):
+            return True
+    return False
+
+
 def _conflict_in_notice(
     notice: RetrievalHit,
     fact: RetrievalHit,
@@ -769,6 +804,8 @@ def _conflict_in_notice(
         if any(
             _article_change(part, original, money) for part in section for original in originals
         ):
+            return True
+        if _reported_conflict(section, fact, title, money, originals):
             return True
         for update in _claims(section, money, revision=True):
             if any(update.conflicts(original, title) for original in originals):
@@ -848,6 +885,14 @@ def _local_field_clause(local: str, clause: str) -> str:
     return clause
 
 
+def _declined_clause(clause: str) -> bool:
+    return bool(
+        _DENIED_SUBSTITUTION.fullmatch(clause)
+        or _DENIED_EVENT.fullmatch("@" + clause)
+        or _DECLINED_PROPOSAL.fullmatch(clause)
+    )
+
+
 def _partial_retractions(
     fact: RetrievalHit, notice: RetrievalHit, local: str, sentence: str
 ) -> Iterator[str]:
@@ -863,16 +908,23 @@ def _partial_retractions(
     clauses = re.split("[，,]", body)
     source = "".join(fact.content.split())
     changes = []
+    evaluated = False
     for clause in clauses:
-        if transition := _DIRECT_SUBSTITUTION.fullmatch(_local_field_clause(local, clause)):
+        field_clause = _local_field_clause(local, clause)
+        proposal = _disputed_transition(field_clause)
+        if proposal:
+            evaluated = True
+        if transition := _DIRECT_SUBSTITUTION.fullmatch(proposal or field_clause):
             # A new place or an unquoted instrument can introduce a different
             # field. Require the stated label itself, not just its suffix.
             if transition["label"] + "为" not in source:
                 return
             changes.append(transition[0])
-        elif not (_DENIED_SUBSTITUTION.fullmatch(clause) or _DENIED_EVENT.fullmatch("@" + clause)):
+        elif _declined_clause(clause):
+            evaluated = True
+        else:
             return
-    if len(changes) == len(clauses):
+    if not evaluated:
         return
     for change in changes:
         if action := _local_transition(replace(notice, content=prefix + name + change), local):
@@ -1226,6 +1278,7 @@ _DIRECT_SUBSTITUTION = re.compile(
     rf"(?P<label>[一-鿿]{{2,30}})由(?P<old>{_OLD_OR_NEW})"
     rf"(?:调整为|变更为|改为|延长至|推迟至)(?P<new>{_OLD_OR_NEW})"
 )
+_DECLINED_PROPOSAL = re.compile(rf"{_DIRECT_SUBSTITUTION.pattern}的(?:申请|建议)未获(?:批准|通过)")
 _DENIED_SUBSTITUTION = re.compile(rf"{_DIRECT_SUBSTITUTION.pattern}的{_RETRACTION.pattern}")
 
 
@@ -1757,8 +1810,32 @@ def _followup_original(request: str, hit: RetrievalHit) -> bool:
     )
 
 
+def _reported_sentence(sentence: str) -> bool:
+    mention = _TITLES.match(sentence)
+    if not mention:
+        return False
+    clauses = re.split("[，,]", sentence[mention.end() :])
+    return all(_declined_clause(part) or _disputed_transition(part) for part in clauses)
+
+
+def _verdict_only(hit: RetrievalHit) -> bool:
+    if "《" not in hit.content:
+        return False
+    text = "".join(hit.content.split())
+    if not _UNASSERTED.search(text):
+        return False
+    sentences = text.removesuffix("。").split("。")
+    return all(_reported_sentence(part) for part in sentences)
+
+
 def _followup_sources(aspect: str, hits: Sequence[RetrievalHit]) -> Sequence[RetrievalHit]:
-    request = _bare_predicate("".join(aspect.split()))
+    text = "".join(aspect.split())
+    # Named and detached field requests must agree when the original is
+    # missing. A quoted verdict alone supplies neither the old nor new value.
+    predicate = _TITLES.sub("", text)
+    if _asks_benefit(predicate) or _LIMIT.search(predicate):
+        hits = tuple(h for h in hits if not _verdict_only(h))
+    request = _bare_predicate(text)
     if not request:
         return hits
     originals = {h.document_id for h in hits if _followup_original(request, h)}
