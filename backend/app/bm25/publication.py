@@ -377,12 +377,15 @@ def _bound_city_notice(owner: BM25Document, notice: BM25Document, city: str) -> 
 
 
 def _bare_city_notice(text: str, local: str) -> bool:
-    # Limit the exception to one unqualified title in a single sentence.
-    if _sentence_name(text) != local or "。" in text.removesuffix("。"):
-        return False
+    # The owner is established independently from the whole directory.
+    # Every sentence must still identify that owner by itself. Never carry
+    # a local alias over to a different or unlabelled provision.
     if re.search(r"[省市县区（）()〔〕【】]|修订版|试行|暂行", text):
         return False
-    return not _SERIAL_SUFFIX.match(text.partition("》")[2])
+    return all(
+        _sentence_name(part) == local and not _SERIAL_SUFFIX.match(part.partition("》")[2])
+        for part in text.removesuffix("。").split("。")
+    )
 
 
 @dataclass(frozen=True, slots=True)
