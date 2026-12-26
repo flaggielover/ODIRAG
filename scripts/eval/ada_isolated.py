@@ -5,7 +5,12 @@ import json
 import sys
 import uuid
 from dataclasses import asdict
+from importlib.metadata import version
 from pathlib import Path
+
+import httpx
+from qdrant_client import AsyncQdrantClient
+from qdrant_client.common.version_check import is_compatible
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "backend"))
 
@@ -17,10 +22,39 @@ from app.retrieval.shadow_evaluation import compare
 from app.vector_store import QdrantVectorStore, VectorPoint
 
 
+class IsolatedStore(QdrantVectorStore):
+    """One cancellable compatibility check for a single disposable instance."""
+
+    _verified_url: str | None = None
+
+    async def verify_server(self) -> None:
+        self._verified_url = None
+        url = self.url
+        async with asyncio.timeout(0.4), httpx.AsyncClient(trust_env=False) as client:
+            response = await client.get(url)
+            response.raise_for_status()
+            body = response.json()
+        server = body.get("version") if isinstance(body, dict) else None
+        if not isinstance(server, str) or not is_compatible(
+            version("qdrant-client"), server
+        ):
+            raise ValueError("Missing or incompatible Qdrant version")
+        self._verified_url = url
+
+    def _client(self) -> AsyncQdrantClient:
+        if self._verified_url is None or self.url != self._verified_url:
+            raise RuntimeError("Verify the isolated Qdrant instance before use")
+        # The default check starts a daemon thread outside the query deadline.
+        return AsyncQdrantClient(
+            url=self.url, check_compatibility=False, trust_env=False
+        )
+
+
 async def main():
-    store = QdrantVectorStore(
+    store = IsolatedStore(
         url="http://127.0.0.1:16333", collection_name=f"isolated_{uuid.uuid4().hex}"
     )
+    await store.verify_server()
     embedding = DeterministicEmbeddingProvider(dimensions=32)
     bm25 = BM25Index()
     points = []
