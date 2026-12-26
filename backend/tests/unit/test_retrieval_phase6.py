@@ -291,3 +291,39 @@ async def test_scoped_notices_respect_channel_filters_and_budget(tmp_path):
         assert {hit.payload["document_id"] for hit in page} == {"a", "c"}
     finally:
         client.close()
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_heading_conflict_preserves_notice_only_and_never_grants_a_number(reverse):
+    from app.bm25.publication import PublicationIndex, PublicationScope
+
+    topic = "兰溪市育苗大棚改造补贴办法"
+    own, other = "兰农规〔2022〕8号", "河农规〔2022〕8号"
+    records = [
+        ("a", topic, "补贴标准为4800元。", own),
+        ("bad", f"《{topic}》（{other}）", f"现将{own}的补贴标准调整为7800元。", own),
+        ("n", "关于调整有关事项的通知", f"现将{own}的标准修改为7500元。", None),
+        ("other", "河塘市育苗大棚改造补贴办法", "补贴标准为6000元。", other),
+    ]
+    docs = [
+        BM25Document(
+            key,
+            key,
+            title,
+            body,
+            f"https://example.gov/{key}",
+            {"document_number": number, "publish_date": "2022-06-01"},
+        )
+        for key, title, body, number in records
+    ]
+    index = PublicationIndex(docs[::-1] if reverse else docs)
+    bounds = {"publish_date_lte": "2023-12-31"}
+    selected = index.scope(f"2024年以前发布的《{topic}》（{own}）何时施行？", bounds)
+    assert selected == PublicationScope(frozenset({"a"}), frozenset({"bad", "n"}))
+    assert index.scope(
+        f"2024年以前发布的《{topic}》（{other}）何时施行？", bounds
+    ) == PublicationScope(frozenset())
+    # Action-stripped mention lookup is strictly one-way, never a second owner.
+    assert index.scope(f"2024年以前发布的现将{own}何时施行？", bounds) == PublicationScope(
+        frozenset()
+    )

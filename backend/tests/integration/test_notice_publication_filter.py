@@ -566,3 +566,52 @@ async def test_effective_window_is_not_a_publication_window(app, client, auth_he
             client, auth_headers, f"{when}《{YUN}》何时施行？", {"a"}
         )
         assert not result["refusal"] and "2024年6月1日" in result["answer"]
+
+
+@pytest.mark.parametrize(
+    "heading",
+    [
+        f"金人社〔2021〕36号 《{YUN}》",
+        f"《{YUN}》（金人社〔2021〕36号）",
+        f"{YUN}（金人社〔2021〕36号）",
+        f"《{YUN}》（金人社【２０２１】３６号）",
+    ],
+)
+async def test_inconsistent_owner_never_borrows_publication_or_subject(
+    app, client, auth_headers, heading
+):
+    rows = [
+        ("a", heading, date(2021, 1, 1), "每户创业场租补贴标准为3600元。"),
+        ("b", "金梧市" + RENT, date(2021, 1, 1), "每户创业场租补贴标准为7800元。"),
+    ]
+    await _index_publications(app, client, auth_headers, rows, metadata=RENT_META)
+    for bound in ("2024以前发布的", "2024年以前发布的"):
+        for name in (YUN, f"《{YUN}》", f"《{YUN}》（{NUMBER}）", NUMBER):
+            for suffix in (RENT_QUESTION, "有哪些？"):
+                answer = await _publication_answer(
+                    client, auth_headers, bound + name + suffix, set()
+                )
+                assert answer["refusal"] and not answer["citations"]
+        listing = await _publication_answer(client, auth_headers, bound + RENT + "有哪些？", {"b"})
+        assert {r["document_id"] for r in listing["citations"]} == {"b"}
+
+
+@pytest.mark.parametrize("leading", ["现将", "决定将", "根据金人社〔2021〕36号，现将"])
+async def test_dynamic_notice_keeps_issuer_boundary(app, client, auth_headers, leading):
+    original = "每户创业场租补贴标准为3600元。"
+    change = "每户创业场租补贴标准由3600元调整为9600元。"
+    rows = [
+        ("n", "调整有关事项的公告", date(2025, 1, 1), leading + NUMBER + change),
+        ("x", "修改补贴的决定", date(2025, 1, 1), "现将东" + NUMBER + change),
+        ("y", "修订补贴的决定", date(2025, 1, 1), "现将金人社〔2021〕36号" + change),
+        ("a", YUN, date(2021, 1, 1), original),
+        ("b", "金梧市" + RENT, date(2021, 1, 1), original),
+    ]
+    await _index_publications(app, client, auth_headers, rows, metadata=RENT_META)
+    for bound in ("2024以前发布的", "2024年以前发布的"):
+        for name in (f"《{YUN}》", NUMBER):
+            result = await _publication_answer(
+                client, auth_headers, bound + name + RENT_QUESTION, {"a", "n"}
+            )
+            assert all(c["document_id"] == "a" for c in result["citations"])
+        await _publication_answer(client, auth_headers, bound + YUN + "有哪些？", {"a"})

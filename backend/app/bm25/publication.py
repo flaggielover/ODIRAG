@@ -11,6 +11,7 @@ from app.policy_intelligence.identity import (
     document_number_mentions,
     normalize_document_number,
 )
+from app.policy_intelligence.issued_identity import conflicting_heading_number
 
 if TYPE_CHECKING:
     from app.bm25.index import BM25Document
@@ -27,18 +28,36 @@ _PUBLICATION_PREFIX = re.compile(r"20\d{2}\s*年?\s*(?:之前|以前|之后|以�
 _NAMED = re.compile(
     r"发布的(?!各|全省|全市|全国)[一-鿿]{1,6}[省市县区][一-鿿]{2,32}(?:办法|细则|条例|规定)"
 )
+_ACTION = re.compile(r"(?:现将|决定将|现对|修改|更正|调整)")
 
 
-def _numbers(text: str) -> set[str]:
+def _numbers(text: str, *, reference: bool = False) -> set[str]:
     if "号" not in text and "/" not in text and "／" not in text:
         return set()
-    return {m.key for m in document_number_mentions(text) if m.key}
+    keys = set()
+    for mention in document_number_mentions(text):
+        if not mention.key:
+            continue
+        keys.add(mention.key)
+        # In running text an action can be attached to the issuer. Keep
+        # both readings for veto recall only, never for claiming ownership.
+        if reference and (action := _ACTION.match(mention.raw)):
+            keys.add(normalize_document_number(mention.raw[action.end() :]))
+    return keys
 
 
-def _without_number(title: str, number: str) -> str:
-    # Only strip the document's own metadata, never a cited number in the middle.
+def _issued_names(title: str, number: str | None) -> tuple[set[str], bool]:
+    """Return catalogue keys and whether the title contradicts the metadata."""
+    names = _full_names(title)
+    if not number or ("号" not in title and "/" not in title and "／" not in title):
+        return names, False
     header = normalize_document_number(title)
-    return header.removeprefix(number).removesuffix(f"({number})")
+    # An exact edge annotation needs no second scan of the same number.
+    plain = header.removeprefix(number).removesuffix(f"({number})")
+    names.update(_full_names(plain))
+    if header.startswith(number + "《") or header.endswith(f"({number})"):
+        return names, False
+    return names, conflicting_heading_number(title, number)
 
 
 def _compact(text: str) -> str:
@@ -87,12 +106,10 @@ class PublicationIndex:
         if key in self._publications:
             return
         title = document.title or ""
-        names = _full_names(title)
         number = document_number_key(document.metadata.get("document_number"))
         if number:
             self._by_number.setdefault(number, set()).add(key)
-            if "号" in title or "/" in title or "／" in title:
-                names.update(_full_names(_without_number(title, number)))
+        names, contradictory = _issued_names(title, number)
         city = _compact(str(document.metadata.get("city") or ""))
         for name in _aliases(names):
             self._owners(name).add(key)
@@ -100,7 +117,13 @@ class PublicationIndex:
                 self._owners(city + name).add(key)
                 self._owners(f"{city}《{name}》").add(key)
         when = str(document.metadata.get("publish_date") or "")
-        self._publications[key] = when, names | ({number} if number else set())
+        # Keep the lookup keys so a contradictory record yields an empty
+        # constraint, not a fallback to an out-of-scope regional sibling.
+        # It can still challenge a real original through its references.
+        if contradictory:
+            self._publications[key] = "", set()
+        else:
+            self._publications[key] = when, names | ({number} if number else set())
 
     def _owners(self, name: str) -> set[str]:
         self._lengths.setdefault(name[:3], set()).add(len(name))
@@ -125,7 +148,7 @@ class PublicationIndex:
             for quoted in _QUOTED.findall(compact):
                 if len(quoted) >= 6 and not _GENERIC_NAME.fullmatch(quoted):
                     self._owners(quoted)
-            for name in (self._matching_names(compact) | _numbers(text)) - own:
+            for name in (self._matching_names(compact) | _numbers(text, reference=True)) - own:
                 self._references.setdefault(name, set()).add(key)
 
     def _specific(self, query: str) -> set[str] | None:
