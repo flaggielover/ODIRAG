@@ -109,3 +109,8 @@ async def test_shared_source_names_never_replace_explicit_cities(
             for channel in ("bm25_results_json", "vector_results_json", "final_context_json"):
                 assert {h["document_id"] for h in trace[channel]} == expected
             assert all(c["document_id"] == key for c in result["citations"])
+
+
+@pytest.mark.parametrize("portal", ["甲省", "甲省-", "...", "甲省123", "未知", "甲省不详"])
+def test_province_alone_or_placeholder_cannot_identify_a_portal(portal):
+    assert not PublicationIndex(published(portal=portal)).scope(QUERY, BOUNDS).references

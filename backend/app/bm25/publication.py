@@ -327,8 +327,12 @@ def _shared_portal(places: dict[str, BM25Document], province: str) -> bool:
     label = first.get("source_name")
     if not isinstance(label, str) or not label.strip() or label != label.strip():
         return False
-    # A city portal or a conflicting province is not a common source.
-    if re.search(r"[省市县区]", label.removeprefix(province)):
+    # The province itself supplies no source identity. Require a name
+    # beyond it, excluding placeholders and conflicting jurisdictions.
+    portal = label.removeprefix(province).strip()
+    if portal in {"未知", "不详"} or not re.search(r"[^\W\d_]{2}", portal):
+        return False
+    if re.search(r"[省市县区]", portal):
         return False
     return all(
         doc.metadata.get(field) == first.get(field)
