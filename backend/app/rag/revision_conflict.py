@@ -993,15 +993,34 @@ def _retracted_claim(hit: RetrievalHit) -> bool:
     return _only_denials(hit, names + numbers)
 
 
+def _denial_heading(fact: RetrievalHit, content: str) -> str:
+    """Read an issuing wrapper or edition, retaining an explicit jurisdiction."""
+    titles = _timing_titles(fact)
+    stem = titles[-1]
+    # An issuer can qualify the instrument, but not a second bare reference.
+    if len(titles) > 1 and not _EDITION.search(titles[0]) and f"《{titles[0]}》" in content:
+        stem = titles[0]
+    issuer = _ISSUING_CITY.match("".join(fact.title.split()))
+    if issuer and not stem.startswith(issuer[1]):
+        return ""
+    return stem
+
+
 def _local_reference(
-    fact: RetrievalHit, notice: RetrievalHit, context: Sequence[RetrievalHit]
+    fact: RetrievalHit,
+    notice: RetrievalHit,
+    context: Sequence[RetrievalHit],
+    *,
+    denial: bool = False,
 ) -> str:
     """Use one provenance and competition test for both changes and denials."""
-    split = _LOCAL_TITLE.fullmatch(_timing_titles(fact)[-1])
+    content = "".join(notice.content.split())
+    stem = _denial_heading(fact, content) if denial else _timing_titles(fact)[-1]
+    split = _LOCAL_TITLE.fullmatch(stem)
     if not split or not _compatible_origin(fact, notice, split[1]):
         return ""
-    name = f"《{split[2]}》"
-    if name not in "".join(notice.content.split()) or _CITY.search(notice.title):
+    name = f"《{stem}》" if denial and f"《{stem}》" in content else f"《{split[2]}》"
+    if name not in content or _CITY.search(notice.title):
         return ""
     policies = tuple(replace(h, title=_timing_titles(h)[-1]) for h in context)
     return "" if _another_copy(split[2], fact, policies) else name
@@ -1012,7 +1031,7 @@ def _denial_for(
 ) -> bool:
     if _only_denials(hit, names):
         return True
-    if _retracted_claim(hit) and (local := _local_reference(fact, hit, context)):
+    if _retracted_claim(hit) and (local := _local_reference(fact, hit, context, denial=True)):
         return _only_denials(hit, (local,))
     return False
 
