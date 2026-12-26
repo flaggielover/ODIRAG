@@ -1,6 +1,7 @@
 """No live models, private corpora or production runtime."""
 
 import asyncio
+import gc
 import importlib
 import json
 import threading
@@ -210,3 +211,228 @@ async def test_submit_failure_does_not_consume_capacity(replay):
         assert failed["error"] and failed["shadow"] is None
         pool.reject = False
         assert not (await replay.replay(worker, request, budget_s=3))["error"]
+
+
+def _two_sources(replay):
+    items, _ = replay.layers._load(*replay.layers.SETS["dev_v2"])
+    return next(i for i in items if i["item_id"] == "vc2-d21-unsupported_addition")
+
+
+async def _fixture_cli(replay, monkeypatch, capsys, items):
+    monkeypatch.setattr(replay.layers, "SETS", {"fixture": ("fixed", "0" * 64)})
+    monkeypatch.setattr(replay.layers, "_load", lambda *args: (items, "0" * 64))
+    # Release prior test cycles before the CLI starts. The real worker clock,
+    # including collections during the request, still has exactly 150 ms.
+    gc.collect()
+    status = await replay.main()
+    out = capsys.readouterr()
+    assert not out.err
+    assert items[0]["item_id"] not in out.out and "secret-marker" not in out.out
+    return status, json.loads(out.out)
+
+
+@pytest.mark.parametrize("fault", ["judge_error", "judge_timeout", "exhausted"])
+async def test_complete_shadow_does_not_clear_simulation_fault(replay, monkeypatch, capsys, fault):
+    from app.rag.verification.base import ClaimVerdictLabel
+    from app.rag.verification.llm_judge import JudgeVerdict
+
+    row = _two_sources(replay)
+    if fault == "judge_error":
+
+        async def fail(self, **kwargs):
+            raise ValueError("secret-marker")
+
+        monkeypatch.setattr(replay.Meter, "complete", fail)
+    elif fault == "judge_timeout":
+
+        async def timeout(*args, **kwargs):
+            return JudgeVerdict(ClaimVerdictLabel.NOT_SUPPORTED, "judge_timeout", "secret-marker")
+
+        monkeypatch.setattr(replay.HybridClaimVerifier, "_ask", timeout)
+    else:
+        row["answer"] *= 3
+    status, report = await _fixture_cli(replay, monkeypatch, capsys, [row])
+    assert status == 1
+    result = report["sets"]["fixture"]
+    assert result["requests"] == result["paired"] == 1
+    ledger = result["simulation_only"]
+    if fault == "exhausted":
+        assert ledger["budget_exhausted"] == 1 and ledger["simulated_calls"] == 2
+    else:
+        assert ledger["judge_errors"] == 1
+
+
+@pytest.mark.parametrize(
+    "fault",
+    ["swapped", "replacement", "extra", "missing", "output", "wrong_system", "wrong_counter"],
+)
+async def test_meter_detects_drift_even_when_totals_are_preserved(
+    replay, monkeypatch, capsys, fault
+):
+    row = _two_sources(replay)
+    original = replay.Meter.complete
+
+    async def change(self, *, system, user, max_tokens):
+        if fault == "swapped":
+            lines = user.splitlines()
+            a, b = lines.index(next(s for s in lines if s.startswith("[1] "))), lines.index(
+                next(s for s in lines if s.startswith("[2] "))
+            )
+            lines[a], lines[b] = lines[b], lines[a]
+            user = "\n".join(lines)
+        elif fault == "replacement":
+            title = row["evidence_list"][1]["title"]
+            user = user.replace(title, "乙" * len(title))
+        elif fault == "extra":
+            await original(self, system=system, user=user, max_tokens=max_tokens)
+        elif fault == "missing":
+            return '{"label":"not_supported"}'
+        elif fault == "output":
+            max_tokens += 1
+        elif fault == "wrong_counter":
+            self.chars -= 1
+        else:
+            system = "乙" + system[1:]
+        return await original(self, system=system, user=user, max_tokens=max_tokens)
+
+    monkeypatch.setattr(replay.Meter, "complete", change)
+    status, report = await _fixture_cli(replay, monkeypatch, capsys, [row])
+    assert status == 1
+    record = report["sets"]["fixture"]
+    assert record["paired"] == 1 and record["simulation_only"]["dispatch_mismatches"] == 1
+    if fault in ("replacement", "swapped", "wrong_system"):
+        assert record["simulation_only"]["prompt_chars"] == 390
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "duplicate_id",
+        "no_evidence",
+        "blank_evidence",
+        "wrong_label",
+        "null_evidence",
+        "mislabeled",
+        "wrong_type",
+    ],
+)
+async def test_invalid_input_stops_before_any_work(replay, monkeypatch, capsys, fault):
+    row = _two_sources(replay)
+    items = [row]
+    if fault == "duplicate_id":
+        items.append(dict(row))
+    elif fault == "no_evidence":
+        row["evidence_list"] = []
+    elif fault == "null_evidence":
+        row["evidence_list"] = None
+    elif fault == "mislabeled":
+        row["supported"] = not row["supported"]
+    elif fault == "wrong_type":
+        row["evidence_list"][0]["content"] = True
+    elif fault == "blank_evidence":
+        row["evidence_list"][1]["content"] = " "
+    else:
+        row["supported"] = 0
+
+    async def never(*args, **kwargs):
+        pytest.fail("admitted invalid input")
+
+    monkeypatch.setattr(replay, "replay", never)
+    status, report = await _fixture_cli(replay, monkeypatch, capsys, items)
+    assert (
+        status == 2 and report["error"] == "invalid_fixture" and not report["execution_authorized"]
+    )
+
+
+async def test_same_snapshot_for_both_passes(replay, monkeypatch, capsys):
+    row = _two_sources(replay)
+    original = replay.replay
+    dispatched = []
+
+    async def rotate(worker, request):
+        dispatched.append(request)
+        result = await original(worker, request)
+        row["evidence_list"].clear()
+        row["answer"] = "secret-marker"
+        return result
+
+    project = replay.projected
+
+    async def traced(request):
+        assert request is dispatched[0]
+        return await project(request)
+
+    monkeypatch.setattr(replay, "replay", rotate)
+    monkeypatch.setattr(replay, "projected", traced)
+    status, report = await _fixture_cli(replay, monkeypatch, capsys, [row])
+    assert status == 0 and not report["execution_authorized"]
+    assert report["sets"]["fixture"]["simulation_only"]["simulated_calls"] == 1
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "two",
+        "wrong_primary",
+        "invalid_bit",
+        "reversed_agreement",
+        "wrong_worker",
+        "empty_observation",
+    ],
+)
+async def test_rejects_inconsistent_shadow_observations(replay, monkeypatch, capsys, fault):
+    row = _two_sources(replay)
+    original = replay.run_shadow_verifiers
+
+    async def malformed(*args, **kwargs):
+        payload = await original(*args, **kwargs)
+        result = payload["results"][0]
+        if fault == "two":
+            payload["results"].append(result)
+        elif fault == "wrong_worker":
+            result["verifier"] = "other"
+        elif fault == "empty_observation":
+            payload["results"] = [None]
+        elif fault == "wrong_primary":
+            payload["primary"]["accepted"] = not payload["primary"]["accepted"]
+        elif fault == "invalid_bit":
+            result["accepted"] = int(result["accepted"])
+        else:
+            result["agrees_with_primary"] = not result["agrees_with_primary"]
+        return payload
+
+    monkeypatch.setattr(replay, "run_shadow_verifiers", malformed)
+    status, report = await _fixture_cli(replay, monkeypatch, capsys, [row])
+    assert status == 1
+    record = report["sets"]["fixture"]
+    assert record["paired"] == 0 and record["errors_or_skips"] == 1
+
+
+async def test_two_identical_calls_cannot_stand_in_for_two_distinct_prompts(
+    replay, monkeypatch, capsys
+):
+    row = _two_sources(replay)
+    row["answer"] *= 2
+    status, report = await _fixture_cli(replay, monkeypatch, capsys, [row])
+    assert status == 1
+    ledger = report["sets"]["fixture"]["simulation_only"]
+    assert ledger["simulated_calls"] == 2 and ledger["dispatch_mismatches"] == 1
+
+
+async def test_accurate_meter_cannot_clear_a_real_shadow_timeout(replay, monkeypatch, capsys):
+    release = threading.Event()
+    original = replay.Worker._rules
+
+    def stall(request):
+        release.wait(0.2)
+        return original(request)
+
+    monkeypatch.setattr(replay.Worker, "_rules", staticmethod(stall))
+    status, report = await _fixture_cli(replay, monkeypatch, capsys, [_two_sources(replay)])
+    assert status == 1
+    row = report["sets"]["fixture"]
+    assert row["requests"] == 1 and row["paired"] == 0
+    assert row["errors_or_skips"] == 1 and row["late"] == 1
+    assert row["shadow_p95_ms"] >= 150
+    assert row["simulation_only"]["simulated_calls"] == 1
+    assert row["simulation_only"]["dispatch_mismatches"] == 0
