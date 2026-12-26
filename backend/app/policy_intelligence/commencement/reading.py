@@ -35,11 +35,20 @@ from app.policy_intelligence.commencement.tokens import (
     title_unit,
     units,
 )
+from app.policy_intelligence.commencement.verdict import Verdict, covers_all, judge, judge_aside
 from app.policy_intelligence.fact_extraction.context import ExtractionContext
 from app.policy_intelligence.fact_extraction.patterns import _WRITTEN_DATE as WRITTEN_DATE
 from app.policy_intelligence.fact_extraction.values import read_written_date
 from app.policy_intelligence.models import Evidence
 
+_SPACE = re.compile(r"\s+")
+_NAME = re.compile(r"《[^《》]*(?:〈[^〈〉]*〉[^《》]*)?》")
+_DECIDES = re.compile(r"(?<!未)(?<!没有)(?:决定|批准|同意|通过)")
+_ASIDE = re.compile(r"[（(]([^（）()]{2,60})[）)]")
+# 此前印发的征求意见稿作废: a draft of before, and not this document
+_FORMER_DRAFT = re.compile(
+    r"(?:此前|之前|先前|前期|原)[^，。；\n]{0,12}(?:稿|草案|征求意见)[^，。；\n]{0,12}"
+)
 _NOTICE = re.compile(r"通知|公告|决定|通告|函|批复")
 _LIST_LINE = re.compile(rf"[^{D[1:-1]}]{{0,8}}?({M}(?:[、，,]?{M})*)[，；;。、,]*")
 _SETS_OWN_DAY = re.compile(rf"{M}[^，]{{0,6}}{D}[^，]{{0,6}}{w.TAKE}")
@@ -93,7 +102,8 @@ class _Reader:
         self.notice, self.titled = _titled(ctx)
         self.topic = self.titled or _spoken_of(ctx)
         self.reports = any(w.REPORT_TITLE.search(text or "") for text in (ctx.title, ctx.kind))
-        proposed = ctx.draft or (w.PLANNED.search(ctx.title) and not w.DECIDED.search(ctx.title))
+        draft = ctx.draft and not _FORMER_DRAFT.search(ctx.text[:120])
+        proposed = draft or (w.PLANNED.search(ctx.title) and not w.DECIDED.search(ctx.title))
         self.proposal = bool(proposed) and (self.notice or self.reports)
         self.own = "" if self.notice or self.reports else _policy_of(ctx)
         if self.own and _only_passes_on(ctx):
@@ -109,13 +119,17 @@ class _Reader:
         self.carried_out: dict[Mention, Evidence] = {}  # and those that were then approved
         self.consulting = False  # 现公开征求意见: the text goes on about what is proposed
         self.supplements = _supplemented(ctx)  # what 关于《A》的补充通知 adds to
+        self.since: list[str] = []  # the sentences behind the last one that said something
         self.latest = 0  # the first of the statements made by the last sentence
 
     def reading(self) -> Reading:
         found = units(self.ctx, is_act)
         for unit in found:
-            if unit.shape and not (unit.heading or unit.question or self.proposal):
+            if unit.heading or unit.question or self.proposal:
+                continue
+            if unit.shape:
                 self._unit(unit)
+            self._asides(self.ctx.span(*_trimmed(self.ctx.text, unit)))
         self._from_proposals()
         self._from_title()
         self._from_rows()
@@ -161,25 +175,87 @@ class _Reader:
         links = sentence.links()
         said = [item for item in sentence.statements() if not _only_tied(item, links, unit)]
         said = self._weighed(sentence, evidence, said)
+        said = self._after_a_proposal(sentence, said)
+        if said:
+            self.since = []
         self.links.extend(links)
         self.latest = len(self.statements) if said else self.latest
         self.statements.extend(item for item in said if item.about.title or item.about.number)
         if w.FORMER_LINE.match(sentence.shape) is None:
             self.before = last(said)
-        if not said and sentence.takes_back:
-            self._take_back()
         if not (said or links) and (doubt := sentence.doubt()) is not None:
             self.doubts.append(doubt)
         self._list_below(sentence, said)
         self.topic = sentence.named or self.topic
 
-    def _take_back(self) -> None:
-        """上述内容系误传: the day that the document gave last is not to be relied on."""
+    def _after_a_proposal(self, sentence: Sentence, said: list[Statement]) -> list[Statement]:
+        """What a sentence adds to a change before it, or to one that was not made.
 
-        self.statements[self.latest :] = [
-            replace(said, says=Says.UNREAD, day=None) if said.day is not None else said
-            for said in self.statements[self.latest :]
-        ]
+        《A》延期至C施行, 未获通过。现决定《A》自D起施行: the day that was decided is new.
+        """
+
+        if not any(item.day for item in said):
+            return [] if self._only_judges(sentence) else said
+        if _DECIDES.search(sentence.shape) is None:
+            return said
+        return [_as_change(item) if self._only_proposed(item.about) else item for item in said]
+
+    def _only_judges(self, sentence: Sentence) -> bool:
+        """该提案已撤回, 该方案已经批准: it says nothing more than that."""
+
+        verdict = self._look_back(sentence)
+        named = "《" in sentence.evidence.quote
+        return verdict is Verdict.NOT_MADE or (verdict is Verdict.MADE and not named)
+
+    def _look_back(self, sentence: Sentence) -> Verdict | None:
+        """《A》延期至D施行。该提案已撤回: what it says of the change before it."""
+
+        text = _SPACE.sub("", sentence.evidence.quote)
+        names = sentence.unit.mentions if "《" in text else ()
+        return self._judged(text, [name for name in names if name.quoted], sentence.evidence)
+
+    def _asides(self, evidence: Evidence) -> None:
+        """《A》延期至D施行, and 尚待批准 in brackets: that says it as well."""
+
+        for aside in _ASIDE.findall(_NAME.sub("", _SPACE.sub("", evidence.quote))):
+            self._apply(judge_aside(aside), self._changes(aside, []), evidence)
+
+    def _judged(self, text: str, names: Sequence[Mention], evidence: Evidence) -> Verdict | None:
+        found = self._changes(text, names)
+        about = all(any(same(name, item.about) for item in found) for name in names)
+        verdict = self._verdict(text, evidence) if found and about else None
+        self.since.append(text)
+        self._apply(verdict, found, evidence)
+        return verdict
+
+    def _changes(self, text: str, names: Sequence[Mention]) -> list[Statement]:
+        """The changes a sentence is about: those of the policies it names, all, or the last."""
+
+        start = 0 if names or covers_all(text) else self.latest
+        found = filter(_is_a_change, self.statements[start:])
+        return [x for x in found if not names or any(same(name, x.about) for name in names)]
+
+    def _verdict(self, text: str, evidence: Evidence) -> Verdict | None:
+        before = self.ctx.text[: evidence.start]
+        verdict = judge(_NAME.sub("", text), self.since, before)
+        if self._means_a_policy(text):  # 该方案尚待批准: the change or the policy itself
+            return Verdict.UNCLEAR if verdict is Verdict.NOT_MADE else None
+        return verdict
+
+    def _apply(
+        self, verdict: Verdict | None, found: Sequence[Statement], evidence: Evidence
+    ) -> None:
+        if verdict is Verdict.NOT_MADE:
+            self.statements = [item for item in self.statements if item not in found]
+            self.proposed.update((item.about, evidence) for item in found)
+        elif verdict is Verdict.UNCLEAR:
+            self.statements = [_unsure(x) if x in found else x for x in self.statements]
+
+    def _means_a_policy(self, text: str) -> bool:
+        """该方案 is the policy when that is what its name ends in."""
+
+        ends = {name.title[-2:] for name in self.topic if name.title}
+        return any(f"{this}{end}" in text for this in ("该", "此", "上述") for end in ends)
 
     def _weighed(
         self, sentence: Sentence, evidence: Evidence, said: list[Statement]
@@ -346,6 +422,14 @@ def _parts_apart(sentence: Sentence, said: list[Statement]) -> list[Statement]:
     if not any(w.BUT_A_PART.match(x) or (w.PART.match(x) and re.search(D, x)) for x in clauses):
         return []
     return [replace(item, says=Says.PART, day=None) for item in said if item.day]
+
+
+def _is_a_change(item: Statement) -> bool:
+    return not item.plain and item.says not in {Says.KEPT, Says.CITED, Says.PART}
+
+
+def _unsure(item: Statement) -> Statement:
+    return replace(item, says=Says.UNREAD, day=None) if item.day is not None else item
 
 
 def _unread(item: Statement) -> Statement:

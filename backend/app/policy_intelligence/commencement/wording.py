@@ -238,11 +238,6 @@ WAITS_FOR = re.compile(
 REJECTS = re.compile(
     r"反对|拒绝|搁置|谣|讹|撤回|作罢|驳回|分歧|不妥|不实|不成立|否决|否定|失实|捏造"
 )
-# 上述内容系误传, 特此更正: a sentence about what the one before it says
-ABOUT_WHAT_WAS_SAID = re.compile(
-    r"^(?:但|然而|经查，|经核实，)*(?:上述|以上|前述|前文|该|此|这)[一项些种个条]*"
-    r"(?:内容|说法|消息|信息|表述|安排|意见|方案|传言|决定|想法|建议|设想|计划|提议|情况|日期|时间)"
-)
 LEAVES_OPEN = re.compile(r"[不未没无非待]|困难|[能是可]否|取决于|可能")
 FOLLOWS = re.compile(
     rf"^(?:也|均|都|并|现|特|故|则|同时|届时|期间)*(?:请|望|敬|如|届时|另行|由此|有效期|经(?!查|核实|了解)|为[^，]*(?:留|提供|做好|确保))|^现|^期间|^{TAKE}"
@@ -327,6 +322,40 @@ def _only_bodies(text: str) -> bool:
 
     *names, rest = _BODY_ENDS.split(text)
     return rest == "" and all(map(_BODY_NAME.fullmatch, names))
+
+
+def names_bodies(text: str) -> bool:
+    return _only_bodies(text)
+
+
+# 有代表提出, 将《A》…; 县政府提出, … is for the other rules to read
+_OTHERS_SAY = re.compile(
+    rf"(?:^|[。；\n：])([^，。；：\n《{M[1:-1]}]{{2,16}}?)(?:提出|提议|认为|要求|反映|建议|表示|声称|称|呼吁|希望|主张|请求|询问)[，：]"
+    rf"(?=[^，。；]{{0,4}}{M})"
+)
+_BODY_SPEAKS = re.compile(
+    r"我[局委厅办市县区]|本[局委厅办]|会议|政府|党|市长|县长|局长|区长|主任|通知|文件|领导"
+)
+
+
+def put_forward(shape: str) -> bool:
+    """有代表提出, 将《A》延期至D施行: it is what somebody without the say asks for."""
+
+    if APPROVED.search(shape):
+        return False
+    said_by = _OTHERS_SAY.search(shape)
+    if said_by is None or _BODY_SPEAKS.search(said_by[1]):
+        return False
+    return not _only_bodies(said_by[1])
+
+
+def harmless(clause: str) -> bool:
+    """推迟至D施行, 请做好宣传: whether a clause behind the change surely leaves it as it is."""
+
+    if clause == "" or NOT_THE_CHANGE.search(clause):
+        return REJECTS.search(clause) is None
+    known = FOLLOWS.search(clause) or SETTLED.search(clause)
+    return known is not None and not (REJECTS.search(clause) or LEAVES_OPEN.search(clause))
 
 
 def leads_in(lead: str) -> bool:

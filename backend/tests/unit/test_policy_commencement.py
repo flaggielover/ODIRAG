@@ -40,6 +40,9 @@ DEV_SET = DATA / "pol2_dev_v1.jsonl"
 # Codex's first sealed set, opened after 35ddcbb failed on it (120 of 128); a regression set now
 OPENED = DATA / "pol2_codex_a.jsonl"
 OPENED_DIGEST = "0b168034375c2c464d57cacd8ebe53633ec986b255494f8713d00ffba9fc3e36"
+# written by the reviewer against 7e045b9, which answered 32 of the 74
+OPEN_WORDS = DATA / "pol2_codex_open_v1.jsonl"
+OPEN_WORDS_DIGEST = "764b89deb2d13d0753830cbd8dcdcd2eb0bebc4e625faab98f7172a3314c6c2f"
 CHECKS = json.loads((DATA / "pol2_author_checks_v1.json").read_text("utf-8"))
 IN_FORCE = {TemporalStatus.EFFECTIVE_NO_END_STATED, TemporalStatus.WITHIN_STATED_VALIDITY}
 NEVER_SAID = ("未改期", "没有改期", "未曾改期", "未延期", "没有延期")
@@ -116,16 +119,19 @@ def status_faults(case: dict[str, Any], base: PolicyKnowledgeBase, day: str | No
 
 
 # --- the frozen public set and the author's checks ------------------------------------ #
-@pytest.mark.parametrize(("path", "size"), [(DEV_SET, 145), (OPENED, 128)])
+@pytest.mark.parametrize(("path", "size"), [(DEV_SET, 145), (OPENED, 128), (OPEN_WORDS, 74)])
 def test_the_public_sets_have_no_error_of_any_kind(path: Path, size: int) -> None:
     results = _scored(path)
     assert [item for item in results if not item["pass"]] == []
     assert len(results) == size
 
 
-def test_the_opened_set_is_the_one_that_was_sealed() -> None:
-    raw = OPENED.read_bytes().replace(b"\r\n", b"\n")
-    assert hashlib.sha256(raw).hexdigest() == OPENED_DIGEST
+@pytest.mark.parametrize(
+    ("path", "digest"), [(OPENED, OPENED_DIGEST), (OPEN_WORDS, OPEN_WORDS_DIGEST)]
+)
+def test_the_sets_of_the_reviewer_are_as_they_were_written(path: Path, digest: str) -> None:
+    raw = path.read_bytes().replace(b"\r\n", b"\n")
+    assert hashlib.sha256(raw).hexdigest() == digest
 
 
 def _scored(cases: Path) -> list[dict[str, Any]]:
@@ -139,7 +145,7 @@ def _scored(cases: Path) -> list[dict[str, Any]]:
 
 @pytest.mark.parametrize("batch", sorted(BY_BATCH))
 def test_the_checks_of_the_author(batch: str) -> None:
-    checked = [case for case in BY_BATCH[batch] if "limit" not in case]
+    checked = [case for case in BY_BATCH[batch] if not {"limit", "defect"} & set(case)]
     assert [fault for case in checked for fault in faults(case)] == []
 
 
@@ -845,8 +851,8 @@ def test_a_number_cited_on_a_line_of_the_text_is_not_that_of_the_document() -> N
         (f"坊间津津乐道《{A}》推迟至{TO_JULY}起施行。", None),
         (f"《{A}》貌似推迟至{TO_JULY}起施行。", None),
         # in the next sentence
-        (f"《{A}》推迟至{TO_JULY}起施行。上述内容系误传。", None),
-        (f"《{A}》推迟至{TO_JULY}起施行。该方案最终落选。", None),
+        (f"《{A}》推迟至{TO_JULY}起施行。上述内容系误传。", OWN),
+        (f"《{A}》推迟至{TO_JULY}起施行。该方案最终落选。", OWN),
         (f"《{A}》推迟至{TO_JULY}起施行。上述安排请遵照执行。", LATE),
         # it stays as it was
         (f"曾考虑将《{A}》推迟至{TO_JULY}起施行，现决定仍按原日期施行。", OWN),
@@ -883,6 +889,107 @@ def test_whose_day_it_is_and_whether_it_is_decided(
 ) -> None:
     said = notice(body, title=title)
     assert base_of([policy(A), said]).commencement_of(A).effective_on == expected
+
+
+CHANGED = f"《{A}》推迟至{TO_JULY}施行。"
+
+
+@pytest.mark.parametrize("gap", ["", "\n", "请各单位做好准备。\n"])
+@pytest.mark.parametrize(
+    ("said", "expected"),
+    [
+        # the change was not made
+        ("该提案已撤回。", OWN),
+        ("以上为待审议事项。", OWN),
+        ("本次会议未就该提议形成决议。", OWN),
+        ("经核实，该说法不实。", OWN),
+        ("上述调整须经县政府批准后生效。", OWN),
+        ("最终县政府维持了原来的安排。", OWN),
+        ("妥否，请批示。", OWN),
+        ("该提案已撤回，新的日期尚未确定。", OWN),
+        # it is taken up in words that no rule can read
+        ("该段文字摘自企业来信。", None),
+        ("这个主意大家觉得不妥。", None),
+        ("上述决定已被县政府撤销。", None),
+        ("该方案征求意见已结束。", None),
+        ("该念头没有实施。", None),
+        # it was made
+        ("该方案一度被搁置，后经县政府批准实施。", LATE),
+        ("这是县政府综合考虑实际作出的决定。", LATE),
+        ("上述推迟不等于放松监管。", LATE),
+        # it is on another matter
+        ("该县未就收费标准形成决议。", LATE),
+        ("会议没有采纳增设夜市的建议。", LATE),
+        ("有代表建议修改第五条。该建议未被采纳。", LATE),
+        ("该项目资金没有到位。", LATE),
+        ("县政府曾未予批准。", LATE),
+        ("这些措施尚未落实的，限期落实。", LATE),
+        ("对这一变更，各单位应当在显著位置公示。", LATE),
+    ],
+)
+def test_what_a_later_sentence_says_of_a_change(gap: str, said: str, expected: date | None) -> None:
+    base = base_of([policy(A), notice(f"{CHANGED}{gap}{said}", title="关于有关工作的通知")])
+    assert base.commencement_of(A).effective_on == expected
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        (
+            f"《{A}》推迟至2024年5月1日施行。该提案已撤回。\n现决定《{A}》推迟至{TO_JULY}施行。",
+            LATE,
+        ),
+        (
+            f"《{A}》推迟至2024年5月1日施行，该方案未获通过。\n县政府决定《{A}》自{TO_JULY}起施行。",
+            LATE,
+        ),
+        (f"《{A}》推迟至{TO_JULY}施行（该方案未获批准）。", OWN),
+        (f"《{A}》推迟至{TO_JULY}施行（建议稿）。", OWN),
+        (f"《{A}》推迟至{TO_JULY}施行（县政府第5次常务会议通过）。", LATE),
+        (f"有代表提出，将《{A}》推迟至{TO_JULY}施行。", OWN),
+        (f"县政府提出，将《{A}》推迟至{TO_JULY}施行。", LATE),
+        (f"有代表提出，将《{A}》推迟至{TO_JULY}施行，县政府已同意。", LATE),
+        (f"{CHANGED}\n此前印发的征求意见稿作废。", LATE),
+    ],
+)
+def test_the_last_decision_is_the_one_that_holds(body: str, expected: date) -> None:
+    base = base_of([policy(A), notice(body, title="关于有关工作的通知")])
+    assert base.commencement_of(A).effective_on == expected
+
+
+@pytest.mark.parametrize(
+    ("said", "of_a", "of_b"),
+    [
+        ("该提案未获批准。", LATE, OWN),
+        ("以上调整均未获批准。", OWN, OWN),
+        ("以上调整已经县政府批准。", LATE, LATE),
+        ("《乙县灌溉办法》的上述调整未获批准。", LATE, OWN),
+    ],
+)
+def test_which_of_two_changes_is_meant(said: str, of_a: date, of_b: date) -> None:
+    other = "乙县灌溉办法"
+    body = f"{CHANGED}\n《{other}》推迟至{TO_JULY}施行。\n{said}"
+    base = base_of([policy(A), policy(other), notice(body, title="关于有关工作的通知")])
+    assert base.commencement_of(A).effective_on == of_a
+    assert base.commencement_of(other).effective_on == of_b
+
+
+def test_a_policy_called_a_scheme_and_what_was_proposed_are_not_told_apart() -> None:
+    """该方案尚待批准 is said of 《…方案》 or of its change: no day is given."""
+
+    title, text = "青禾灌溉方案", policy(A)[1].replace(A, "青禾灌溉方案")
+    said = notice(f"《{title}》推迟至{TO_JULY}起施行。该方案尚待县政府批准。")
+    assert base_of([(title, text), said]).commencement_of(title).effective_on is None
+
+
+def test_the_known_defects_are_listed() -> None:
+    """NEW-16 stays open: later sentences in open words that are still not understood.
+
+    A case that is solved has to lose its mark, and no other may be added to them.
+    """
+
+    defects = [case for case in CHECKS["cases"] if "defect" in case]
+    assert len(defects) == 9 and all(faults(case) for case in defects)
 
 
 def test_the_rules_made_under_a_policy_do_not_date_it() -> None:

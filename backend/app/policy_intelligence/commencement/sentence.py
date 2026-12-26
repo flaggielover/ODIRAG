@@ -19,6 +19,7 @@ from app.policy_intelligence.commencement.predicate import (
 )
 from app.policy_intelligence.commencement.statements import Link, Says, Statement, Tie
 from app.policy_intelligence.commencement.tokens import ACT_GENRE, GENRE, Mention, Unit, title_key
+from app.policy_intelligence.commencement.verdict import Verdict, as_before, judge
 from app.policy_intelligence.models import Evidence
 
 _ACT = re.compile(rf"{ACT_GENRE}$")
@@ -70,7 +71,8 @@ class Sentence:
         self.evidence = evidence
         self.topic = topic
         self.own = own  # the policy whose text this is
-        self.planned = _planned(self.shape) or self._quotes_a_draft()
+        self.judged = judge("，".join(self._remarks()))  # …, 会议未形成决议
+        self.planned = self._is_planned()
         self.denied = w.DENIED.search(self.shape) is not None
         self.hearsay = reports or w.HEARSAY.search(self.shape) is not None
         self.acts: list[Statement] = []
@@ -83,6 +85,12 @@ class Sentence:
             self.acts.extend(Statement(name, Says.REPORTED, (evidence,)) for name in names)
         named = (name for item in self.subjects for name in item.names if not self.carried)
         self.named = tuple(name for name in dict.fromkeys(named) if not name.act)
+
+    def _is_planned(self) -> bool:
+        if self.judged is Verdict.NOT_MADE:
+            return True
+        put_forward = self.judged is not Verdict.MADE and w.put_forward(self.shape)
+        return put_forward or _planned(self.shape) or self._quotes_a_draft()
 
     def _quotes_a_draft(self) -> bool:
         """《征求意见稿》提出, 《A》推迟至D施行."""
@@ -311,15 +319,14 @@ class Sentence:
         acts = [item for item in self.acts if item.about.title not in decided]
         return [*found, *acts, *self._unexplained(found, acts)]
 
-    @property
-    def takes_back(self) -> bool:
-        """上述内容系误传: whether it may take back what the sentence before it says."""
+    def _remarks(self) -> list[str]:
+        """The clauses behind the last one that names a policy or a day."""
 
-        text = self.evidence.quote.strip().rstrip("。；")
-        about = w.ABOUT_WHAT_WAS_SAID.match(text)
-        if about is None or any(name.title.endswith(about.group()[-2:]) for name in self.topic):
-            return False  # 该方案 is the policy when that is what its name ends in
-        return not _is_harmless(text[about.end() :])
+        clauses = _CLAUSES.split(self.shape)
+        stated = [i for i, x in enumerate(clauses) if re.search(f"{M}|{D}", x)]
+        if not stated or w.CHANGE.search(self.shape) is None:
+            return []
+        return [x for x in clauses[stated[-1] + 1 :] if not as_before(x)]
 
     def _behind(self) -> list[str]:
         """The clauses behind the one that gives a new day."""
@@ -335,7 +342,7 @@ class Sentence:
         return (
             any(w.REFERS_BACK.match(x) and not w.SETTLED.search(x) for x in clauses[1:])
             or any(map(_qualifies, behind[:1]))
-            or not all(map(_is_harmless, behind))
+            or not all(map(w.harmless, behind))
         )
 
     def _as_spoken_of(self, item: Statement) -> Statement:
@@ -343,9 +350,10 @@ class Sentence:
 
         if item.says not in {Says.DAY, Says.ORIGINAL}:
             return item
-        if any(map(w.WAITS_FOR.match, self._behind()[:1])):
+        if self.judged is Verdict.UNCLEAR or any(map(w.WAITS_FOR.match, self._behind()[:1])):
             return self._in_doubt(item)
-        goes_on = self._taken_up() or any(
+        taken_up = self.judged is not Verdict.MADE and self._taken_up()
+        goes_on = taken_up or any(
             self.unit.day(found["day"]) == item.day and w.ENDS_THERE.match(found["rest"]) is None
             for found in w.ON_A_DAY.finditer(self.shape)
         )
@@ -651,15 +659,6 @@ def _planned(shape: str) -> bool:
         if not decides(shape, behind) or _asks_opinions(shape[behind:]):
             return True
     return False
-
-
-def _is_harmless(clause: str) -> bool:
-    """推迟至D施行, 请做好宣传: whether a clause behind the change surely leaves it as it is."""
-
-    if clause == "" or w.NOT_THE_CHANGE.search(clause):
-        return w.REJECTS.search(clause) is None
-    known = w.FOLLOWS.search(clause) or w.SETTLED.search(clause)
-    return known is not None and not (w.REJECTS.search(clause) or w.LEAVES_OPEN.search(clause))
 
 
 def _left_unsettled(clause: str, stated: bool, dated: bool) -> re.Match[str] | None:
