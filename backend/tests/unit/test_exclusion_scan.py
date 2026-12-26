@@ -49,3 +49,33 @@ def test_uninterrupted_evidence_does_not_rescan_every_suffix(tail):
         return min(samples)
 
     assert fastest(3072) < 9 * max(fastest(768), 500_000)
+
+
+@pytest.mark.parametrize(
+    "tail,patterns",
+    [
+        ("，有人主张除名", 0),
+        ("，未见例外", 0),
+        ("，但尚不确定", 0),
+        ("，但企业除外", 2),
+        ("，除学校以外", 1),
+        ("，不适用于单位", 2),
+        ("，企业不在此列", 1),
+        ("，不包括企业", 1),
+        ("，不含企业", 1),
+    ],
+)
+def test_skip_impossible_exclusions(monkeypatch, tail, patterns):
+    from app.rag.verification import semantics
+
+    seen = []
+    original = semantics._exclusion_matches
+
+    def counted(pattern, text):
+        seen.append(pattern)
+        yield from original(pattern, text)
+
+    monkeypatch.setattr(semantics, "_exclusion_matches", counted)
+    semantics.exceptions.cache_clear()
+    semantics.exceptions("甲" * 3072 + tail)
+    assert len(seen) == patterns

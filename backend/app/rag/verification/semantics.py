@@ -629,6 +629,21 @@ class Exclusion:
     predicate: str
 
 
+def _candidate_exclusions(text: str) -> Iterator[re.Pattern[str]]:
+    # Each guard is necessary, never sufficient. Preserve pattern order and
+    # scan the whole input so predicates can still start before the marker.
+    leading, trailing, subject, object_rule = _EXCEPT_PATTERNS
+    if "除" in text and "外" in text:
+        yield leading
+        if "但" in text and "除外" in text:
+            yield trailing
+    if "不" in text:
+        if any(word in text for word in ("不适用", "不在此列", "不包括在内")):
+            yield subject
+        if any(word in text for word in ("不适用于", "不包括", "不含")):
+            yield object_rule
+
+
 def _exclusion_matches(pattern: re.Pattern[str], text: str) -> Iterator[re.Match[str]]:
     if pattern is not _TRAILING_EXCLUSION:
         yield from pattern.finditer(text)
@@ -657,11 +672,8 @@ def exceptions(text: str) -> tuple[Exclusion, ...]:
     本办法 is dropped. An empty rule means it lies outside the sentence.
     """
 
-    # Every exclusion form contains at least one of these two characters.
-    if "除" not in text and "不" not in text:
-        return ()
     found = []
-    for pattern in _EXCEPT_PATTERNS:
+    for pattern in _candidate_exclusions(text):
         for match in _exclusion_matches(pattern, text):
             excluded = re.sub(r"^(?:涉及|对|被)", "", match.group("x").strip())
             excluded = re.sub(r"(?:则|均|也)$", "", excluded)
