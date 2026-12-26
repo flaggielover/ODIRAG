@@ -10,6 +10,7 @@ from typing import Any
 
 import structlog
 
+from app.bm25.publication import PublicationScope
 from app.capability_trace import with_capabilities
 from app.llm import AnswerResult, LLMOrchestrator
 from app.metrics import MetricsRecorder, classify_error, provider_label
@@ -426,7 +427,10 @@ class ChatService:
         self, query: str, trace: RetrievalTrace, hits: list[RetrievalHit]
     ) -> EvidenceDecision:
         # All supporting hits still take part in conflict and status checks.
-        decision = self.grounding.assess(query, hits)
+        # Never infer an uncontested publication from just the gate's selected
+        # hits: it may have removed an update from the positive evidence pool.
+        scope = _single_publication(query, trace, hits)
+        decision = self.grounding.assess(query, hits, publication=scope)
         if not decision.sufficient:
             return decision
         originals = [hit for hit in hits if trace.analysis.can_cite(hit.document_id)]
@@ -435,6 +439,7 @@ class ChatService:
         # Never reinstate a policy already excluded as outdated. No surviving
         # original fails the ordinary count and official-source checks.
         accepted = {citation.chunk_id for citation in decision.citations}
+        # A second pass necessarily discarded context. No extra fields here.
         checked = self.grounding.assess(query, [h for h in originals if h.chunk_id in accepted])
         return replace(checked, outdated=decision.outdated, conflicts=decision.conflicts)
 
@@ -1264,6 +1269,17 @@ def _verification_decision(
         cited_ids if result.accepted else (),
         (),
     )
+
+
+def _single_publication(
+    query: str, trace: RetrievalTrace, hits: Sequence[RetrievalHit]
+) -> PublicationScope | None:
+    analysis = trace.analysis
+    if analysis.original_query != query or analysis.applied_filters:
+        return None
+    if len(hits) != 1 or list(trace.final_results) != list(hits):
+        return None
+    return analysis._scope
 
 
 def _instruction_in_citation(citation: Citation) -> bool:

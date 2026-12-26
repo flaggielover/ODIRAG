@@ -408,12 +408,26 @@ class PublicationScope:
     references: frozenset[str] = frozenset()
     topic_outside_window: bool = False
     listed_issues: frozenset[str] = frozenset()
+    # An unresolved reference is not a dispatch ID, much less a citation.
+    unbound_reference: bool = False
+
+    def uncontested(self, document_id: str) -> bool:
+        return (
+            self.originals == {document_id}
+            and not self.references
+            and not self.topic_outside_window
+            and not self.listed_issues
+            and not self.unbound_reference
+        )
 
     def for_listing(self) -> PublicationScope | None:
         """A list never promotes later notices to originals."""
         if self.topic_outside_window:
             return None
-        return PublicationScope(self.originals or self.listed_issues)
+        return PublicationScope(
+            self.originals or self.listed_issues,
+            unbound_reference=self.unbound_reference or bool(self.references or self.listed_issues),
+        )
 
 
 class PublicationIndex:
@@ -422,6 +436,7 @@ class PublicationIndex:
         self._by_number: dict[str, set[str]] = {}
         self._lengths: dict[str, set[int]] = {}
         self._references: dict[str, set[str]] = {}
+        self._mentioned: set[str] = set()
         self._series: dict[str, set[str]] = {}
         self._publications: dict[str, tuple[str, set[str]]] = {}
         if documents:
@@ -681,6 +696,10 @@ class PublicationIndex:
                 ):
                     continue
                 self._references.setdefault(name, set()).add(key)
+                # A different city's own catalogue heading may contain this
+                # suffix. Only a separate mention is evidence of a reference.
+                if not heading or key not in self._by_name.get(name, ()):
+                    self._mentioned.add(name)
 
     def _query_heading(self, query: str) -> str:
         # Preserve literal catalogue headings. Only fold an external
@@ -793,4 +812,9 @@ class PublicationIndex:
         references = {
             key for name in names for key in self._references.get(name, ()) if key not in selected
         }
-        return PublicationScope(frozenset(selected), frozenset(references))
+        # A short reference that cannot enter the city's challenge pool must
+        # not be mistaken for proof that the original has no later notices.
+        unbound = not references and not self._mentioned.isdisjoint(_aliases(names) - names)
+        return PublicationScope(
+            frozenset(selected), frozenset(references), unbound_reference=unbound
+        )

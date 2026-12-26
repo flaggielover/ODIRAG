@@ -4,6 +4,8 @@ import re
 from dataclasses import dataclass
 from datetime import date
 
+from app.bm25.publication import PublicationScope
+from app.rag.isolated_quote import enumerated_quote, isolated_quote
 from app.rag.requirements import (
     deadline_quote,
     generic_scope,
@@ -52,7 +54,9 @@ class GroundingService:
         self.require_official_source = require_official_source
         self.refuse_on_conflict = refuse_on_conflict
 
-    def assess(self, query: str, hits: list[RetrievalHit]) -> EvidenceDecision:
+    def assess(
+        self, query: str, hits: list[RetrievalHit], *, publication: PublicationScope | None = None
+    ) -> EvidenceDecision:
         eligible, reasons = self._eligible(hits)
         commencement = asks_effective_date(predicate(query))
         if eligible and not any(
@@ -67,7 +71,9 @@ class GroundingService:
             reasons.append("conflicting_evidence")
         outdated, outdated_ids = self._detect_outdated(eligible)
         citations = tuple(
-            self._citation(hit, commencement, predicate(query))
+            self._citation(
+                hit, commencement, predicate(query), original_query=query, publication=publication
+            )
             for hit in eligible
             if hit.chunk_id not in outdated_ids
         )
@@ -99,9 +105,16 @@ class GroundingService:
         return eligible, reasons
 
     def _citation(
-        self, hit: RetrievalHit, commencement: bool = False, question: str = ""
+        self,
+        hit: RetrievalHit,
+        commencement: bool = False,
+        question: str = "",
+        *,
+        original_query: str = "",
+        publication: PublicationScope | None = None,
     ) -> Citation:
         quote = re.sub(r"\s+", " ", hit.content).strip()[: self.quote_chars]
+        window = quote
         if commencement and (timing := policy_timing(hit)).supported:
             # Preserve the exact normalized source span (including spaces).
             normalized = " ".join(hit.content.split())
@@ -112,6 +125,15 @@ class GroundingService:
             ]
         elif not commencement:
             quote = deadline_quote(question, hit, quote)
+        # Restoring facts outside a date-only crop needs a unique original
+        # and no catalogue challenge. A shorter literal excerpt adds no fact.
+        requested = enumerated_quote(original_query, hit, window)
+        if requested and (
+            requested in quote
+            or (publication is not None and publication.uncontested(hit.document_id))
+        ):
+            quote = requested
+        quote = isolated_quote(original_query, hit, quote)
         metadata = hit.metadata
         return Citation(
             document_id=hit.document_id,
