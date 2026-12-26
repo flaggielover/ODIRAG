@@ -358,7 +358,13 @@ _INCIDENTAL = re.compile(r"解读|宣传|培训|说明会|咨询|下载|印制|�
 # a multiplier or a percentage change. Require a complete preservation clause.
 _UNCHANGED = re.compile(
     r"(?:照旧|维持现状|不作改变|(?:保持|维持|沿用|按照?)"
-    r"(?:原|现行)(?:补助|补贴)?(?:标准|数额|规定|安排|日期|期限|时间|金额)(?:执行|发放)?)$"
+    r"(?:原有?|现行)(?:补助|补贴)?(?:标准|数额|规定|水平|安排|日期|期限|时间|金额)(?:执行|发放)?)$"
+)
+# A per-unit noun identifies the subject, not the predicate. Require
+# independent evidence of an amount, a relative rate or a new assessment.
+_RATE_CHANGE = re.compile(
+    r"标准|金额|数额|核定|另定|重算|另计|上浮|下浮|翻番|翻倍|减半|"
+    r"[0-9０-９一二三四五六七八九十百零两半](?:倍|成|折|分之|[%％])"
 )
 _LATE = re.compile(r"逾期(?:申报|申请)的$")
 _DEDUCTION = re.compile(r"(?:扣减|扣除|减发)")
@@ -379,7 +385,7 @@ def _unresolved(clause: str, money: bool) -> bool:
         return bool(clause[topic.end() :].strip("：:的"))
     if money:
         # Per-unit terms may be expressed in fractions of the old amount.
-        return bool(_UNIT.search(clause) and _STANDARD.search(clause))
+        return bool(_UNIT.search(clause) and _RATE_CHANGE.search(clause))
     return bool(_APPLICATION_END.search(clause))
 
 

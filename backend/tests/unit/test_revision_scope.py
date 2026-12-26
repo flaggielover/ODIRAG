@@ -237,3 +237,41 @@ def test_shorter_timing_alias_requires_a_bound_event(label, reference):
 )
 def test_unchanged_requires_a_complete_predicate(body, money, time):
     check([notice(NAME + body)], money, time)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "每艘补助均已拨付完成。",
+        "每艘补助由乡镇核验发放。",
+        "每艘补贴汇入船主账户。",
+        "每艘补助均采用转账发放。",
+        "每艘补助需单独登记。",
+        "每艘补助发放情况可查询。",
+        "每艘补助按原规定执行。",
+        "每艘补助标准维持原有水平。",
+        "每艘补助仍按原金额发放。",
+        "每艘补助已发放到位。",
+        "每艘补贴公示完毕。",
+        "每艘补助领取需现场核验。",
+        "申请截止日期维持原有安排。",
+        "申请截止日期维持原有期限。",
+    ],
+)
+def test_unit_and_disbursement_are_not_value_changes(body):
+    check([notice(NAME + body)], False, False)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "每艘补助按原金额的三分之二发放。",
+        "每艘补助按原有标准的两倍核算。",
+        "每艘补贴减半发放。",
+        "每艘补贴下浮一成。",
+        "每艘补贴按九折发放。",
+        "每艘补贴按原比例的75％拨付。",
+    ],
+)
+def test_relative_rate_can_replace_a_value_without_naming_currency(body):
+    check([notice(NAME + body)], True, False)
