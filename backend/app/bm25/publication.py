@@ -376,16 +376,29 @@ def _bound_city_notice(owner: BM25Document, notice: BM25Document, city: str) -> 
     )
 
 
+_DECISION_LEAD = re.compile(r"^经(?:研究|审议)决定[，,](?=(?:现将|决定将|现对|将|对)?《)")
+_FORM = re.compile(r"(?:办法|细则|条例|规定|方案)$")
+_SECTION = re.compile(r"[。；;]")
+
+
 def _bare_city_notice(text: str, local: str) -> bool:
-    # The owner is established independently from the whole directory.
-    # Every sentence must still identify that owner by itself. Never carry
-    # a local alias over to a different or unlabelled provision.
+    # The municipal directory must still establish ownership independently.
+    # A single typed self-reference may follow an explicitly named clause.
+    # It cannot start the notice, span another subject or form a chain.
     if re.search(r"[省市县区（）()〔〕【】]|修订版|试行|暂行", text):
         return False
-    return all(
-        _sentence_name(part) == local and not _SERIAL_SUFFIX.match(part.partition("》")[2])
-        for part in text.removesuffix("。").split("。")
-    )
+    form = _FORM.search(local)
+    previous_explicit = False
+    for part in _SECTION.split(text.removesuffix("。")):
+        if previous_explicit and form and part.startswith("本" + form[0]):
+            # Apply the same edition, serial and bracket checks to the tail.
+            part = f"《{local}》" + part[len(form[0]) + 1 :]
+            previous_explicit = False
+        else:
+            previous_explicit = True
+        if _sentence_name(part) != local or _SERIAL_SUFFIX.match(part.partition("》")[2]):
+            return False
+    return True
 
 
 @dataclass(frozen=True, slots=True)
@@ -630,7 +643,10 @@ class PublicationIndex:
             return
         text = _compact(notice.content)
         self._link_regional(notice, text, owners, blocked)
-        local = _local_subject(text)
+        # Strip a decision formula only for the strong municipal path.
+        # It must not create a new link via weaker unique-title inference.
+        decision = _DECISION_LEAD.sub("", text, count=1)
+        local = _local_subject(decision)
         if not local:
             if text.count("《") > 1:
                 self._link_joint(notice, text, owners, blocked)
@@ -639,10 +655,15 @@ class PublicationIndex:
         if not candidates or notice.document_id in candidates or local in blocked:
             return
         if len(candidates) > 1:
-            if _bare_city_notice(text, local):
+            if _bare_city_notice(decision, local):
                 shared.setdefault(local, []).append(notice)
             return
-        key = next(iter(candidates))
+        if decision == text:
+            self._link_unique(notice, owners, local, next(iter(candidates)))
+
+    def _link_unique(
+        self, notice: BM25Document, owners: dict[str, BM25Document], local: str, key: str
+    ) -> None:
         if key not in owners:
             return
         for name in self._publications[key][1]:
