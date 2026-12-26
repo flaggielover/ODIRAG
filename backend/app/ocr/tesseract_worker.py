@@ -69,11 +69,13 @@ def _parse(raw: bytes) -> tuple[str, float, float | None]:
 
 
 def render(page: Any, pdf: bool) -> bytes:
-    scale = 200 / 72 if pdf else 1
+    # Page rectangles use points (72 per inch), including standalone images.
+    dpi = 200 if pdf else 96
+    scale = dpi / 72
     w, h = math.ceil(page.rect.width * scale), math.ceil(page.rect.height * scale)
     if min(w, h) < 1 or w * h > MAX_PIXELS:
         raise ValueError("page too large")
-    pixmap = page.get_pixmap(dpi=200 if pdf else 96, alpha=False)
+    pixmap = page.get_pixmap(dpi=dpi, alpha=False)
     if pixmap.width * pixmap.height > MAX_PIXELS:
         raise ValueError("page too large")
     return bytes(pixmap.tobytes("png"))
