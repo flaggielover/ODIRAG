@@ -14,6 +14,11 @@ No new verifier is enabled.
 > loopback addresses, reserved test address ranges and image digests are kept: they are public or
 > non-secret and are part of the technical evidence.
 
+## Parallel research
+
+The [R4 baseline](docs/research/RESEARCH_TRACK.md) runs with
+`PYTHONPATH=backend python scripts/research/selective_risk.py`. Simulation only, no production integration.
+
 ## Phase 6 policy title handling
 
 NEW-17 checks both evidence and generated answers against the requested field.
