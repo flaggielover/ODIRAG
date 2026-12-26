@@ -239,7 +239,9 @@ class ChatService:
         stage_timings_ms = state.stage_timings_ms
         routing_started = perf_counter()
         stages.start(Stage.ROUTING)
-        route = self.router.analyze(query, explicit_filters)
+        route = self.router.analyze(
+            query, explicit_filters, retrieval_analyzer=self.retrieval_engine.analyzer
+        )
         stage_timings_ms["query_routing"] = _elapsed_ms(routing_started)
         stages.record(Stage.ROUTING, StageStatus.OK, query_type=route.query_type.value)
         state.query_type = route.query_type.value
@@ -331,7 +333,7 @@ class ChatService:
                 ]
                 grounding_started = perf_counter()
                 stages.start(Stage.EVIDENCE_SELECTION)
-                decision = self.grounding.assess(query, supported_hits)
+                decision = self._ground_publication(query, retrieval_trace, supported_hits)
                 stage_timings_ms["grounding"] = _elapsed_ms(grounding_started)
                 if not decision.sufficient:
                     answer = self._refusal_text(decision.reasons)
@@ -419,6 +421,22 @@ class ChatService:
             request_id=request_id,
         )
         return result
+
+    def _ground_publication(
+        self, query: str, trace: RetrievalTrace, hits: list[RetrievalHit]
+    ) -> EvidenceDecision:
+        # All supporting hits still take part in conflict and status checks.
+        decision = self.grounding.assess(query, hits)
+        if not decision.sufficient:
+            return decision
+        originals = [hit for hit in hits if trace.analysis.can_cite(hit.document_id)]
+        if len(originals) == len(hits):
+            return decision
+        # Never reinstate a policy already excluded as outdated. No surviving
+        # original fails the ordinary count and official-source checks.
+        accepted = {citation.chunk_id for citation in decision.citations}
+        checked = self.grounding.assess(query, [h for h in originals if h.chunk_id in accepted])
+        return replace(checked, outdated=decision.outdated, conflicts=decision.conflicts)
 
     async def get_trace(self, trace_id: str) -> QueryTrace | None:
         return await self.repository.get_trace(trace_id)

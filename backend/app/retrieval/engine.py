@@ -101,7 +101,10 @@ class RetrievalEngine:
         self.vector_store = vector_store
         self.rerank_provider = rerank_provider
         self.config = config or RetrievalConfig()
-        self.analyzer = analyzer or RetrievalQueryAnalyzer()
+        self.analyzer = analyzer or RetrievalQueryAnalyzer(
+            getattr(bm25_index, "mentions_title", None),
+            getattr(bm25_index, "publication_scope", None),
+        )
         self.recorder = recorder
         self.consistency_monitor = consistency_monitor
         self.attachment_evidence = attachment_evidence
@@ -137,7 +140,7 @@ class RetrievalEngine:
         stage_started = perf_counter()
         analysis = self.analyzer.analyze(query, filters)
         timings["analysis"] = _elapsed_ms(stage_started)
-        parsed_filters = analysis.applied_filters
+        parsed_filters = analysis.channel_filters()
         bm25_hits: list[RetrievalHit] = []
         vector_hits: list[RetrievalHit] = []
         if mode in {RetrievalMode.BM25, RetrievalMode.HYBRID, RetrievalMode.HYBRID_RERANK}:
@@ -335,7 +338,7 @@ class RetrievalEngine:
             trace_id=str(uuid.uuid4()),
             mode=mode,
             query=analysis.normalized_query,
-            filters=parsed_filters,
+            filters=analysis.applied_filters,
             analysis=analysis,
             config=effective_config,
             bm25_results=tuple(bm25_hits),
