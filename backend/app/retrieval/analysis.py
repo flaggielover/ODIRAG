@@ -63,6 +63,13 @@ class RetrievalQueryAnalyzer:
         re.I,
     )
     _temporal = re.compile(r"施行|生效|实施(?!细则)|有效|失效|废止|废除|延期|改期|撤销|推迟|暂缓")
+    # List verbs can also request substantive fields of the listed instruments.
+    # Match the predicate across the whole question, excluding quoted titles.
+    _field_request = re.compile(
+        r"(?:执行|实行|适用)(?:日期|时间|期限|了|于)|(?:开始|正式|起)(?:执行|实行|适用)"
+        r"|(?:何时|哪天|什么时候|哪一年)(?:起|开始)?(?:执行|实行|适用)"
+        r"|截止|截至|(?:申请|申报)期限|(?:补[贴助]|资助)(?:金额|标准)|多少钱|多少万?元"
+    )
     _listing = re.compile(r"有哪些|哪些文件|哪几份|清单|目录|列出|列举|多少份")
     _regional = re.compile(r"各地|各省|各市|各县")
     _regions = (
@@ -134,9 +141,10 @@ class RetrievalQueryAnalyzer:
         return bounds, None
 
     def _is_listing(self, unquoted: str) -> bool:
-        # A list followed by a separate factual question still needs notices.
-        last = re.split(r"[，,；;。]", unquoted.rstrip("，,；;。！？!? "))[-1]
-        return bool(self._listing.search(last)) and not self._temporal.search(unquoted)
+        # A trailing source/format instruction must not change the search pool.
+        return bool(self._listing.search(unquoted)) and not (
+            self._temporal.search(unquoted) or self._field_request.search(unquoted)
+        )
 
     def _window(self, query: str) -> dict[str, str]:
         if self._unsafe_window.search(query) or self._nonpublication.search(query):

@@ -420,3 +420,28 @@ def test_year_scope_never_conflates_leading_zero_or_neighboring_issuer():
                 "n" + k,
             }
             assert analyzer.analyze(q + "有哪些？").channel_filters()["_publication_ids"] == {k}
+
+
+def test_catalogue_qualifiers_do_not_hide_separate_field_requests():
+    topic = "生态林管护补助办法"
+    idx = BM25Index()
+    idx.rebuild(
+        [
+            BM25Document("a", "a", topic, "原件", "", {"publish_date": "2022-06-01"}),
+            BM25Document(
+                "n", "n", "调整通知", f"《{topic}》延期实施。", "", {"publish_date": "2025-05-01"}
+            ),
+        ]
+    )
+    analyzer = RetrievalQueryAnalyzer(idx.mentions_title, idx.publication_scope)
+    prefix = f"2024年以前发布的《{topic}》"
+    for q in ("有哪些？附链接", "清单，注明发布机关", "有哪些，请列明发布日期。"):
+        assert analyzer.analyze(prefix + q).channel_filters()["_publication_ids"] == {"a"}
+    for q in (
+        "清单，何时执行？",
+        "列出申报期限",
+        "有哪些？每份从什么时候开始适用？",
+        "请列出每户补助标准及来源。",
+        "清单，申请什么时候截止？",
+    ):
+        assert analyzer.analyze(prefix + q).channel_filters()["_publication_ids"] == {"a", "n"}

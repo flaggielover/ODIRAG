@@ -848,3 +848,35 @@ async def test_regional_word_alone_does_not_make_a_fact_question_a_list(app, cli
             assert answer["refusal"] and "conflicting_evidence" in answer["refusal_reasons"]
         for suffix in ("有哪些？", "？"):
             await _publication_answer(client, auth_headers, prefix + suffix, {"a"})
+
+
+@pytest.mark.parametrize(
+    "suffix,fact",
+    [
+        ("清单，请附来源。", False),
+        ("有哪些，注明文号和来源。", False),
+        ("目录，按发布时间排序。", False),
+        ("清单并说明何时执行？", True),
+        ("何时执行，请列出依据？", True),
+        ("请列出执行日期。", True),
+    ],
+)
+async def test_listing_with_format_or_fact_requests(app, client, auth_headers, suffix, fact):
+    rows = [
+        ("a", FOREST_CITY, date(2022, 5, 1), f"本办法自{OLD}起施行。"),
+        ("n", "后续调整公告", date(2025, 1, 1), f"《{FOREST_CITY}》" + DEFER),
+    ]
+    await _index_publications(app, client, auth_headers, rows)
+    for prefix in ("2024以前发布的各地", "2024年以前发布的"):
+        result = await _publication_answer(
+            client,
+            auth_headers,
+            prefix + f"《{FOREST_CITY}》" + suffix,
+            {"a", "n"} if fact else {"a"},
+        )
+        if fact:
+            assert result["refusal"] and not result["citations"] and OLD not in result["answer"]
+        else:
+            assert not result["refusal"] and {c["document_id"] for c in result["citations"]} == {
+                "a"
+            }
