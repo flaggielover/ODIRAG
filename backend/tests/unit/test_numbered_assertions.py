@@ -136,3 +136,51 @@ def test_calendar_year_must_belong_to_the_requested_event(year, day, eligible, u
     hit = _source(f"申请截止日期为{day}，{unrelated}为2024年4月10日。")
     assert bool(provision_evidence(q, (hit,))) is eligible
     assert EvidenceSufficiencyGate().assess(q, [hit]).sufficient is eligible
+
+
+@pytest.mark.parametrize("link", ["", "文件中规定的", "中规定的", "要求的"])
+@pytest.mark.parametrize(
+    "field,body,eligible",
+    [
+        (_END, "申请截止日期为2024年3月31日。", True),
+        (_END, "申请截止日期为3月31日。", False),
+        (_END, "申请截止日期为2023年3月31日。", False),
+        (_COST, "2024年每户创业场租补贴标准为3600元。", True),
+        (_COST, "2024年创业场租补贴标准为3600元/户。", True),
+        (_COST, "2024年创业设备补贴标准为3600元/户。", False),
+        (_COST, "2024年每户创业设备补贴标准为3600元。", False),
+        (_COST, "2023年每户创业场租补贴标准为3600元。", False),
+        (_COST, "每户创业场租补贴标准为3600元。申请截止日期为2024年3月31日。", False),
+        (_COST, "2023年每户创业场租补贴标准为3600元。申请截止日期为2024年3月31日。", False),
+    ],
+)
+def test_numbered_field_preserves_annual_scope(link, field, body, eligible):
+    from app.rag.evidence import EvidenceSufficiencyGate
+
+    question = _NUMBER + link + "2024年" + field
+    source = _source(body)
+    other = RetrievalHit(
+        "f", "b", "金人社〔2021〕36号每户创业场租补贴标准调整至9600元。", "调整通知", "", 1.0
+    )
+    hits = [source, other]
+    assert list(provision_evidence(question, hits)) == ([source] if eligible else [])
+    assert EvidenceSufficiencyGate().assess(question, hits).sufficient is eligible
+
+
+@pytest.mark.parametrize(
+    "prefix,conflict",
+    [
+        ("2024年度", True),
+        ("2025年度", False),
+        ("2025年3月1日", True),
+        ("2025年起", True),
+        ("", True),
+    ],
+)
+@pytest.mark.parametrize("link", ["", "文件中规定的"])
+def test_other_fiscal_period_is_not_a_change_to_the_requested_rate(prefix, conflict, link):
+    fact = _source("2024年度每户创业场租补贴标准为3600元。")
+    change = _NUMBER + prefix + "每户创业场租补贴标准调整为9600元。"
+    notice = RetrievalHit("n", "b", change, "调整通知", "", 1.0)
+    assert revised_fact(_NUMBER + link + "2024年度" + _COST, [fact], [fact, notice]) is conflict
+    assert revised_fact(_NUMBER + _COST, [fact], [fact, notice])

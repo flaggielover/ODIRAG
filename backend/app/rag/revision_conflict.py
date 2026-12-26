@@ -76,6 +76,10 @@ _NOT_CURRENT = re.compile(
 )
 _REQUESTED_YEAR = re.compile(r"(?<![0-9])([0-9]{4})年")
 _OTHER_EVENT = re.compile(r"生效|施行|实施|执行|实行")
+# A year immediately introducing a field is a period. An adjacent date
+# in a different clause, publication number or application window is not.
+_ANNUAL_PREFIX = re.compile(r"^([0-9]{4})年(?:度)?(?=每|申请|申报|补贴|补助|[一-鿿]{2,24}补[贴助])")
+_FISCAL_RATE = re.compile(rf"^([0-9]{{4}})年度(?={_UNIT.pattern})")
 _SOURCE_FRAME = re.compile(r"^本(?:办法|通知|规定|细则|方案)(?:规定|明确)的?")
 
 
@@ -363,6 +367,7 @@ class _Subject:
     unit: str
     program: str
     allowance: str
+    period: str
 
 
 def _rate_unit(clause: str) -> str:
@@ -376,8 +381,13 @@ def _rate_unit(clause: str) -> str:
     return next(iter(units)) if len(units) == 1 else ""
 
 
-def _allowance(clause: str) -> str:
+def _field_scope(clause: str) -> tuple[str, str]:
     field = _SOURCE_FRAME.sub("", _ARTICLE.sub("", clause))
+    match = _ANNUAL_PREFIX.match(field)
+    return (match[1], field[match.end() :]) if match else ("", field)
+
+
+def _allowance(field: str) -> str:
     field = _UNIT.sub("", _PER.sub("", field))
     label = _ALLOWANCE.match(field)
     return label[1] if label else ""
@@ -398,7 +408,8 @@ def _field(clause: str, money: bool) -> _Subject | None:
         return None
     unit = _rate_unit(clause) if money else ""
     program = _PROGRAM.search(clause) if money else None
-    return _Subject(unit, program[0] if program else "", _allowance(clause))
+    period, name = _field_scope(clause)
+    return _Subject(unit, program[0] if program else "", _allowance(name), period)
 
 
 @dataclass(frozen=True)
@@ -594,12 +605,32 @@ def _scope_visible(part: str) -> bool:
     )
 
 
+def _other_period(section: list[str], requested: str, originals: list[_Claim]) -> bool:
+    # Only an explicit fiscal rate for a separate year is out of scope.
+    # Dates of issue, effective dates and mixed amendments remain challenges.
+    if not requested or len(section) != 1 or len(_REQUESTED_YEAR.findall(section[0])) != 1:
+        return False
+    rate = _FISCAL_RATE.match(section[0])
+    if len(_MONEY.findall(section[0])) != 1 or _ARTICLE.search(section[0]):
+        return False
+    return bool(rate and rate[1] != requested) and all(
+        claim.subject and claim.subject.period == requested for claim in originals
+    )
+
+
 def _conflict_in_notice(
-    notice: RetrievalHit, fact: RetrievalHit, title: str, money: bool, originals: list[_Claim]
+    notice: RetrievalHit,
+    fact: RetrievalHit,
+    title: str,
+    money: bool,
+    originals: list[_Claim],
+    requested: str,
 ) -> bool:
     if _unresolved_heading(notice, title, fact, money):
         return True
     for section in _sections(notice, title, fact):
+        if _other_period(section, requested, originals):
+            continue
         if any(
             _article_change(part, original, money) for part in section for original in originals
         ):
@@ -716,13 +747,14 @@ def _assertions(fact: RetrievalHit, money: bool) -> list[_Claim]:
 
 
 def _contradicts(
-    fact: RetrievalHit, title: str, money: bool, context: Sequence[RetrievalHit]
+    fact: RetrievalHit, title: str, money: bool, context: Sequence[RetrievalHit], question: str
 ) -> bool:
     originals = _assertions(fact, money)
     if not originals:
         return False
+    period = _FISCAL_RATE.match(_FILE_RULE.sub("", question, count=1)) if money else None
     return any(
-        _conflict_in_notice(notice, fact, title, money, originals)
+        _conflict_in_notice(notice, fact, title, money, originals, period[1] if period else "")
         or _short_replacement(notice, fact, title, money, originals, context)
         for notice in _notices(fact, context)
     )
@@ -815,7 +847,7 @@ def _veto(question: str, title: str, fact: RetrievalHit, context: Sequence[Retri
     if money or _LIMIT.search(question):
         if _HISTORY.search(question):
             return False
-        return _contradicts(fact, title, money, context)
+        return _contradicts(fact, title, money, context, question)
     if _OTHER_TOPIC.search(question):
         return False
     timing = policy_timing(fact)
@@ -888,7 +920,7 @@ def _subject_frame(text: str, ref: NumberMention) -> bool:
     # “文件中规定” introduces the field, not a policy named “文件中规定”.
     # Still inspect the remainder for another policy or implementing rules.
     if frame := _FILE_RULE.match(tail):
-        field = tail[frame.end() :].lstrip()
+        field = _ANNUAL_PREFIX.sub("", tail[frame.end() :].lstrip())
         return bool(
             _UNIT.match(field) or field.startswith(("补助", "补贴", "申请", "申报"))
         ) and not any(mentions(field))
@@ -961,7 +993,10 @@ def _same_allowance(aspect: str, field: _Subject, title: str) -> bool:
     # An explicit project in the claim overrides a general title. A separate
     # sentence about another project cannot lend its qualifier to this one.
     tail = _RULE_AT_NUMBER.sub("", aspect).rsplit("号", 1)[-1].lstrip("）)，,：:的")
-    requested = _allowance(tail)
+    period, label = _field_scope(tail)
+    if _AMOUNT.search(aspect) and period and period != field.period:
+        return False
+    requested = _allowance(label)
     if requested and field.allowance:
         return requested == field.allowance
     if requested:
