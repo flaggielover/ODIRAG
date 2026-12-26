@@ -721,3 +721,14 @@ def test_detached_and_inline_articles_limit_citable_evidence(frame):
     other = replace(fact, content="第五条 " + fact.content)
     assert provision_evidence(query, (fact, other)) == ()
     assert provision_evidence(query, (fact, located, other)) == (located,)
+
+
+@pytest.mark.parametrize(
+    "suffix",
+    ["另行制定的创业办法每户补贴标准是多少", "《其他办法》申请什么时候截止", "其他文件有哪些"],
+)
+def test_detached_article_cannot_constrain_a_different_instrument(suffix):
+    from app.rag.revision_conflict import provision_evidence
+
+    hit = RetrievalHit("c", "a", "每户创业补贴标准为3600元。", "创业办法", "", 1.0)
+    assert provision_evidence("依据" + _IDENT + "第三条，" + suffix, (hit,)) == (hit,)

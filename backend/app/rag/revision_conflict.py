@@ -911,7 +911,13 @@ def provision_evidence(aspect: str, hits: Sequence[RetrievalHit]) -> Sequence[Re
     if not owners or "号" not in aspect:
         return owners
     frame = _RULE_AT_NUMBER.search(aspect)
-    if frame and frame["article"] and frame[0].endswith(("，", ",", "：", ":")):
+    if (
+        frame
+        and frame["article"]
+        and frame[0].endswith(("，", ",", "：", ":"))
+        and (_AMOUNT.search(aspect) or _LIMIT.search(aspect))
+        and _number_subject(aspect)
+    ):
         return _located_article(frame["article"], owners)
     return owners
 
