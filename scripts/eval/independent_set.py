@@ -62,6 +62,7 @@ import math
 import os
 import re
 import secrets
+import stat
 import sys
 import tempfile
 from collections import Counter
@@ -2027,10 +2028,58 @@ def _add_check_arguments(parser: argparse.ArgumentParser) -> None:
     )
 
 
+_SINGLE_INPUTS = (
+    "items",
+    "authors",
+    "exposed_documents",
+    "exposed_families",
+    "protocol",
+    "plan",
+)
+
+
 def _input_paths(args: argparse.Namespace) -> list[Path]:
-    paths = [args.items, args.authors, args.exposed_documents, args.exposed_families]
-    paths += [args.protocol, args.plan, *(args.exposed_questions or [])]
-    return [path for path in paths if path is not None]
+    paths = [getattr(args, name) for name in _SINGLE_INPUTS]
+    return [
+        path for path in [*paths, *(args.exposed_questions or [])] if path is not None
+    ]
+
+
+def _revision(path: Path) -> tuple[int, ...]:
+    info = path.stat()
+    if not stat.S_ISREG(info.st_mode):
+        raise OSError("expected a regular input file")
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+@dataclass(frozen=True)
+class _SealInput:
+    """An in-memory view used for checks, redaction and binding the exact input bytes."""
+
+    name: str
+    revision: tuple[int, ...]
+    raw: bytes = field(repr=False)
+
+    def is_file(self) -> bool:
+        # _revision accepts only regular files.
+        return True
+
+    def read_bytes(self) -> bytes:
+        return self.raw
+
+    def read_text(self, encoding: str) -> str:
+        # Keep Path.read_text's universal newlines, including a standalone CR.
+        return self.raw.decode(encoding).replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _seal_args(
+    args: argparse.Namespace, snapshots: Mapping[Path, _SealInput]
+) -> argparse.Namespace:
+    inputs = {name: snapshots.get(getattr(args, name)) for name in _SINGLE_INPUTS}
+    questions = [snapshots[path] for path in args.exposed_questions or []]
+    return argparse.Namespace(
+        **{**vars(args), **inputs, "exposed_questions": questions}
+    )
 
 
 def output_problems(outputs: Sequence[Path], inputs: Sequence[Path]) -> list[str]:
@@ -2082,9 +2131,19 @@ def write_outputs(files: Sequence[tuple[Path, str, int]]) -> None:
 
 def _seal_command(args: argparse.Namespace) -> int:
     mode = TIERS[args.tier]
-    report, items = _run_check(args, mode=mode)
+    paths = _input_paths(args)
+    try:
+        snapshots = {
+            path: _SealInput(path.name, _revision(path), path.read_bytes())
+            for path in dict.fromkeys(paths)
+        }
+        args = _seal_args(args, snapshots)
+        report, items = _run_check(args, mode=mode)
+    except (OSError, UnicodeError):
+        print("sealing refused: unreadable input", file=sys.stderr)
+        return 1
     outputs = [args.out, args.commitment, args.salts]
-    for problem in output_problems(outputs, _input_paths(args)):
+    for problem in output_problems(outputs, paths):
         report.error("outputs", problem)
     if report.errors:
         _print_report(report, args)
@@ -2108,6 +2167,11 @@ def _seal_command(args: argparse.Namespace) -> int:
         )
         return 1
     try:
+        # The bytes above establish the binding. This extra metadata check catches
+        # routine rotations, but cannot establish that upstream exports were atomic.
+        if any(_revision(path) != data.revision for path, data in snapshots.items()):
+            print("sealing refused: input changed during checks", file=sys.stderr)
+            return 1
         write_outputs(
             [
                 (args.out, items_to_jsonl(sealed), PRIVATE_MODE),
