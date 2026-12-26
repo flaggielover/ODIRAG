@@ -18,7 +18,7 @@ STAGES = (
 )
 
 
-def rows(path: Path, fields: set[str]) -> Iterator[dict]:
+def rows(path: Path, fields: set[str]) -> Iterator[dict[str, object]]:
     count = 0
     with path.open("rb") as stream:
         for line in stream:
