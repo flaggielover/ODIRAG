@@ -861,6 +861,36 @@ def test_a_new_day_needs_every_word_to_be_understood(body: str, expected: date |
         assert base.commencement_of(A).effective_on == expected, title
 
 
+@pytest.mark.parametrize(
+    ("title", "body", "expected"),
+    [
+        (f"关于印发《{A}》实施细则的通知", f"本细则自{TO_JULY}起施行。", OWN),
+        (f"关于印发《{A}》实施细则的通知", f"自{TO_JULY}起施行。", OWN),
+        (f"关于《{A}》宣传活动调整的通知", f"自{TO_JULY}起施行。", OWN),
+        (f"关于做好《{A}》贯彻工作的通知", f"《{A}》自{TO_JULY}起施行。", None),
+        (f"关于《{A}》的补充通知", f"《{A}》自{TO_JULY}起施行。", LATE),
+        ("关于有关工作的通知", f"建议《{A}》推迟至{TO_JULY}施行，县政府同意征求意见。", OWN),
+        ("关于有关工作的通知", f"拟将《{A}》推迟至{TO_JULY}施行。推迟至{TO_JULY}施行。", OWN),
+        (
+            "关于有关工作的通知",
+            f"建议推迟施行《{A}》，现征求意见。\n《{A}》推迟至{TO_JULY}施行。",
+            None,
+        ),
+    ],
+)
+def test_whose_day_it_is_and_whether_it_is_decided(
+    title: str, body: str, expected: date | None
+) -> None:
+    said = notice(body, title=title)
+    assert base_of([policy(A), said]).commencement_of(A).effective_on == expected
+
+
+def test_the_rules_made_under_a_policy_do_not_date_it() -> None:
+    title = f"关于印发《{A}》实施细则的通知"
+    alone = base_of([notice(f"本细则自{TO_JULY}起施行。", title=title)])
+    assert alone.commencement_of(A).effective_on is None
+
+
 def test_a_policy_called_a_scheme_is_not_what_was_said_before() -> None:
     title, text = "青禾灌溉方案", policy(A)[1].replace(A, "青禾灌溉方案")
     said = notice(f"《{title}》推迟至{TO_JULY}起施行。该方案适用于全市灌区。")

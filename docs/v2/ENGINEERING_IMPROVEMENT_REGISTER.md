@@ -428,3 +428,34 @@ POL-1 的两处重复扫描已修正，见 [WP-POL 报告](WP_POL_REPORT.md) §1
 | NEW-26 | P2（复验 #48 时发现） | 清单类问题只写泛称短标题时，会丢失年份条件 | 归 `retrieval/analysis.py`，由 Codex 处理 |
 | NEW-27 | P2（基线已有，未修复） | “《甲》咨询热线停用”“《甲》施行后，原办法同时废止”会使《甲》的状态记为 `repeal_unresolved`，属于错误拒判，不产生错误日期 | 归 `policy_intelligence/`，由 Claude 处理 |
 | NEW-28 | **P1（基线已有，未修复）** | 标题形如“关于贯彻落实《某条例》……的通知”的文件，抽取时主体被认成《某条例》，通知的施行日期随之记在该条例名下。`d921f71` 上，库中只有这份通知时，会把通知的日期答成该条例的施行日期并判为在效。POL-2 的知识库改为不作判断，但主体仍抽错，查询这份通知得到“语料中没有该文件”。抽取结果尚未接入问答，接入前必须修复 | 归 `policy_intelligence/`，由 Claude 处理 |
+
+## 20. POL-2 第二次送验未通过与第二轮整改，13 个工程 PR 合并（2026-12-26）
+
+**POL-2**：第二次送验 `f95bae2` 仍**未通过**。Codex 新编 33 道公开对照题，错误拒答 3 道。**B 卷原件目前找不到，没有评分，G1 不签署**，其他题集不能代替。第二轮整改见 [POL-2 报告](WP_POL2_REPORT.md) §8：作者新题 2,344 道上，`f95bae2` 答错日期 429 道，现在为 0，仍有 216 道错误拒答。这些题参与了修改，不是独立成绩。**NEW-16 仍为 P1、未修复**，NEW-12、NEW-19 状态不变。
+
+**接入约束**：Codex 用检索最终留下的少数文件重建知识库，两种问法分别有 9 组和 10 组答成旧日期。接入时必须使用同一代语料的全部关系，缺文件、缺引文或版本不一致时不给确定答案。
+
+**合并**：用户指定的 13 个 PR（#41 至 #47、#50、#51、#52、#55、#56、#60）已全部以普通 merge commit 合入，末次为 `d96a403`，每次合并后的树与事先测试的一致，master CI 通过。#54 随后合入 `9076cb0`，不在这 13 个之内。
+
+**复验**：均绑定精确 HEAD。
+
+| PR | 审查的 HEAD | 结论 |
+|---|---|---|
+| #48 | `0e4af8e` | [不通过](https://github.com/flaggielover/ODIRAG/pull/48#pullrequestreview-6509685275)。按年份查清单时混入范围外的文件。之后的 `ddc9c3f` 尚未复验 |
+| #49 | `73b846b` | [不通过](https://github.com/flaggielover/ODIRAG/pull/49#pullrequestreview-6509673530)。真实样式的公章大多被拒 |
+| #55 | `ab8eab5` | [代码通过](https://github.com/flaggielover/ODIRAG/pull/55#pullrequestreview-6509673621)，已合并 |
+| #57 | `0575e88` | [不通过](https://github.com/flaggielover/ODIRAG/pull/57#pullrequestreview-6509673432)。新反例中 24 题仍答旧值（金额 18、截止日期 6），22 题由正确作答变成拒答。之后的 `54f357d` 尚未复验 |
+| #58 | `d102124` | [通过](https://github.com/flaggielover/ODIRAG/pull/58#pullrequestreview-6509779773)，仅限离线脚本，文号排序不得用于在线（NEW-29） |
+| #59 | `5b6301e` | [通过](https://github.com/flaggielover/ODIRAG/pull/59#pullrequestreview-6509779528)，仅限隔离的 OCR 候选 |
+| #60 | `c20472d` | [通过](https://github.com/flaggielover/ODIRAG/pull/60#pullrequestreview-6509673706)，合并时为 `09ae289` |
+| #61 | `5e4fcc9` | [通过](https://github.com/flaggielover/ODIRAG/pull/61#pullrequestreview-6509779871)，仅限离线脚本，未在真实 Qdrant 上验证 |
+| #62 | `b3cdbbc` | [通过](https://github.com/flaggielover/ODIRAG/pull/62#pullrequestreview-6509779602)，仅限隔离的 OCR 候选 |
+| #63 | `e26b290` | [通过](https://github.com/flaggielover/ODIRAG/pull/63#pullrequestreview-6509779687)，仅限离线计时 |
+
+新登记的问题：
+
+| 编号 | 级别 | 问题 | 状态 |
+|---|---|---|---|
+| NEW-29 | P2（#58 引入，仅离线脚本） | 用户问库外的“琼海政发〔2024〕12号”时，文号排序把“海政发〔2024〕12号”提到第一 | 由 Codex 处理，修复前不得用于在线检索 |
+| NEW-30 | P2（基线已有，未修复） | “关于印发《甲》实施细则的通知”在抽取时主体被认成《甲》，查询《甲》会得到这份文件。POL-2 的施行日期不受影响，其他字段仍会记在《甲》名下 | 与 NEW-28 同一处，归 `policy_intelligence/`，由 Claude 处理 |
+| NEW-31 | P2（基线已有，未修复） | 正文“根据县政府某日的批复”被抽取为签发机关“根据县政府”，地区可能随之出错 | POL-2 已绕过。修改抽取会违反 POL-2 契约 G4，须另立工作包，由 Claude 处理 |
