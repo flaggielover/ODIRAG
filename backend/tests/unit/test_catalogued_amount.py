@@ -49,3 +49,22 @@ def test_a_named_original_must_still_support_the_requested_fact(heading, body):
 def test_heading_can_own_an_unquoted_rate_but_not_a_peer(heading, body):
     result = GATE.assess(FULL + ASK, [replace(FACT, title=heading, content=body + "。")])
     assert result.sufficient and result.supported_chunk_ids == ("a",)
+
+
+@pytest.mark.parametrize("heading", [TITLE, "关于印发" + FULL + "的通知"])
+@pytest.mark.parametrize(
+    "actual,expected",
+    [
+        (RATE, True),
+        (RATE.replace("3500", "2900"), True),
+        (RATE.replace("渔民转业就业", "农村培训"), False),
+        (RATE.replace("每户", "每人"), False),
+        (RATE + DENY, False),
+        (PEER + RATE, False),
+    ],
+)
+def test_an_original_can_clarify_its_own_rate_after_denial(heading, actual, expected):
+    text = CHANGE + DENY + "。实际" + actual + "。"
+    result = GATE.assess(FULL + ASK, [replace(FACT, title=heading, content=text)])
+    assert result.sufficient is expected
+    assert result.supported_chunk_ids == (("a",) if expected else ())

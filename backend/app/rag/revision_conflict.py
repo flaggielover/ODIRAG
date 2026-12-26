@@ -2047,6 +2047,7 @@ def _amount_identities(name: str, hit: RetrievalHit) -> set[str]:
 def _amount_parts(text: str, names: set[str], owner: bool) -> Iterator[str]:
     """A named clause may own one typed continuation, not an interpolated title."""
     prior = ""
+    denied = False
     for sentence in re.split("[。；;！？]", text):
         match = _TITLES.search(sentence)
         if match:
@@ -2059,6 +2060,11 @@ def _amount_parts(text: str, names: set[str], owner: bool) -> Iterator[str]:
             prior = match[1]
             yield sentence[match.end() :]
         elif owner:
+            # Only a typed field immediately following a denied transition
+            # can be an explicit correction by the same original.
+            if denied and sentence.startswith("实际") and _UNIT.match(sentence, 2):
+                sentence = sentence[2:]
+            denied = bool(_DENIED_SUBSTITUTION.fullmatch(sentence))
             yield sentence
         elif prior:
             continuation = _local_field_clause(prior, sentence)
