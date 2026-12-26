@@ -67,13 +67,29 @@ def metrics(reference, detected, fields):
     )
 
 
+class DuplicateManifestKey(ValueError):
+    """A repeated decoded key cannot be used for an auditable manifest."""
+
+
+def _unique_keys(pairs):
+    row = {}
+    for key, value in pairs:
+        if key in row:
+            raise DuplicateManifestKey("duplicate OCR manifest key")
+        row[key] = value
+    return row
+
+
 async def evaluate(path):
+    rows = [
+        json.loads(line, object_pairs_hook=_unique_keys)
+        for line in path.read_text(encoding="utf-8").splitlines()
+    ]
+    if Counter(row["layer"] for row in rows) != TARGETS:
+        raise ValueError("required strata 15/10/5/5/5")
     provider = offline_provider(OcrSettings())
     if provider is None:
         raise ValueError("set ODIRAG_OCR_PROVIDER=local only for the isolated worker")
-    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
-    if Counter(row["layer"] for row in rows) != TARGETS:
-        raise ValueError("required strata 15/10/5/5/5")
     result = {layer: Counter() for layer in TARGETS}
     seen = set()
     for row in rows:
@@ -145,4 +161,19 @@ async def evaluate(path):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("manifest", type=Path)
-    raise SystemExit(0 if asyncio.run(evaluate(parser.parse_args().manifest)) else 1)
+    args = parser.parse_args()
+    try:
+        passed = asyncio.run(evaluate(args.manifest))
+    except DuplicateManifestKey:
+        # Don't expose the offending key, row, or path from a private manifest.
+        print("Invalid OCR manifest: duplicate JSON key", file=sys.stderr)
+        raise SystemExit(2) from None
+    except (OSError, ValueError, TypeError, KeyError, RecursionError):
+        # JSON decoding may fail before the hook runs. File errors can include
+        # private paths and invalid inputs can include reference text.
+        print(
+            "Check OCR manifest, page inputs and local OCR configuration",
+            file=sys.stderr,
+        )
+        raise SystemExit(2) from None
+    raise SystemExit(0 if passed else 1)
