@@ -157,7 +157,9 @@ def _sentences(text: str) -> list[str]:
     return [s.strip() for s in _SENT.findall(text) if 12 <= len(s.strip()) <= 160]
 
 
-def _item(doc: dict[str, Any], variant: str, answer: str, label: str, evidence: Any) -> dict:
+def _item(
+    doc: dict[str, Any], variant: str, answer: str, label: str, evidence: Any
+) -> dict[str, Any]:
     return {
         "item_id": f"rp-{doc['document_id'][:8]}-{variant}",
         "passage_id": doc["document_id"],
