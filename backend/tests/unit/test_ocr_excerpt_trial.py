@@ -190,7 +190,7 @@ def test_must_not_disclose_untrusted_content(fault):
     elif fault == "old-quote":
         citation = replace(citation, snapshot=digest("other"))
     elif fault == "unicode":
-        report = replace(report, pages=(first, replace(ocr, text="\ud800"), missing))
+        report = replace(report, pages=(first, replace(ocr, text=chr(0xD800)), missing))
     elif fault == "receipt":
         src = replace(src, receipt=digest("other"))
     elif fault == "wrong-job":
