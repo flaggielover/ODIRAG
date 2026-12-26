@@ -43,6 +43,9 @@ class RetrievalQueryAnalyzer:
     _publication_year = re.compile(
         r"(?<![\d.])(20\d{2})\s*年(?=\s*(?:之后|以后|之前|以前)\s*发布的)"
     )
+    _nonpublication = re.compile(
+        r"20\d{2}\s*(?:之前|以前|之后|以后)\s*(?:施行|生效|执行|实行|实施(?!细则)|适用|申请|申报)"
+    )
     _after_year = re.compile(
         r"(?:(?:after|since|晚于)\s*(20\d{2})|(20\d{2})\s*(?:之后|以来|以后))",
         re.I,
@@ -128,7 +131,9 @@ class RetrievalQueryAnalyzer:
         return bounds, None
 
     def _window(self, query: str) -> dict[str, str]:
-        if self._unsafe_window.search(query) or "《" in query or "》" in query:
+        if self._unsafe_window.search(query) or self._nonpublication.search(query):
+            return {}
+        if "《" in query or "》" in query:
             return {}
         text = self._publication_year.sub(r"\1", query)
         lower = self._after_year.findall(text)

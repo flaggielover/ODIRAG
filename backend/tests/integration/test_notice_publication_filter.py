@@ -210,7 +210,7 @@ def test_generic_snapshot_titles_do_not_cancel_year_filter(title):
     }
 
 
-async def _index_publications(app, client, auth_headers, records):
+async def _index_publications(app, client, auth_headers, records, *, metadata=None):
     async with app.state.database.session_factory() as session:
         source = Source(
             source_key="years",
@@ -226,6 +226,7 @@ async def _index_publications(app, client, auth_headers, records):
                 content=body,
                 source_url=f"https://example.gov/{key}",
                 publish_date=when,
+                **(metadata or {}).get(key, {}),
                 final_status="approved",
             )
             session.add(doc)
@@ -468,3 +469,100 @@ async def test_reference_does_not_reinstate_policy_excluded_by_grounding():
     selected = service._ground_publication(query, trace, hits)
     assert not selected.sufficient and selected.outdated == first.outdated
     assert not selected.citations
+
+
+RENT = "创业场租补贴办法"
+YUN = "云岚市" + RENT
+NUMBER = "云人社〔2021〕36号"
+RENT_QUESTION = "每户创业场租补贴标准是多少？"
+RENT_META = {
+    "a": {"city": "云岚市", "document_number": NUMBER},
+    "b": {"city": "金梧市", "document_number": "金人社〔2021〕36号"},
+    "v": {"city": "云岚市", "document_number": "云人社〔2022〕41号"},
+}
+
+
+@pytest.mark.parametrize("title", [RENT, f"{YUN}（{NUMBER}）", f"{NUMBER} 《{YUN}》"])
+async def test_name_and_exact_issuer_resolve_independently(app, client, auth_headers, title):
+    records = [
+        ("a", title, date(2021, 5, 1), "每户创业场租补贴标准为3600元。"),
+        ("b", RENT, date(2021, 5, 1), "每户创业场租补贴标准为7800元。"),
+    ]
+    await _index_publications(app, client, auth_headers, records, metadata=RENT_META)
+    for when in ("2024以前发布的", "2024年以前发布的"):
+        for name in (YUN, f"《{YUN}》", f"《{RENT}》（云人社【2021】36号）", NUMBER):
+            result = await _publication_answer(
+                client, auth_headers, when + name + RENT_QUESTION, {"a"}
+            )
+            assert not result["refusal"] and "3600元" in result["answer"]
+            assert [c["document_id"] for c in result["citations"]] == ["a"]
+
+
+@pytest.mark.parametrize("when", [None, date(2021, 5, 1)])
+async def test_year_in_number_never_supplies_missing_publication_date(
+    app, client, auth_headers, when
+):
+    records = [
+        ("a", YUN, when, "每户创业场租补贴标准为3600元。"),
+        ("v", YUN, date(2022, 7, 1), "每户创业场租补贴标准为6500元。"),
+        ("b", "金梧市" + RENT, date(2021, 1, 1), "每户创业场租补贴标准为7800元。"),
+    ]
+    await _index_publications(app, client, auth_headers, records, metadata=RENT_META)
+    for name in (f"《{YUN}》（{NUMBER}）", f"文件（{NUMBER}）", NUMBER):
+        query = f"2024年以前发布的{name}{RENT_QUESTION}"
+        expected = {"a"} if when else set()
+        result = await _publication_answer(client, auth_headers, query, expected)
+        assert {c["document_id"] for c in result["citations"]} == expected
+        assert result["refusal"] == (not expected)
+    wrong = f"2024以前发布的《{YUN}》（金人社〔2021〕36号）{RENT_QUESTION}"
+    assert (await _publication_answer(client, auth_headers, wrong, set()))["refusal"]
+
+
+@pytest.mark.parametrize("published", [None, date(2025, 1, 1)])
+async def test_full_document_number_alone_links_a_postponement(
+    app, client, auth_headers, published
+):
+    records = [
+        ("n", "关于调整有关事项的通知", published, f"（{NUMBER}）施行日期推迟至2026年1月1日。"),
+        ("a", YUN, date(2021, 5, 1), "本办法自2024年6月1日起施行。"),
+    ]
+    await _index_publications(app, client, auth_headers, records, metadata=RENT_META)
+    for when in ("2024以前发布的", "2024年以前发布的"):
+        result = await _publication_answer(
+            client, auth_headers, f"{when}《{YUN}》何时施行？", {"a", "n"}
+        )
+        assert result["refusal"] and "conflicting_evidence" in result["refusal_reasons"]
+        assert not result["citations"] and "2024年6月1日" not in result["answer"]
+
+
+async def test_reference_only_in_body_is_never_a_numbered_original(app, client, auth_headers):
+    records = [
+        (
+            "x",
+            "创业场租实施方案",
+            date(2022, 5, 1),
+            f"参照{YUN}（{NUMBER}），本区每户创业场租补贴标准为9000元。",
+        ),
+    ]
+    await _index_publications(app, client, auth_headers, records)
+    for name in (YUN, f"《{YUN}》", NUMBER, f"文件（{NUMBER}）"):
+        result = await _publication_answer(
+            client, auth_headers, f"2024年以前发布的{name}{RENT_QUESTION}", set()
+        )
+        assert result["refusal"] and not result["citations"]
+
+
+async def test_effective_window_is_not_a_publication_window(app, client, auth_headers):
+    await _index_publications(
+        app,
+        client,
+        auth_headers,
+        [
+            ("a", YUN, date(2021, 5, 1), "本办法自2024年6月1日起施行。"),
+        ],
+    )
+    for when in ("2023以后施行的", "2023年以后施行的", "2023以后执行的"):
+        result = await _publication_answer(
+            client, auth_headers, f"{when}《{YUN}》何时施行？", {"a"}
+        )
+        assert not result["refusal"] and "2024年6月1日" in result["answer"]

@@ -6,6 +6,12 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from app.policy_intelligence.identity import (
+    document_number_key,
+    document_number_mentions,
+    normalize_document_number,
+)
+
 if TYPE_CHECKING:
     from app.bm25.index import BM25Document
 
@@ -17,6 +23,22 @@ _ISSUANCE = re.compile(r"(?:印发|颁发|颁布|发布|公布|下发)《([^《�
 _QUOTED = re.compile(r"《([^《》]+)》")
 _REGION = re.compile(r"(?<!各)[省市县区]$")
 _NUMBERED = re.compile(r"^《([^《》]+)》[（(]?[一-鿿]{1,12}[〔【]\d{4}[〕】]\d+号[）)]?$")
+_PUBLICATION_PREFIX = re.compile(r"20\d{2}\s*年?\s*(?:之前|以前|之后|以后)\s*发布的")
+_NAMED = re.compile(
+    r"发布的(?!各|全省|全市|全国)[一-鿿]{1,6}[省市县区][一-鿿]{2,32}(?:办法|细则|条例|规定)"
+)
+
+
+def _numbers(text: str) -> set[str]:
+    if "号" not in text and "/" not in text and "／" not in text:
+        return set()
+    return {m.key for m in document_number_mentions(text) if m.key}
+
+
+def _without_number(title: str, number: str) -> str:
+    # Only strip the document's own metadata, never a cited number in the middle.
+    header = normalize_document_number(title)
+    return header.removeprefix(number).removesuffix(f"({number})")
 
 
 def _compact(text: str) -> str:
@@ -49,6 +71,7 @@ class PublicationScope:
 class PublicationIndex:
     def __init__(self, documents: list[BM25Document] | None = None) -> None:
         self._by_name: dict[str, set[str]] = {}
+        self._by_number: dict[str, set[str]] = {}
         self._lengths: dict[str, set[int]] = {}
         self._references: dict[str, set[str]] = {}
         self._publications: dict[str, tuple[str, set[str]]] = {}
@@ -65,10 +88,19 @@ class PublicationIndex:
             return
         title = document.title or ""
         names = _full_names(title)
-        when = str(document.metadata.get("publish_date") or "")
-        self._publications[key] = when, names
+        number = document_number_key(document.metadata.get("document_number"))
+        if number:
+            self._by_number.setdefault(number, set()).add(key)
+            if "号" in title or "/" in title or "／" in title:
+                names.update(_full_names(_without_number(title, number)))
+        city = _compact(str(document.metadata.get("city") or ""))
         for name in _aliases(names):
             self._owners(name).add(key)
+            if city and name in names and not name.startswith(city):
+                self._owners(city + name).add(key)
+                self._owners(f"{city}《{name}》").add(key)
+        when = str(document.metadata.get("publish_date") or "")
+        self._publications[key] = when, names | ({number} if number else set())
 
     def _owners(self, name: str) -> set[str]:
         self._lengths.setdefault(name[:3], set()).add(len(name))
@@ -93,13 +125,17 @@ class PublicationIndex:
             for quoted in _QUOTED.findall(compact):
                 if len(quoted) >= 6 and not _GENERIC_NAME.fullmatch(quoted):
                     self._owners(quoted)
-            for name in self._matching_names(compact) - own:
+            for name in (self._matching_names(compact) | _numbers(text)) - own:
                 self._references.setdefault(name, set()).add(key)
 
     def _specific(self, query: str) -> set[str] | None:
         text = _compact(query)
         matches = self._matching_names(text)
         if not matches:
+            # An explicit title absent from the catalogue cannot be supplied
+            # by an unrelated document that mentions it in running text.
+            if _NAMED.search(text) or _QUOTED.search(text):
+                return set()
             return None
         # A regional name takes precedence over the shorter shared alias.
         longest = max(matches, key=len)
@@ -114,6 +150,11 @@ class PublicationIndex:
 
     def scope(self, query: str, bounds: dict[str, str]) -> PublicationScope | None:
         matches = self._specific(query)
+        # Keep issuer boundaries when a number follows the publication clause.
+        numbers = _numbers(_PUBLICATION_PREFIX.sub("，", query))
+        if len(numbers) == 1:
+            numbered = self._by_number.get(next(iter(numbers)), set())
+            matches = numbered if matches is None else matches & numbered
         if matches is None:
             return None
         start = bounds.get("publish_date_gte", "")
