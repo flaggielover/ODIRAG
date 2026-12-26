@@ -110,3 +110,19 @@ def test_incomplete_or_contested_selection_does_not_restore_cropped_facts(scope)
     quoted = quote(ask(M, D, S), M + D + S, scope=scope)
     assert quoted == "自2023年1月1日起施行"
     assert M not in quoted and D not in quoted
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        PublicationScope(frozenset({"a"}), unbound_reference=True),
+        PublicationScope(frozenset({"a"}), references=frozenset({"n"})),
+        PublicationScope(frozenset(), listed_issues=frozenset({"a"})),
+    ],
+)
+def test_listing_cannot_grant_a_compound_quote(source):
+    assert not source.uncontested("a")
+    listing = source.for_listing()
+    assert listing is not None and not listing.references
+    assert not listing.uncontested("a")
+    assert quote(ask(M, D, S), M + D + S, scope=listing) == "自2023年1月1日起施行"

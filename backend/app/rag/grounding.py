@@ -129,7 +129,8 @@ class GroundingService:
         # and no catalogue challenge. A shorter literal excerpt adds no fact.
         requested = enumerated_quote(original_query, hit, window)
         if requested and (
-            requested in quote or publication == PublicationScope(frozenset({hit.document_id}))
+            requested in quote
+            or (publication is not None and publication.uncontested(hit.document_id))
         ):
             quote = requested
         quote = isolated_quote(original_query, hit, quote)
