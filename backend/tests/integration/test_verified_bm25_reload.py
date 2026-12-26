@@ -239,7 +239,7 @@ async def test_offline_one_read_rebuild_cost(app, tmp_path):
                 assert len(reads) == (0 if kind == "load" else 5)
         finally:
             event.remove(engine, "before_cursor_execute", capture)
-        print("offline SQLite bytes and milliseconds", path.stat().st_size, times)
+        print("offline", engine.dialect.name, "bytes and milliseconds", path.stat().st_size, times)
 
 
 async def test_unchanged_chunk_cannot_preserve_superseded_document_proof(app, tmp_path):
