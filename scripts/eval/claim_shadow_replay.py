@@ -10,11 +10,14 @@ import asyncio
 import copy
 import json
 import math
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from time import perf_counter
 from typing import Any
+from weakref import WeakKeyDictionary
 
 import verifier_layers as layers
+
 from app.rag.evidence import EvidenceSufficiencyGate
 from app.rag.verification import (
     LexicalAnswerVerifier,
@@ -26,22 +29,47 @@ from app.rag.verification.hybrid import HybridClaimVerifier, HybridPolicy
 from app.rag.verification.llm_judge import JudgeBudget, LLMClaimJudge
 
 
+class ShadowBusy(RuntimeError):
+    """An earlier replay on this pool has not finished."""
+
+
+_capacity: WeakKeyDictionary[ThreadPoolExecutor, threading.BoundedSemaphore] = (
+    WeakKeyDictionary()
+)
+_registry_lock = threading.Lock()
+
+
 class Worker:
-    """Serial caller with one outstanding request per pool, no model access."""
+    """Admit at most one replay per pool, including abandoned requests."""
 
     name = "hybrid-v2-shadow-offline"
 
     def __init__(self, pool: ThreadPoolExecutor) -> None:
         self.pool = pool
+        with _registry_lock:
+            self._slot = _capacity.setdefault(pool, threading.BoundedSemaphore(1))
 
     @staticmethod
     def _rules(request: VerificationInput) -> VerificationResult:
         return asyncio.run(HybridClaimVerifier(judge=None).verify(request))
 
     async def verify(self, request: VerificationInput) -> VerificationResult:
-        return await asyncio.get_running_loop().run_in_executor(
-            self.pool, self._rules, request
+        if not self._slot.acquire(blocking=False):
+            raise ShadowBusy
+        try:
+            job = self.pool.submit(self._rules, request)
+        except BaseException:
+            self._slot.release()
+            raise
+        # A timeout cancels the waiter, not a running thread. Shield even
+        # queued work: cancelling its Future can leave an entry in the queue.
+        job.add_done_callback(lambda _: self._slot.release())
+        result = asyncio.wrap_future(job)
+        # Consume a possible late error after the waiter has already left.
+        result.add_done_callback(
+            lambda done: None if done.cancelled() else done.exception()
         )
+        return await asyncio.shield(result)
 
 
 class Meter:

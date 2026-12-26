@@ -106,7 +106,12 @@ async def test_meter_has_no_provider_and_simulates_at_most_two_calls(replay):
     ],
 )
 def test_coverage_comparison_keeps_both_denominators(replay, primary, shadow, covered, supported):
-    row = {"primary": primary, "shadow": shadow, "covered": covered, "supported": supported}
+    row = {
+        "primary": primary,
+        "shadow": shadow,
+        "covered": covered,
+        "supported": supported,
+    }
     report = replay.coverage_comparison([row])
     decision = shadow and covered
     assert report["blocked"] == int(not covered)
@@ -131,3 +136,77 @@ async def test_known_missing_document_is_visible_before_and_after_coverage(repla
     assert gated["blocked"] == 1 and gated["false_accepts"] == 0
     assert gated["blocked_shadow_accepts"] == report["errors"]["shadow"]["false_accepts"]
     assert not gated["disagreements"]
+
+
+class CountingPool(ThreadPoolExecutor):
+    def __init__(self):
+        super().__init__(max_workers=1)
+        self.submitted = 0
+        self.ready = asyncio.Event()
+        self.reject = False
+
+    def submit(self, fn, /, *args, **kwargs):
+        if self.reject:
+            raise RuntimeError("submission failed")
+        self.submitted += 1
+        result = super().submit(fn, *args, **kwargs)
+        self.ready.set()
+        return result
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+@pytest.mark.parametrize("pending", [False, True])
+async def test_only_physical_completion_frees_shadow_slot(replay, monkeypatch, cancel, pending):
+    request = replay.layers._request(_case(replay))
+    held = threading.Event()
+    entered = threading.Event()
+    original = replay.Worker._rules
+
+    def block():
+        entered.set()
+        assert held.wait(5)
+
+    def verify(item):
+        if not pending:
+            block()
+        return original(item)
+
+    monkeypatch.setattr(replay.Worker, "_rules", staticmethod(verify))
+    with CountingPool() as pool:
+        a, b = replay.Worker(pool), replay.Worker(pool)
+        if pending:
+            # Separately occupy the executor, leaving the admitted job queued.
+            ThreadPoolExecutor.submit(pool, block)
+        try:
+            first = asyncio.create_task(a.verify(request))
+            await asyncio.wait_for(pool.ready.wait(), 2)
+            assert await asyncio.to_thread(entered.wait, 2)
+            if cancel:
+                first.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await first
+            else:
+                with pytest.raises(TimeoutError):
+                    await asyncio.wait_for(first, 0.01)
+            for worker in [a, b] * 3:
+                row = await replay.replay(worker, request, budget_s=0.05)
+                assert row["shadow"] is None and row["error"]
+            assert pool.submitted == 1
+            assert row["error"].startswith("ShadowBusy:")
+        finally:
+            held.set()
+        await asyncio.wrap_future(ThreadPoolExecutor.submit(pool, lambda: None))
+        recovered = await replay.replay(b, request, budget_s=3)
+        assert not recovered["error"] and recovered["shadow"] is not None
+        assert pool.submitted == 2
+
+
+async def test_submit_failure_does_not_consume_capacity(replay):
+    request = replay.layers._request(_case(replay))
+    with CountingPool() as pool:
+        worker = replay.Worker(pool)
+        pool.reject = True
+        failed = await replay.replay(worker, request, budget_s=3)
+        assert failed["error"] and failed["shadow"] is None
+        pool.reject = False
+        assert not (await replay.replay(worker, request, budget_s=3))["error"]
