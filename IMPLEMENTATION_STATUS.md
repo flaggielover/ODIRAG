@@ -45,6 +45,11 @@ NEW-18 keeps separate changes and unresolved dates as vetoes. Run
 `python -m pytest -q tests/integration/test_original_schedule.py` from backend.
 See the [acceptance matrix](docs/v2/NEW_18_ACCEPTANCE.md).
 
+## Phase 7 preparation
+
+`bash scripts/dev/pg_recovery_drill.sh` passed locally on PG 16.16. See
+[the recovery drill](docs/v2/P01_PG_RECOVERY.md) for scope and outstanding live checks.
+
 ## Production Engineering Closure (2026-08-17, latest authoritative)
 
 This section supersedes older deployment, provider-availability, security, disaster-recovery,
