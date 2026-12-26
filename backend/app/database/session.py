@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator, Callable
 from functools import cached_property
 from typing import TypeVar, overload
 
-from sqlalchemy import Engine, create_engine
+from sqlalchemy import Engine, create_engine, event
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -87,6 +87,13 @@ class DatabaseManager:
             url,
             **engine_options,
         )
+        if url.drivername == "sqlite+aiosqlite":
+            from app.repositories.attachment_snapshot import digest
+
+            @event.listens_for(self.async_engine.sync_engine, "connect")
+            def register_digest(connection: sqlite3.Connection, record: object) -> None:
+                connection.create_function("odirag_sha256", 1, digest, deterministic=True)
+
         self.session_factory = async_sessionmaker(
             bind=self.async_engine,
             expire_on_commit=False,

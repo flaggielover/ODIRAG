@@ -8,6 +8,7 @@ from pathlib import Path
 
 import httpx
 import structlog
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.bm25 import BM25Index
 from app.cache import (
@@ -30,6 +31,7 @@ from app.metrics import MetricsRecorder, MetricsRegistry
 from app.rag import EvidenceSufficiencyGate
 from app.rag.untrusted_content import UntrustedContentMode, UntrustedContentPolicy
 from app.rag.verification import AnswerVerifier, CompositeAnswerVerifier, LexicalAnswerVerifier
+from app.repositories.attachment_evidence import AttachmentEvidence
 from app.rerank import (
     DeterministicRerankProvider,
     NoRerankProvider,
@@ -74,8 +76,9 @@ class ApplicationRuntime:
     # rebuild that read the database earlier cannot replace a newer index.
     bm25_rebuild_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
-    def retrieval_engine(self) -> RetrievalEngine:
+    def retrieval_engine(self, session: AsyncSession) -> RetrievalEngine:
         return RetrievalEngine(
+            attachment_evidence=AttachmentEvidence(session),
             bm25_index=self.bm25_index,
             embedding_provider=self.query_embedding_provider,
             vector_store=self.vector_store,

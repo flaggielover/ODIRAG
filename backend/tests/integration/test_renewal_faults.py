@@ -1,7 +1,6 @@
 """E03 / N6: PostgreSQL cancels a statement, not the caller's task."""
 
 import asyncio
-from types import SimpleNamespace
 
 import asyncpg
 import pytest
@@ -10,10 +9,10 @@ from sqlalchemy.exc import DBAPIError, OperationalError
 
 from app.api.routes.evaluations import build_evaluation_service
 from app.repositories.evaluation import EvaluationRepository
-from app.services import evaluation
 from app.services.chat import ChatService
 from app.services.evaluation import EvaluationLeaseLostError
 
+from .lease_clock import lease_clock
 from .test_evaluation_execution_lease import _load, _queued_run
 from .test_evaluation_reproducibility import _index_documents, _questions
 
@@ -76,29 +75,6 @@ async def test_one_pg_renewal_fault_does_not_cancel_long_case(
     )
 
 
-def _lease_clock(monkeypatch, *, first_wakeup=None):
-    """Advance only the heartbeat's clock. The outer real-time guard stays live."""
-    now = 0.0
-
-    async def advance(delay):
-        nonlocal now
-        if now == 0 and first_wakeup is not None:
-            delay = max(delay, first_wakeup)
-        now += delay
-        await asyncio.sleep(0)
-
-    # Rebase each remaining lease budget onto the real loop. A stuck checkout
-    # still times out even if it never calls the simulated sleep again.
-    clock = SimpleNamespace(time=lambda: now)
-    scheduler = SimpleNamespace(
-        get_running_loop=lambda: clock,
-        sleep=advance,
-        timeout_at=lambda deadline: asyncio.timeout(deadline - now),
-    )
-    monkeypatch.setattr(evaluation, "asyncio", scheduler)
-    return clock.time
-
-
 @pytest.mark.parametrize("wrapped", [False, True])
 @pytest.mark.parametrize(
     ("fault", "transient"),
@@ -113,7 +89,7 @@ def _lease_clock(monkeypatch, *, first_wakeup=None):
 async def test_persistent_renewal_fault_respects_original_deadline(
     app, monkeypatch, fault, transient, wrapped
 ):
-    elapsed = _lease_clock(monkeypatch)
+    elapsed = lease_clock(monkeypatch)
     attempts = []
     error = OperationalError(None, None, fault()) if wrapped else fault()
 
@@ -135,7 +111,7 @@ async def test_persistent_renewal_fault_respects_original_deadline(
 
 @pytest.mark.parametrize(("wakeup", "count"), [(0.91, 1), (1.01, 0)])
 async def test_late_wakeup_never_borrows_from_next_lease(app, monkeypatch, wakeup, count):
-    elapsed = _lease_clock(monkeypatch, first_wakeup=wakeup)
+    elapsed = lease_clock(monkeypatch, first_wakeup=wakeup)
     attempts = []
 
     async def fail(*args, **kwargs):

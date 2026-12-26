@@ -44,7 +44,7 @@ def get_chat_service(
     return ChatService(
         ChatRepository(session),
         QueryRouter(),
-        runtime.retrieval_engine(),
+        runtime.retrieval_engine(session),
         runtime.evidence_sufficiency_gate,
         GroundingService(
             minimum_hits=settings.grounding_minimum_hits,
