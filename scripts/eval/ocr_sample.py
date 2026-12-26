@@ -77,9 +77,12 @@ async def evaluate(path):
     result = {layer: Counter() for layer in TARGETS}
     seen = set()
     for row in rows:
-        file = (path.parent / row["file"]).resolve()
+        relative = Path(row["file"])
+        file = (path.parent / relative).resolve()
         if (
-            not file.is_relative_to(path.parent.resolve())
+            relative.is_absolute()
+            or not file.is_relative_to(path.parent.resolve())
+            or not file.is_file()
             or file.stat().st_size > 50 * 1024 * 1024
         ):
             raise ValueError("invalid page input")
@@ -93,9 +96,16 @@ async def evaluate(path):
         duration = perf_counter() - start
         if len(output.pages) > 1:
             raise ValueError("one page per file required")
+        # An empty tuple means no page count was returned (including over-limit
+        # PDFs). A single empty string is a known page rejected by the engine.
+        verified = output.pages == (output.text,)
+        accepted = verified and output.status == "success"
         stats = result[row["layer"]]
-        stats.update(metrics(row["text"], output.text, row["fields"]))
-        stats["failed"] += int(output.status != "success")
+        stats.update(
+            metrics(row["text"], output.text if accepted else "", row["fields"])
+        )
+        stats["unverified_pages"] += int(not verified)
+        stats["failed"] += int(not accepted)
         stats["ms"] += round(duration * 1000)
         stats["pages"] += 1
     report = {
@@ -126,7 +136,8 @@ async def evaluate(path):
     )
     clear = report["clear"]
     return (
-        max(clear["cer"], clear["raw_cer"]) <= 0.03
+        all(layer["unverified_pages"] == 0 for layer in report.values())
+        and max(clear["cer"], clear["raw_cer"]) <= 0.03
         and min(clear["field_accuracy"] or 0, clear["raw_field_accuracy"] or 0) >= 0.95
     )
 

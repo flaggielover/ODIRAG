@@ -342,7 +342,8 @@ async def _run_demo_pipeline(
         chat_service = ChatService(
             ChatRepository(session),
             QueryRouter(),
-            runtime.retrieval_engine(),
+            runtime.retrieval_engine(session),
+            runtime.evidence_sufficiency_gate,
             GroundingService(
                 minimum_hits=settings.grounding_minimum_hits,
                 minimum_score=settings.grounding_minimum_score,

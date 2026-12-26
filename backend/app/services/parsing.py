@@ -126,6 +126,15 @@ class ParsingService:
 
     async def _parse_upstream(self, attachment: Attachment, force: bool) -> ParsedArtifact:
         assert attachment.parsed_text is not None
+        # A missing local path does not turn a partial OCR cache into upstream text.
+        # Legacy rows can even be marked parsed with requires_ocr=False.
+        if attachment.ocr_status == "partial":
+            attachment.parse_attempted_at = datetime.now(UTC)
+            attachment.parse_status = "partial"
+            attachment.requires_ocr = True
+            attachment.error_code = attachment.error_code or "OCR_PARTIAL"
+            await self.repository.commit()
+            raise ValueError("partial OCR requires the original attachment")
         if (
             not force
             and attachment.parse_status == "parsed"

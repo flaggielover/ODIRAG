@@ -529,3 +529,248 @@ def test_progressive_document_with_restart_intervals():
             _check_jpeg(photo[:cut])
     with pytest.raises(ValueError):
         _check_jpeg(b"xx" + photo[2:])
+
+
+def _stream_pdf(encoding, damage, *, later=False):
+    import zlib
+    from pathlib import Path
+
+    import pymupdf
+
+    jpeg = (Path(__file__).parents[1] / "fixtures" / "ocr-restart.jpg").read_bytes()
+    with pymupdf.open() as doc:
+        page = doc.new_page(width=288, height=128)
+        if later:
+            page.insert_text((15, 30), "First page")
+            page = doc.new_page(width=288, height=128)
+        first = page.insert_image((0, 0, 144, 64), stream=jpeg)
+        pix = pymupdf.Pixmap(jpeg)
+        ref = page.insert_image((0, 64, 144, 128), pixmap=pix)
+        assert [item[0] for item in page.get_images()] == [first, ref]
+        data = jpeg[:-2] if damage == "jpeg" else jpeg
+        if encoding == "flate":
+            samples = pix.samples[:-144] if damage == "row" else pix.samples
+            raw, filters = zlib.compress(samples), "/FlateDecode"
+        elif encoding == "wrapped":
+            raw, filters = zlib.compress(data), "[/FlateDecode/DCTDecode]"
+        elif encoding == "hex":
+            raw, filters = data.hex().encode() + b">", "[/ASCIIHexDecode/DCTDecode]"
+        else:
+            raw, filters = data, "/DCTDecode"
+        if damage == "cut":
+            raw = raw[: len(raw) * 92 // 100]
+        if damage == "checksum":
+            raw = raw[:-1] + bytes([raw[-1] ^ 1])
+        if damage == "empty":
+            raw = b""
+        doc.update_stream(ref, raw, compress=False)
+        doc.xref_set_key(ref, "Filter", filters)
+        return doc.tobytes()
+
+
+@pytest.mark.parametrize("encoding", ["flate", "dct", "wrapped", "hex"])
+def test_two_complete_scan_images(encoding):
+    from app.ocr.tesseract_worker import _images
+
+    (image,) = _images("pdf", _stream_pdf(encoding, None), 1)
+    assert image.startswith(b"\x89PNG")
+
+
+@pytest.mark.parametrize(
+    "encoding,damage",
+    [
+        ("flate", "cut"),
+        ("flate", "checksum"),
+        ("flate", "row"),
+        ("dct", "jpeg"),
+        ("dct", "empty"),
+        ("wrapped", "cut"),
+        ("wrapped", "jpeg"),
+        ("hex", "jpeg"),
+    ],
+)
+async def test_corrupt_second_scan_image(monkeypatch, tmp_path, encoding, damage):
+    engine = local(monkeypatch, tmp_path)
+    data = _stream_pdf(encoding, damage)
+    result = await engine.recognize(data, file_type="pdf", filename="scan.pdf")
+    assert result.error_code == "OCR_INVALID_DOCUMENT"
+    assert not result.retryable and not result.text and not result.pages
+
+
+def test_later_page_flate_is_checked_before_first_render():
+    from app.ocr.tesseract_worker import _images
+
+    with pytest.raises(ValueError):
+        next(_images("pdf", _stream_pdf("flate", "cut", later=True), 2))
+
+
+def test_decoder_diagnostics_never_prefix_json(monkeypatch, capsys):
+    import io
+
+    from app.ocr import tesseract_worker as worker
+
+    def noisy(*args):
+        print("bad page")
+        raise ValueError
+
+    monkeypatch.setattr(worker, "read_document", noisy)
+    monkeypatch.setattr(worker.sys, "argv", ["worker", "fake", "pdf", "{}"])
+    monkeypatch.setattr(worker.sys, "stdin", io.TextIOWrapper(io.BytesIO(b"pdf")))
+    monkeypatch.setattr("resource.setrlimit", lambda *args: None)
+    monkeypatch.setattr(worker.signal, "signal", lambda *args: None)
+    worker.main()
+    output = capsys.readouterr()
+    assert json.loads(output.out) == {"error": "OCR_INVALID_DOCUMENT"}
+    assert "bad page" in output.err
+
+
+@pytest.mark.parametrize("keep", [True, False])
+def test_pdf_inflate_bounds_and_integrity(keep):
+    import zlib
+
+    from app.ocr.tesseract_worker import _inflate
+
+    plain = b"scan" * 300_000
+    compressed = zlib.compress(plain)
+    expected = plain if keep else b""
+    assert _inflate(compressed, len(plain), keep=keep) == expected
+    with pytest.raises(ValueError, match="oversized"):
+        _inflate(compressed, len(plain) - 1, keep=keep)
+    for malformed in (compressed[:-1], compressed + compressed, b"not zlib"):
+        with pytest.raises(ValueError):
+            _inflate(malformed, len(plain), keep=keep)
+
+
+def test_empty_image_stream_and_decoder_warning_isolation(monkeypatch):
+    import pymupdf
+
+    from app.ocr import tesseract_worker as worker
+
+    with pytest.raises(ValueError, match="empty PDF image"):
+        next(worker._images("pdf", _stream_pdf("dct", "empty"), 1))
+    sample = _stream_pdf("dct", None)
+    render = worker.render
+
+    def noisy(page, pdf):
+        image = render(page, pdf)
+        pymupdf.mupdf.fz_warn("truncated scan")
+        return image
+
+    with monkeypatch.context() as patch:
+        patch.setattr(worker, "render", noisy)
+        with pytest.raises(ValueError, match="PDF decoder warning"):
+            next(worker._images("pdf", sample, 1))
+    pymupdf.mupdf.fz_warn("previous document")
+    assert next(worker._images("pdf", sample, 1)).startswith(b"\x89PNG")
+
+
+@pytest.mark.parametrize("phase", ["__enter__", "communicate"])
+def test_group_termination_reaps_engine_even_during_startup(phase):
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    from app.ocr import tesseract_worker as worker
+
+    if sys.platform != "linux":
+        pytest.skip("Linux process groups")
+    # Deliver a real group signal at the launch boundary, even when the
+    # engine becomes runnable before Popen's context manager is active.
+    probe = """
+import os, runpy, signal, subprocess, sys
+
+terminate = runpy.run_path(sys.argv[1])["_terminate"]
+signal.signal(signal.SIGTERM, terminate)
+assert os.getpgrp() == os.getpid()
+children = []
+
+def interrupt(child, *args, **kwargs):
+    children.append(child)
+    os.killpg(os.getpgrp(), signal.SIGTERM)
+    raise AssertionError("expected SIGTERM")
+
+setattr(subprocess.Popen, sys.argv[2], interrupt)
+try:
+    subprocess.run(["/bin/sleep", "60"], check=True, input=b"image")
+except SystemExit as exc:
+    assert exc.code == 128 + signal.SIGTERM
+else:
+    raise AssertionError("worker did not stop")
+
+child, = children
+try:
+    os.waitpid(child.pid, os.WNOHANG)
+except ChildProcessError:
+    pass
+else:
+    child.wait()
+    raise AssertionError("worker left its child for PID 1")
+"""
+    subprocess.run(
+        [sys.executable, "-I", "-c", probe, str(Path(worker.__file__)), phase],
+        start_new_session=True,
+        check=True,
+        timeout=5,
+    )
+
+
+@pytest.mark.parametrize(
+    "line,allowed",
+    [
+        ("海政办 (2026) 175", False),
+        ("甲发〔2023〕第２９８", False),
+        ("乙函【２０２２】 12 3号", False),
+        ("甲办〔2020〕12号、乙发〔2023〕10。", False),
+        ("依据丙发〔2026〕第17，另行办理", False),
+        ("甲发 [2019] 1 7", False),
+        ("海政办 (2026) 17号", True),
+        ("海政办〔2026〕第017号", True),
+        ("甲发【２０２２】 １２３ 号", True),
+        ("预算（2026）15000元", True),
+        ("截止日期 2026年12月23日", True),
+        ("统计表（2026）", True),
+        ("REPORT (2026) 175", True),
+    ],
+)
+async def test_ocr_reference_never_guesses_serial(monkeypatch, tmp_path, line, allowed):
+    from types import SimpleNamespace
+
+    from app.ocr import tesseract_worker as worker
+
+    provider = local(monkeypatch, tmp_path)
+    monkeypatch.setattr(worker, "_images", lambda *_: [b"png"])
+    sample = tsv([(line, 99)])
+    monkeypatch.setattr(worker.subprocess, "run", lambda *a, **kw: SimpleNamespace(stdout=sample))
+    payload = worker.read_document("fake", "png", OcrSettings().model_dump(), b"img")
+    assert payload["pages"] == ([line] if allowed else [""])
+    monkeypatch.setattr(provider, "_run", AsyncMock(return_value=json.dumps(payload).encode()))
+    result = await provider.recognize(b"img", file_type="png", filename="")
+    assert result.text == (line if allowed else "")
+    assert result.status == ("success" if allowed else "failed")
+    assert result.error_code == (None if allowed else "OCR_AMBIGUOUS_REFERENCE")
+    assert not result.retryable
+
+
+async def test_ocr_reference_isolates_whole_page_not_only_bad_line(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from app.ocr import tesseract_worker as worker
+
+    provider = local(monkeypatch, tmp_path)
+    scans = iter(
+        [
+            tsv([("前页", 99)]),
+            tsv([("有效期五年", 99)], [("函〔2026〕175", 99)]),
+            tsv([("后页", 99)]),
+        ]
+    )
+    monkeypatch.setattr(worker, "_images", lambda *_: [b"a", b"b", b"c"])
+    monkeypatch.setattr(
+        worker.subprocess, "run", lambda *a, **kw: SimpleNamespace(stdout=next(scans))
+    )
+    payload = worker.read_document("fake", "pdf", OcrSettings().model_dump(), b"img")
+    assert payload["pages"] == ["前页", "", "后页"]
+    monkeypatch.setattr(provider, "_run", AsyncMock(return_value=json.dumps(payload).encode()))
+    result = await provider.recognize(b"img", file_type="pdf", filename="")
+    assert result.status == "partial" and result.text == "前页\f\f后页"
+    assert result.error_code == "OCR_AMBIGUOUS_REFERENCE" and not result.retryable
