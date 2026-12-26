@@ -803,6 +803,12 @@ def _another_copy(local: str, fact: RetrievalHit, context: Sequence[RetrievalHit
     return False
 
 
+def _competing_heading(local: str, fact: RetrievalHit, context: Sequence[RetrievalHit]) -> bool:
+    # Issuing wrappers and external edition suffixes must not conceal a peer.
+    policies = tuple(replace(h, title=_timing_titles(h)[-1]) for h in context)
+    return _another_copy(local, fact, policies)
+
+
 def _local_transition(notice: RetrievalHit, name: str) -> str:
     """Only a single explicit transition can challenge an abbreviated title."""
     before, found, body = "".join(notice.content.split()).partition(f"《{name}》")
@@ -818,6 +824,42 @@ def _local_transition(notice: RetrievalHit, name: str) -> str:
     if not _CHANGE.search(body) or _UNASSERTED.search(body) or re.search("[。；;！？]", body):
         return ""
     return body
+
+
+def _independent_subject(sentence: str) -> bool:
+    """A new quoted subject must start the sentence, never continue a prior ruling."""
+    mention = _TITLES.search(sentence)
+    return bool(
+        mention
+        and _LOCAL_FRAME.fullmatch(sentence[: mention.start()])
+        and not _DERIVATIVE.match(sentence, mention.end())
+        and not re.match(r"[（(]|20[0-9]{2}年修订", sentence[mention.end() :])
+        and not document_number_mentions(sentence)
+        and not re.search("[《》]", sentence[mention.end() :])
+    )
+
+
+def _local_transitions(
+    fact: RetrievalHit, notice: RetrievalHit, city: str, local: str, context: Sequence[RetrievalHit]
+) -> Iterator[str]:
+    if body := _local_transition(notice, local):
+        yield body
+        return
+
+    # A standalone retraction or an unqualified continuation can change
+    # the interpretation of the entire paragraph. Split only when *every*
+    # sentence names its own subject in a matching local publication.
+    if fact.metadata.get("city") != city or notice.metadata.get("city") != city:
+        return
+    text = "".join(notice.content.split()).removesuffix("。")
+    parts = text.split("。")
+    if len(parts) < 2 or not all(_independent_subject(part) for part in parts):
+        return
+    if _competing_heading(local, fact, context):
+        return
+    for part in parts:
+        if body := _local_transition(replace(notice, content=part), local):
+            yield body
 
 
 def _replaces_value(update: _Claim, original: _Claim, title: str) -> bool:
@@ -847,11 +889,13 @@ def _short_replacement(
     split = _LOCAL_TITLE.fullmatch(title)
     if not split or not _compatible_origin(fact, notice, split[1]):
         return False
-    body = _local_transition(notice, split[2])
-    if not body or _another_copy(split[2], fact, context):
+    if f"《{split[2]}》" not in "".join(notice.content.split()):
+        return False
+    if _another_copy(split[2], fact, context):
         return False
     return any(
         _replaces_value(update, original, title)
+        for body in _local_transitions(fact, notice, split[1], split[2], context)
         for update in _claims(list(_parts(body)), money)
         for original in originals
     )
@@ -1022,8 +1066,7 @@ def _local_reference(
     name = f"《{stem}》" if denial and f"《{stem}》" in content else f"《{split[2]}》"
     if name not in content or _CITY.search(notice.title):
         return ""
-    policies = tuple(replace(h, title=_timing_titles(h)[-1]) for h in context)
-    return "" if _another_copy(split[2], fact, policies) else name
+    return "" if _competing_heading(split[2], fact, context) else name
 
 
 def _denial_for(
