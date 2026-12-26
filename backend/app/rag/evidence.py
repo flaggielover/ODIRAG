@@ -27,7 +27,7 @@ from app.rag.requirements import (
     scope_requested,
     separate_qualification,
 )
-from app.rag.revision_conflict import direct_sources, provision_terms, revised_fact
+from app.rag.revision_conflict import provision_evidence, provision_terms, revised_fact
 from app.rag.timing import asks_effective_date, timing_conflict
 from app.retrieval import RetrievalHit
 
@@ -471,7 +471,7 @@ class EvidenceSufficiencyGate:
             aspect, hits, context
         ):
             return _AspectAssessment(aspect, False, 0.0, "conflicting_evidence", ())
-        candidates = direct_sources(aspect, hits)
+        candidates = provision_evidence(aspect, hits)
         hits = tuple(hit for hit in candidates if fact_in_body(question, hit))
         if not hits:
             return _AspectAssessment(

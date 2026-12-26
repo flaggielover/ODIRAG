@@ -507,6 +507,9 @@ def test_numbered_direct_sources_are_subsets_and_do_not_choose_a_display_variant
         ("请问, 2024年以前发布的{}", True),
         ("请问，根据文件（{}），", True),
         ("依据{}第三条，", True),
+        ("依据{}第三条规定的其他办法", False),
+        ("依据{}第三条，另行制定的创业办法", False),
+        ("{}的第三条规定的《乙市办法》", False),
         ("{}文件中规定的", True),
         ("{}文件规定的", True),
         ("{}文件规定的所引用文件的", False),
@@ -621,6 +624,7 @@ def test_conflicting_heading_cannot_become_direct_evidence(name, veto):
         ("每户创业场租补贴标准为3600元。", False),
         ("第四条 每户创业场租补贴标准为3600元。", False),
         ("第三条之一 每户创业场租补贴标准为3600元。", False),
+        ("第三条 之一 每户创业场租补贴标准为3600元。", False),
         ("参见第三条 每户创业场租补贴标准为3600元。", False),
         ("第三条 适用范围。第四条 每户创业场租补贴标准为3600元。", False),
     ],
@@ -638,7 +642,17 @@ def test_numbered_file_article_requires_a_single_explicit_heading(body, located)
 
 @pytest.mark.parametrize(
     "frame",
-    ["文件中规定的", "文件所规定的", "文件 第三条 规定的", "所规定的", "的规定，", "的规定中"],
+    [
+        "文件中规定的",
+        "文件所规定的",
+        "文件 第三条 规定的",
+        "所规定的",
+        "的规定，",
+        "的规定中",
+        "第三条规定的",
+        "第三条中规定的",
+        "的规定",
+    ],
 )
 def test_provision_terms_never_remove_another_policy_or_field_constraints(frame):
     from app.rag.revision_conflict import provision_terms
@@ -683,3 +697,27 @@ def test_issued_direct_answer_needs_affirmative_matching_field(field, body, supp
     fact = RetrievalHit("c", "a", body, _RENT, "", 1.0, metadata={"document_number": _IDENT})
     for frame in ("文件中规定的", "文件所载的", ""):
         assert bool(direct_sources(_IDENT + frame + field, (fact,))) is supported
+
+
+@pytest.mark.parametrize(
+    "frame", ["第三条，", "第三条中规定的", "第三条规定", "文件第三条规定", "的第三条中规定的"]
+)
+def test_detached_and_inline_articles_limit_citable_evidence(frame):
+    from dataclasses import replace
+
+    from app.rag.revision_conflict import provision_evidence
+
+    fact = RetrievalHit(
+        "c",
+        "a",
+        "每户创业场租补贴标准为3600元。",
+        _RENT,
+        "",
+        1.0,
+        metadata={"document_number": _IDENT},
+    )
+    query = "依据" + _IDENT + frame + "每户创业场租补贴标准是多少"
+    located = replace(fact, content="第三条 " + fact.content)
+    other = replace(fact, content="第五条 " + fact.content)
+    assert provision_evidence(query, (fact, other)) == ()
+    assert provision_evidence(query, (fact, located, other)) == (located,)

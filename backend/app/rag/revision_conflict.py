@@ -808,9 +808,14 @@ def _display_name(hit: RetrievalHit) -> str:
 
 _REQUEST = re.compile(r"^(?:请问|请告知|请说明|请告诉我)\s*[,，:：]?\s*")
 _AUTHORITY = re.compile(r"^(?:根据|依据|按照|依照)\s*")
+# A locator can follow the issuer directly. Only an explicit article
+# permits a bare field or 的 without a provision verb.
+# No separator is needed if a field starts immediately. The same field and
+# competing-policy checks in _subject_frame apply with or without punctuation.
+_LINK = r"(?:(?:中|的)?(?:所?(?:规定|要求)|所载)(?:的|中|[,，:：])?|中的)"
 _FILE_RULE = re.compile(
-    rf"(?:文件(?:\s*(?P<article>{_ARTICLE.pattern}))?\s*)?"
-    r"(?:(?:中|的)?(?:所?(?:规定|要求)|所载)(?:的|中|[,，:：])|中的)"
+    rf"(?:文件\s*)?(?:(?:的\s*)?(?P<article>{_ARTICLE.pattern})\s*(?:{_LINK}|[的,，:：]?)"
+    rf"|{_LINK})"
 )
 # Search the original question only at the boundary of the full number.
 _RULE_AT_NUMBER = re.compile(r"(?<=[号）)])\s*" + _FILE_RULE.pattern)
@@ -891,13 +896,33 @@ def _numbered_sources(
         and _supports_numbered_field(aspect, h)
     )
     frame = _RULE_AT_NUMBER.search(aspect)
-    if not frame or not (article := frame["article"]):
+    if not frame or not frame["article"]:
         return owners
+    # A separate introductory clause identifies the instrument here. The
+    # answer gate must still check its article before the field can be cited.
+    if frame[0].endswith(("，", ",", "：", ":")):
+        return owners
+    return _located_article(frame["article"], owners)
+
+
+def provision_evidence(aspect: str, hits: Sequence[RetrievalHit]) -> Sequence[RetrievalHit]:
+    """Apply a detached article qualifier to the selected instrument as well."""
+    owners = direct_sources(aspect, hits)
+    if not owners or "号" not in aspect:
+        return owners
+    frame = _RULE_AT_NUMBER.search(aspect)
+    if frame and frame["article"] and frame[0].endswith(("，", ",", "：", ":")):
+        return _located_article(frame["article"], owners)
+    return owners
+
+
+def _located_article(article: str, owners: Sequence[RetrievalHit]) -> tuple[RetrievalHit, ...]:
     # A mention, a sub-article or a mixed fragment is not a located article.
     return tuple(
         h
         for h in owners
-        if re.match(rf"^\s*{article}\s+", h.content) and _ARTICLE.findall(h.content) == [article]
+        if re.match(rf"^\s*{article}(?!\s*之)\s+", h.content)
+        and _ARTICLE.findall(h.content) == [article]
     )
 
 

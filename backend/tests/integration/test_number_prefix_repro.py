@@ -31,7 +31,13 @@ async def test_numbered_notice_prefix_does_not_change_authority(app, client, aut
         ),
     ]
     await _index_rent(app, client, auth_headers, docs)
-    prefixes = [_NUMBER, f"请问，{_NUMBER}", f"根据{_NUMBER}，", f"请问，文件（{_NUMBER}）"]
+    prefixes = [
+        _NUMBER,
+        f"请问，{_NUMBER}",
+        f"根据{_NUMBER}，",
+        f"请问，文件（{_NUMBER}）",
+        _NUMBER + "的规定",
+    ]
     fields = [("每户创业场租补贴标准是多少", "3600元"), ("申请什么时候截止", "2024年3月31日")]
     errors = []
     for prefix, (field, expected) in product(prefixes, fields):
@@ -125,6 +131,17 @@ async def test_provision_owner_and_location_precede_field_scoring(
         "文件要求的",
         "文件所载的",
         "文件 第三条 规定的",
+        "第三条规定的",
+        "第三条的",
+        "第三条中规定的",
+        "的第三条规定的",
+        "文件第三条的",
+        "第三条所载的",
+        "第三条",
+        "第三条，",
+        "第三条规定",
+        "文件第三条规定",
+        "文件的规定",
     )
     fields = [("每户创业场租补贴标准是多少", "3600元"), ("申请什么时候截止", "2024年3月31日")]
     errors = []
