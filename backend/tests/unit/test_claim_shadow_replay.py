@@ -12,17 +12,13 @@ import pytest
 
 @pytest.fixture
 def replay(monkeypatch):
-    monkeypatch.syspath_prepend(
-        str(Path(__file__).resolve().parents[3] / "scripts" / "eval")
-    )
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[3] / "scripts" / "eval"))
     return importlib.import_module("claim_shadow_replay")
 
 
 def _case(replay):
     items, _ = replay.layers._load(*replay.layers.SETS["phenomena_v1"])
-    return next(
-        i for i in items if i["item_id"] == "vp1-13-cross_document-one_doc_only"
-    )
+    return next(i for i in items if i["item_id"] == "vp1-13-cross_document-one_doc_only")
 
 
 async def test_preserves_primary_on_known_cross_document_disagreement(replay):
@@ -55,9 +51,7 @@ async def test_worker_off_loop(replay, monkeypatch):
 
     monkeypatch.setattr(replay.Worker, "_rules", staticmethod(observe))
     with ThreadPoolExecutor(1) as pool:
-        await replay.replay(
-            replay.Worker(pool), replay.layers._request(_case(replay)), budget_s=5
-        )
+        await replay.replay(replay.Worker(pool), replay.layers._request(_case(replay)), budget_s=5)
     assert len(observed) == 1 and observed[0] != main_thread
 
 
@@ -67,9 +61,7 @@ async def test_failure_is_recorded_without_raw_exception(replay, monkeypatch):
 
     monkeypatch.setattr(replay.Worker, "_rules", staticmethod(broken))
     with ThreadPoolExecutor(1) as pool:
-        row = await replay.replay(
-            replay.Worker(pool), replay.layers._request(_case(replay))
-        )
+        row = await replay.replay(replay.Worker(pool), replay.layers._request(_case(replay)))
     assert row["error"] and row["shadow"] is None
     assert "sensitive-message" not in json.dumps(row)
 
