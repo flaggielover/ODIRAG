@@ -40,6 +40,11 @@ _JURISDICTION = re.compile(r"^[一-鿿]{1,6}?[省市县区]")
 _SHORT_REFERENCE = re.compile(
     r"(?:现将|决定将|现对|关于|调整|修改|修订|更正|将|对)?《([^《》]{6,})》"
 )
+_REGIONAL_REFERENCE = re.compile(
+    r"(?:^|[。；;！？：:，,、])(?:现将|决定将|现对)?"
+    r"([一-鿿]{1,12}[市区县])《([^《》()（）]{6,})》"
+)
+_SERIAL_SUFFIX = re.compile(r"[^。；;！？：:，,、《》]{0,254}[号/／]")
 _BRACKET = re.compile(r"[《》]")
 _QUALIFIER = re.compile(r"[（(]|实施细则|配套|修订版|试行|附件")
 _ACTION = re.compile(r"(?:现将|决定将|现对|修改|更正|调整)")
@@ -140,6 +145,29 @@ def _full_names(title: str) -> set[str]:
 def _aliases(names: set[str]) -> set[str]:
     local = {_JURISDICTION.sub("", key) for key in names}
     return names | {key for key in local if len(key) >= 6 and not _GENERIC_NAME.fullmatch(key)}
+
+
+def _regional_suffix(title: str, name: str) -> bool:
+    # A bare catalogue heading is not citing another city simply because
+    # one jurisdiction ends in the other. Keep actions in the title and
+    # all references in its body eligible as independent challenges.
+    if not title.endswith(name) or len(title) <= len(name):
+        return False
+    area = _JURISDICTION.match(title)
+    local = _JURISDICTION.match(name)
+    if not area or not local or title[area.end() :] != name[local.end() :]:
+        return False
+    prefix = title[: -len(name)]
+    return not re.search(r"关于|调整|决定|修订|修改|废止|变更|撤销|印发|现将|更正|延期", prefix)
+
+
+def _flat_titles(text: str) -> bool:
+    opened = False
+    for marker in _BRACKET.finditer(text):
+        if opened == (marker[0] == "《"):
+            return False
+        opened = not opened
+    return not opened
 
 
 def _local_subject(text: str) -> str | None:
@@ -335,6 +363,31 @@ class PublicationIndex:
         names.update(self._matching_names(text[start:]))
         return names
 
+    def _link_regional(
+        self, notice: BM25Document, text: str, owners: dict[str, BM25Document], blocked: set[str]
+    ) -> None:
+        # A city immediately outside 《》 qualifies only that citation. Resolve
+        # the full name in the unfiltered catalogue, never the shared suffix.
+        if not _flat_titles(text):
+            return
+        for match in _REGIONAL_REFERENCE.finditer(text):
+            if _QUALIFIER.match(text, match.end()) or _EXPLICIT_EDITION.match(
+                text, match.end() - 1
+            ):
+                continue
+            # Numbered references use the existing exact document-number path.
+            if _SERIAL_SUFFIX.match(text, match.end()):
+                continue
+            name = match[1] + match[2]
+            candidates = self._by_name.get(name)
+            if not candidates or len(candidates) != 1 or name in blocked:
+                continue
+            key = next(iter(candidates))
+            if key == notice.document_id or key not in owners:
+                continue
+            if name in self._publications[key][1] and _same_origin(owners[key], notice, match[1]):
+                self._references.setdefault(name, set()).add(notice.document_id)
+
     def _link_local(
         self, notice: BM25Document, owners: dict[str, BM25Document], blocked: set[str]
     ) -> None:
@@ -342,7 +395,9 @@ class PublicationIndex:
         # against the whole catalogue before selecting any publication window.
         if re.search(r"[省市县区《》]", notice.title or ""):
             return
-        local = _local_subject(_compact(notice.content))
+        text = _compact(notice.content)
+        self._link_regional(notice, text, owners, blocked)
+        local = _local_subject(text)
         if not local:
             return
         candidates = self._by_name.get(local)
@@ -365,7 +420,7 @@ class PublicationIndex:
     def _link(self, document: BM25Document) -> None:
         key = document.document_id
         own = self._publications[key][1]
-        for text in (document.title or "", document.content):
+        for heading, text in ((True, document.title or ""), (False, document.content)):
             compact = _compact(text)
             # A quoted title can be known only by reference. Remember the
             # empty owner set so that a shorter regional alias cannot win.
@@ -374,6 +429,8 @@ class PublicationIndex:
                     self._owners(quoted)
             numbers = _numbers(text, reference=True)
             for name in (self._reference_names(compact, numbers) | numbers) - own:
+                if heading and compact in own and _regional_suffix(compact, name):
+                    continue
                 self._references.setdefault(name, set()).add(key)
 
     def _specific(self, text: str) -> set[str] | None:
