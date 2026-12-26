@@ -808,9 +808,12 @@ def _display_name(hit: RetrievalHit) -> str:
 
 _REQUEST = re.compile(r"^(?:请问|请告知|请说明|请告诉我)\s*[,，:：]?\s*")
 _AUTHORITY = re.compile(r"^(?:根据|依据|按照|依照)\s*")
+# A locator can follow the issuer directly. Only an explicit article
+# permits a bare field or 的 without a provision verb.
+_LINK = r"(?:(?:中|的)?(?:所?(?:规定|要求)|所载)(?:的|中|[,，:：])|中的)"
 _FILE_RULE = re.compile(
-    rf"(?:文件(?:\s*(?P<article>{_ARTICLE.pattern}))?\s*)?"
-    r"(?:(?:中|的)?(?:所?(?:规定|要求)|所载)(?:的|中|[,，:：])|中的)"
+    rf"(?:文件\s*)?(?:(?:的\s*)?(?P<article>{_ARTICLE.pattern})\s*(?:{_LINK}|[的,，:：]?)"
+    rf"|{_LINK}|的规定(?=(?:申请|申报)(?:什么时候|何时)截止$))"
 )
 # Search the original question only at the boundary of the full number.
 _RULE_AT_NUMBER = re.compile(r"(?<=[号）)])\s*" + _FILE_RULE.pattern)
