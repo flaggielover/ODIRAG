@@ -1,6 +1,7 @@
 """Directly revised facts must not survive as unqualified answers (NEW-24/25)."""
 
 from datetime import date
+from itertools import product
 
 import pytest
 
@@ -67,8 +68,8 @@ async def test_later_notice_vetoes_old_fact(
                 await client.post(f"/api/documents/{doc.id}/reindex", headers=auth_headers)
             ).raise_for_status()
     stale = []
-    for suffix in queries:
-        q = TITLE + suffix + "？"
+    for name, suffix in product((TITLE, TITLE[2:]), queries):
+        q = name + suffix + "？"
         r = await client.post("/api/chat", headers=auth_headers, json={"query": q})
         r.raise_for_status()
         a = r.json()

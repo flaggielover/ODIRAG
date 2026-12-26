@@ -201,3 +201,33 @@ def test_fact_kind_survives_policy_title_modifiers(title, update, veto):
     original = RetrievalHit("c", "d", "第三条每艘补助标准5万元。", title, "", 1.0)
     notice = RetrievalHit("n", "u", f"《{title}》{update}", "情况说明", "", 1.0)
     assert revised_fact(title + "每艘补助标准是多少", [original], [notice]) is veto
+
+
+@pytest.mark.parametrize(
+    ("name", "target", "expected"),
+    [
+        (TITLE[2:], TITLE, True),
+        ("《" + TITLE[2:] + "》", TITLE, True),
+        (TITLE[2:], "乙市" + TITLE[2:], False),
+        ("乙市" + TITLE[2:], TITLE, False),
+        ("乙市的" + TITLE[2:], TITLE, False),
+        ("《乙市" + TITLE[2:] + "》", TITLE, False),
+        ("补助办法", TITLE, False),
+    ],
+)
+@pytest.mark.parametrize(
+    ("question", "original", "change"),
+    [
+        ("每艘补助金额是多少", "每艘补助标准5万元。", AMOUNT),
+        ("申请截止日期是哪天", "申请截止日期为2024年3月31日。", DEADLINE),
+        ("什么时候开始适用", "本办法自2024年1月1日起执行。", "延期至2024年7月1日起执行。"),
+    ],
+)
+def test_local_name_never_transfers_an_amendment(
+    name, target, expected, question, original, change
+):
+    source = RetrievalHit("c", "d", original, TITLE, "", 1.0)
+    notice = RetrievalHit("n", "u", f"《{target}》{change}", "调整通知", "", 1.0)
+    for prefix in ("", "2024年以前发布的", "2024以前发布的，"):
+        query = f"{prefix}{name}中，{question}？"
+        assert revised_fact(query, [source], [notice, source]) is expected

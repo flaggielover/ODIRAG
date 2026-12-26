@@ -269,15 +269,36 @@ def _veto(question: str, title: str, fact: RetrievalHit, context: Sequence[Retri
     return timing_conflict([fact], context)
 
 
+def _query_name(text: str, title: str) -> str | None:
+    """An omitted region may trigger a veto, never establish notice identity."""
+    if len(title) < 3:
+        return None
+    if title in text:
+        return title
+    # Do not match a shared suffix inside a different jurisdiction's name.
+    local = re.sub(r"^[一-鿿]{1,6}?[省市县区]", "", title)
+    if local == title or len(local) < 6:
+        return None
+    prefix, found, _ = text.partition(local)
+    if found and (not prefix or prefix.endswith(("《", "，", ",", "发布的"))):
+        return local
+    return None
+
+
 def revised_fact(
     aspect: str, hits: Sequence[RetrievalHit], context: Sequence[RetrievalHit]
 ) -> bool:
     text = "".join(aspect.split())
-    for hit in hits:
+    # An unresolved alias can leave the positive evidence pool empty. Diagnose
+    # a real conflict before returning "missing", without promoting any of
+    # those contextual hits into evidence for generation.
+    for hit in hits or context:
         title = "".join(hit.title.split()).strip("《》")
-        if len(title) < 3 or title not in text:
+        if not (name := _query_name(text, title)):
             continue
-        question = text.replace(f"《{title}》", "").replace(title, "").strip("，,")
+        if not hits and name == title:
+            continue
+        question = text.replace(f"《{name}》", "").replace(name, "").strip("，,")
         if _veto(question, title, hit, context):
             return True
     return False
