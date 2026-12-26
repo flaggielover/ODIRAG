@@ -15,7 +15,7 @@ PEER = "《" + OTHER + "》施行日期调整为2024年7月1日。"
 def rows(body, **metadata):
     return [
         document("a", FULL, city=CITY),
-        document("b", CITY + OTHER, city=CITY),
+        document("b", CITY + OTHER, city=CITY, publish_date="2023-12-31"),
         document("n", "情况说明", body, **({"city": CITY} | metadata)),
     ]
 
@@ -77,3 +77,13 @@ def test_indeterminate_sentence_cannot_authorize_a_short_link(peer):
 def test_competing_edition_or_city_outside_window_blocks_multiple_inference(other):
     docs = [*rows(CHANGE + PEER), document("x", other)]
     assert not PublicationIndex(docs).scope(QUERY, BOUNDS).references
+
+
+def test_co_subject_published_after_boundary_does_not_become_an_original():
+    docs = rows(CHANGE + PEER)
+    docs[1].metadata["publish_date"] = "2025-01-01"
+    idx = PublicationIndex(docs)
+    covered = idx.scope(QUERY + "申请什么时候截止？", BOUNDS)
+    assert covered.originals == {"a"} and covered.references == {"n"}
+    outside = idx.scope(QUERY.replace(FULL, CITY + OTHER) + "申请什么时候截止？", BOUNDS)
+    assert not outside.originals and not outside.references

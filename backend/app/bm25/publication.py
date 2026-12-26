@@ -147,7 +147,7 @@ def _aliases(names: set[str]) -> set[str]:
     return names | {key for key in local if len(key) >= 6 and not _GENERIC_NAME.fullmatch(key)}
 
 
-def _regional_suffix(title: str, name: str) -> bool:
+def _regional_suffix(title: str, name: str, city: object) -> bool:
     # A bare catalogue heading is not citing another city simply because
     # one jurisdiction ends in the other. Keep actions in the title and
     # all references in its body eligible as independent challenges.
@@ -157,8 +157,9 @@ def _regional_suffix(title: str, name: str) -> bool:
     local = _JURISDICTION.match(name)
     if not area or not local or title[area.end() :] != name[local.end() :]:
         return False
-    prefix = title[: -len(name)]
-    return not re.search(r"关于|调整|决定|修订|修改|废止|变更|撤销|印发|现将|更正|延期", prefix)
+    # Without a matching catalogue city do not discard a multi-character
+    # prefix: it can be an action governing the entire following title.
+    return area[0] == city or (city is None and len(title) == len(name) + 1)
 
 
 def _flat_titles(text: str) -> bool:
@@ -487,7 +488,11 @@ class PublicationIndex:
                     self._owners(quoted)
             numbers = _numbers(text, reference=True)
             for name in (self._reference_names(compact, numbers) | numbers) - own:
-                if heading and compact in own and _regional_suffix(compact, name):
+                if (
+                    heading
+                    and compact in own
+                    and _regional_suffix(compact, name, document.metadata.get("city"))
+                ):
                     continue
                 self._references.setdefault(name, set()).add(key)
 

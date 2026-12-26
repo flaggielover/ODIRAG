@@ -163,3 +163,17 @@ def test_similar_city_title_does_not_challenge_but_explicit_mentions_can(other, 
     scope = idx.scope(QUERY + "何时执行？", BOUNDS)
     assert scope.originals == {"a"}
     assert scope.references == ({"b"} if ref != "none" else set())
+
+
+@pytest.mark.parametrize("action", ["暂停执行", "转发", "执行", "停止适用", "申报", "继续实施"])
+def test_non_geographic_action_before_a_city_may_still_be_a_challenge(action):
+    docs = [document("a", FULL), document("n", action + FULL)]
+    assert PublicationIndex(docs).scope(QUERY + "何时执行？", BOUNDS).references == {"n"}
+
+
+@pytest.mark.parametrize(
+    "metadata,linked", [({"city": "西北兰津市"}, False), ({"city": "兰津市"}, True), ({}, True)]
+)
+def test_longer_prefix_requires_independent_catalogue_identity(metadata, linked):
+    docs = [document("a", FULL), document("n", "西北" + FULL, **metadata)]
+    assert bool(PublicationIndex(docs).scope(QUERY + "何时执行？", BOUNDS).references) == linked
