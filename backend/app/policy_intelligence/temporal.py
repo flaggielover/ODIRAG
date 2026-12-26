@@ -27,13 +27,35 @@ The knowledge base never claims more than the corpus states:
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from enum import StrEnum
 from typing import Any
 
+from app.policy_intelligence.commencement.network import (
+    FACTS as _COMMENCEMENT_FACTS,
+)
+from app.policy_intelligence.commencement.network import (
+    INCOMPLETE as _MAY_HAVE_CHANGED,
+)
+from app.policy_intelligence.commencement.network import (
+    Commencement,
+    Library,
+    Policy,
+    is_notice,
+    number_of,
+    only_commencement,
+    region_of,
+    speaks_of_itself,
+)
+from app.policy_intelligence.commencement.tokens import title_key
+from app.policy_intelligence.commencement.wording import ARTICLE
 from app.policy_intelligence.extraction import DOCUMENT_NUMBER, jurisdiction, normalize_title
-from app.policy_intelligence.fact_extraction.rules.validity import TERM_NOT_UNDERSTOOD
+from app.policy_intelligence.fact_extraction.rules.validity import (
+    TERM_NOT_UNDERSTOOD,
+    derived_validity,
+)
 from app.policy_intelligence.fact_extraction.values import (
     VALIDITY_MARGIN_DAYS,
     add_period_minus_one_day,
@@ -159,6 +181,9 @@ def _weakest(*statuses: FactStatus) -> FactStatus:
 @dataclass
 class PolicyKnowledgeBase:
     records: list[PolicyRecord] = field(default_factory=list)
+    _library: tuple[tuple[int, ...], Library] | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
 
     def add(self, record: PolicyRecord) -> None:
         self.records.append(record)
@@ -176,9 +201,13 @@ class PolicyKnowledgeBase:
         ]
 
     def identities(self, title: str) -> tuple[list[Identity], list[PolicyRecord]]:
-        """Distinct policies behind ``title`` and the records that fit more than one."""
+        """Distinct policies behind ``title`` and the records that fit more than one.
 
-        return cluster(canonical_order(self.find(title)))
+        POL-2: a notice about the commencement of a policy is not one of its texts, so its
+        文号 and dates are not those of the policy.
+        """
+
+        return cluster(canonical_order(r for r in self.find(title) if not is_notice(r)))
 
     def link(self, question: str, *, top: int = 3) -> list[tuple[str, float]]:
         """Rank subjects for a free-text question: ``(title, score)`` pairs.
@@ -271,7 +300,49 @@ class PolicyKnowledgeBase:
         identity, _ = self.resolve(title, number=number, jurisdiction=jurisdiction)
         if identity is None or not identity.records:
             return None
-        return merge_records(identity.records)
+        return _merged(identity)
+
+    # -------------------------------------------------------- commencement
+    def commencement_of(
+        self, title: str, *, number: str | None = None, jurisdiction: str | None = None
+    ) -> Commencement:
+        """From which day the policy applies, all documents considered (POL-2).
+
+        ``effective_on`` is None whenever a later document changed the day, or may have,
+        and no exact new day can be established; the notes say why.
+        """
+
+        identity, why = self.resolve(title, number=number, jurisdiction=jurisdiction)
+        if identity is None and why:
+            return Commencement(title, None, (), why)
+        library = self._commencements()
+        policy = _policy(title, identity, number, jurisdiction)
+        found = library.commencement(policy)
+        if identity is None and not found.evidence:
+            return Commencement(title, None, (), ("语料中没有该文件", *found.notes))
+        return replace(found, notes=(*why, *found.notes))
+
+    def _commencements(self) -> Library:
+        """What the documents say about commencements, read once per set of records."""
+
+        key = tuple(id(record) for record in self.records)
+        if self._library is None or self._library[0] != key:
+            self._library = (key, Library(canonical_order(self.records), self._policy_named))
+        return self._library[1]
+
+    def _policy_named(self, title: str, number: str | None) -> Policy | None:
+        identity, _ = self.resolve(title, number=number)
+        if identity is None and number is not None:
+            identity, _ = self.resolve(title)
+        if identity is None or not identity.records:
+            return None
+        return _policy(title, identity, number, None)
+
+    def _applied(self, identity: Identity) -> PolicyRecord:
+        """The merged record of a policy with the commencement that applies to it."""
+
+        policy = _policy(identity.records[0].subject, identity, None, None)
+        return _with_commencement(_merged(identity), self._commencements().commencement(policy))
 
     def incoming(
         self, record: PolicyRecord, *, members: tuple[PolicyRecord, ...] = ()
@@ -300,13 +371,7 @@ class PolicyKnowledgeBase:
                 continue
             member = any(other is item for item in members)
             for relation in other.relations:
-                if member and (
-                    relation.target_identity is TargetIdentity.DISTINCT_VERSION
-                    or (
-                        relation.target_identity is TargetIdentity.UNRESOLVED
-                        and document_number_key(other.value("document_number")) is not None
-                    )
-                ):
+                if _about_another(other, relation, member):
                     continue
                 target_key = document_number_key(relation.target_number)
                 if number_key is not None and target_key == number_key:
@@ -349,9 +414,7 @@ class PolicyKnowledgeBase:
             return StatusAssessment(
                 title, as_of, TemporalStatus.UNKNOWN, FactStatus.UNKNOWN, (), notes_found
             )
-        record = (
-            None if identity is None or not identity.records else merge_records(identity.records)
-        )
+        record = None if identity is None or not identity.records else _merged(identity)
         stub = record is None
         if record is None:
             # not a document of the corpus, but another document may speak about it
@@ -371,7 +434,14 @@ class PolicyKnowledgeBase:
         members = () if identity is None else tuple(identity.records)
         incoming, refused = self.incoming(record, members=members)
         notes.extend(refused)
-        if stub and not incoming:
+        commencement = self._commencements().commencement(
+            _policy(title, identity, number, jurisdiction)
+        )
+        if commencement.changed:
+            record = _with_commencement(record, commencement)
+            notes.extend(commencement.notes)
+        incoming = _without_suspensions(incoming, commencement)
+        if stub and not incoming and not commencement.evidence:
             return StatusAssessment(
                 title,
                 as_of,
@@ -464,14 +534,7 @@ class PolicyKnowledgeBase:
         if relation.modality is EffectModality.PROPOSED:
             notes.append(f"{name}拟废止本文件（草案或拟议表述），尚非废止行为")
             return None
-        source_record = (
-            self.merged(
-                source.subject,
-                number=source.value("document_number"),
-                jurisdiction=source.value("jurisdiction"),
-            )
-            or source
-        )
+        source_record = self._acting(source)
         when, premises, basis = _repeal_date(relation, source_record)
         if when is None:
             notes.append(f"{name}{_unresolved_reason(relation)}")
@@ -494,6 +557,18 @@ class PolicyKnowledgeBase:
             (relation.evidence, *premises, *relation.transition, *relation.exceptions),
             (*notes, *repeal_notes),
         )
+
+    def _acting(self, source: PolicyRecord) -> PolicyRecord:
+        """The policy that declares a repeal, with its own commencement as it applies."""
+
+        if is_notice(source):
+            return source
+        identity, _ = self.resolve(
+            source.subject,
+            number=source.value("document_number"),
+            jurisdiction=source.value("jurisdiction"),
+        )
+        return source if identity is None or not identity.records else self._applied(identity)
 
     def filter_as_of(self, as_of: date) -> dict[TemporalStatus, list[str]]:
         """Temporal retrieval support: partition policies by their status on ``as_of``.
@@ -529,11 +604,7 @@ class PolicyKnowledgeBase:
         notes: list[str] = []
         for title in titles:
             identity, why = self.resolve(title)
-            record = (
-                None
-                if identity is None or not identity.records
-                else merge_records(identity.records)
-            )
+            record = None if identity is None or not identity.records else self._applied(identity)
             fact = None if record is None else record.get(field_name)
             conflict = None if record is None else _no_value(record, field_name)
             subject = title if record is None else record.subject
@@ -550,6 +621,117 @@ class PolicyKnowledgeBase:
             except TypeError:
                 order = None
         return Comparison(field_name, tuple(rows), order, tuple(notes))
+
+
+def _about_another(other: PolicyRecord, relation: PolicyRelation, member: bool) -> bool:
+    """A relation that is not about the policy its title names, or about another version."""
+
+    if only_commencement(other, relation):
+        return True
+    return member and (
+        relation.target_identity is TargetIdentity.DISTINCT_VERSION
+        or (
+            relation.target_identity is TargetIdentity.UNRESOLVED
+            and document_number_key(other.value("document_number")) is not None
+        )
+    )
+
+
+def _without_suspensions(
+    incoming: list[tuple[PolicyRecord, PolicyRelation]], found: Commencement
+) -> list[tuple[PolicyRecord, PolicyRelation]]:
+    """Without 《A》暂缓施行 once it is known from which day 《A》 applies."""
+
+    if found.effective_on is None:
+        return incoming
+    return [
+        (source, relation)
+        for source, relation in incoming
+        if not (
+            (found.changed or _is_quoted(relation.evidence, found))
+            and only_commencement(source, relation, settled=True)
+        )
+    ]
+
+
+def _is_quoted(evidence: Evidence, found: Commencement) -> bool:
+    """曾考虑暂缓, 现决定仍按原日期施行: the sentence itself settles that the day stays."""
+
+    return any(
+        quote.document_id == evidence.document_id
+        and quote.start < evidence.end
+        and evidence.start < quote.end
+        for quote in found.evidence
+    )
+
+
+def _merged(identity: Identity) -> PolicyRecord:
+    """One record of the policy; dates that a text only passes on are left out of it."""
+
+    return merge_records(
+        [
+            record if speaks_of_itself(record) else replace(record, facts=_undated(record))
+            for record in identity.records
+        ]
+    )
+
+
+def _undated(record: PolicyRecord) -> dict[str, PolicyFact]:
+    dropped = {*_COMMENCEMENT_FACTS, "validity_window", "validity_inconsistent"}
+    return {name: fact for name, fact in record.facts.items() if name not in dropped}
+
+
+def _policy(
+    title: str, identity: Identity | None, number: str | None, jurisdiction: str | None
+) -> Policy:
+    """How a policy may be named by other documents, and the day its own text gives."""
+
+    if identity is None or not identity.records:
+        stated = DOCUMENT_NUMBER.fullmatch(title.strip())
+        number = number or (stated.group(0) if stated else None)
+        return Policy(title_key(title), document_number_key(number), jurisdiction)
+    record = _merged(identity)
+    region = next((found for item in identity.records if (found := region_of(item))), None)
+    fact = record.get("effective_on")
+    disputed = record.get("effective_on_conflict") or record.get("effective_on_imprecise")
+    shown = fact or disputed
+    return Policy(
+        title_key(record.subject),
+        document_number_key(next(filter(None, map(number_of, identity.records)), number)),
+        region or jurisdiction,
+        None if fact is None else fact.value,
+        () if shown is None else shown.evidence,
+        _article(identity.records, fact),
+        "" if disputed is None else "本文件写明的施行日期互相冲突或不能确定到日，未选取",
+    )
+
+
+def _article(records: Iterable[PolicyRecord], fact: PolicyFact | None) -> str:
+    """The article of the policy that says from which day it applies."""
+
+    for quoted in () if fact is None else fact.evidence:
+        for record in records:
+            if record.document_id == quoted.document_id and record.context is not None:
+                found = ARTICLE.findall(record.context.text[: quoted.start])
+                return str(found[-1]) if found else ""
+    return ""
+
+
+def _with_commencement(record: PolicyRecord, found: Commencement) -> PolicyRecord:
+    """``record`` as a later notice left it; what depends on the day is derived again."""
+
+    if not found.changed:
+        return record
+    facts = _undated(record)
+    if found.effective_on is None:
+        name, value, status = "effective_on_unsettled", None, FactStatus.UNKNOWN
+    else:
+        name, value, status = "effective_on", found.effective_on, FactStatus.STATED
+    note = "；".join(found.notes)
+    facts[name] = PolicyFact(name, value, status, found.evidence, "commencement", note)
+    if "expires_on_conflict" not in facts and (derived := derived_validity(facts)):
+        facts[derived.name] = derived.as_fact()
+    return replace(record, facts=facts, relations=list(record.relations))
 
 
 def _source_name(source: PolicyRecord, relation: PolicyRelation) -> str:
@@ -603,7 +785,14 @@ def _unresolved_reason(relation: PolicyRelation) -> str:
 def _no_value(record: PolicyRecord, field_name: str) -> PolicyFact | None:
     """What the record says about a field it gives no usable value for."""
 
-    return record.get(f"{field_name}_conflict") or record.get(f"{field_name}_imprecise")
+    return next(
+        (
+            fact
+            for reason in ("conflict", "imprecise", "unsettled")
+            if (fact := record.get(f"{field_name}_{reason}")) is not None
+        ),
+        None,
+    )
 
 
 def _value_note(row: ComparisonRow) -> str | None:
@@ -611,6 +800,8 @@ def _value_note(row: ComparisonRow) -> str | None:
 
     if row.conflict is not None and row.conflict.field.endswith("_imprecise"):
         return _written_note(f"《{row.subject}》的 {row.field} ", row.conflict)
+    if row.conflict is not None and row.conflict.field.endswith("_unsettled"):
+        return f"《{row.subject}》的 {row.field} 未能确定：{row.conflict.note}"
     if row.conflict is not None:
         return f"《{row.subject}》的 {row.field} 有互相冲突的陈述，未选取"
     if row.fact is None:
@@ -879,6 +1070,8 @@ def _without_commencement(record: PolicyRecord, as_of: date, notes: list[str]) -
         if (undecided := _vague_end(record, vague, as_of, notes)) is not None:
             return undecided
         missing = _written_note("施行日期", vague)
+    if (unsettled := record.get("effective_on_unsettled")) is not None:
+        missing, vague = _MAY_HAVE_CHANGED, unsettled
     expires = _stated_end(record)
     if expires is not None and _passed(expires, as_of):
         return StatusAssessment(

@@ -8,6 +8,7 @@ thing keeps 《A》 out of it. Anything else is not understood, and the title st
 from __future__ import annotations
 
 import re
+from bisect import bisect_left
 
 from app.policy_intelligence.fact_extraction import repeal_words as words
 from app.policy_intelligence.fact_extraction.patterns import written_day
@@ -191,10 +192,9 @@ _PROVISIONS = re.compile(
     rf"\s*+的?\s*+(?:中|部分|个别|有关|相关|下列|以下|{words.PIECES})"
     r"[^，,。；《》]{0,40}?(?:规定|条款|条文|内容)\s*+"
 )
-_AFTER_LIST = re.compile(
-    rf"(?P<part>{PARTS.pattern})"
-    rf"(?:(?:以及|[、和与及])\s*+《[^《》]*+》(?:{PARTS.pattern}|\s*+))++"
-)
+_NEXT = rf"(?:以及|[、和与及])\s*+《[^《》]*+》(?:{PARTS.pattern}|\s*+)"
+_NEXT_LISTED = re.compile(_NEXT)
+_FIRST_LISTED = re.compile(rf"(?P<part>{PARTS.pattern}){_NEXT}")
 _FORMER = r"(?:(?:原(?:来的)?|旧)\s*+)?"
 _LISTED = re.compile(
     rf"{_FORMER}《[^《》]*+》[^，,。；;：:！!？?《》\n]{{0,60}}?(?:以及|及其|连同|[、和与及暨])\s*+(?={_FORMER}《)"
@@ -236,11 +236,51 @@ def listed_after(text: str, first: int) -> set[int]:
     return found
 
 
-def past_the_list(after: str) -> str:
-    """ "的第三条和《B》予以撤销" without the documents that stand after this one."""
+class ListsAfter:
+    """ "的第三条和《B》予以撤销" without the documents that stand after a title.
 
-    listed = _AFTER_LIST.match(after, 0, _LONGEST_LIST)
-    return after if listed is None else listed.group("part") + after[listed.end() :]
+    The titles of one list share the rest of it, which is read once and not once for each
+    of them (G6). How the list goes on from a place does not depend on where it began.
+    """
+
+    def __init__(self, text: str) -> None:
+        self._text = text
+        self._stop = -1
+        self._ends: list[int] = []  # where the list may end, and the next title after it
+        self._marks: list[int] = []
+
+    def without(self, start: int, stop: int) -> str:
+        """``text[start:stop]``, which begins behind a title, without the rest of its list."""
+
+        limit = min(stop, start + _LONGEST_LIST)
+        listed = _FIRST_LISTED.match(self._text, start, limit)
+        if listed is None:
+            return self._text[start:stop]
+        return listed.group("part") + self._text[self._end(listed.end(), limit, stop) : stop]
+
+    def _end(self, position: int, limit: int, stop: int) -> int:
+        index = bisect_left(self._ends, position)
+        known = index < len(self._ends) and self._ends[index] == position
+        if stop != self._stop or not known:
+            self._follow(position, stop)
+        # up to a title in sight of the limit, the limit changes nothing
+        seen = bisect_left(self._marks, limit)
+        end = max(position, self._ends[seen - 1]) if seen else position
+        while following := _NEXT_LISTED.match(self._text, end, limit):
+            end = following.end()
+        return end
+
+    def _follow(self, position: int, stop: int) -> None:
+        self._stop, self._ends, self._marks = stop, [], []
+        following: re.Match[str] | None
+        while True:
+            mark = self._text.find("《", position, stop)
+            self._ends.append(position)
+            self._marks.append(mark if mark >= 0 else stop)
+            following = _NEXT_LISTED.match(self._text, position, stop)
+            if following is None:
+                return
+            position = following.end()
 
 
 def part_after(after: str) -> str:

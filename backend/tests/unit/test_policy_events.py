@@ -11,6 +11,8 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import random
+import re
 import sys
 import time
 from datetime import date
@@ -21,6 +23,11 @@ from typing import Any
 import pytest
 
 from app.policy_intelligence.extraction import PolicyFactExtractor
+from app.policy_intelligence.fact_extraction import repeal_nouns as nouns
+from app.policy_intelligence.fact_extraction.context import ExtractionContext
+from app.policy_intelligence.fact_extraction.rules import relations as relation_rules
+from app.policy_intelligence.fact_extraction.rules import repeals as repeal_rules
+from app.policy_intelligence.fact_extraction.rules.repeal_statements import _Reader
 from app.policy_intelligence.merge import merge_records
 from app.policy_intelligence.models import EffectModality, PolicyRecord, PolicyRelation, RepealScope
 from app.policy_intelligence.temporal import (
@@ -1228,6 +1235,43 @@ def test_g6_the_time_grows_with_the_number_of_lines(unit: str) -> None:
     assert fastest(400) < 9 * max(fastest(100), 0.0005)
 
 
+def test_g6_the_titles_that_are_left_open_are_not_copied_for_each_line() -> None:
+    """A count, and no clock: 12,800 lines used to copy 81,913,600 titles."""
+
+    text = (
+        f"{SOURCE}废止"
+        + "《丁办法》及其\n" * 40
+        + "现印发《戊办法》，请遵照执行。"
+        + "《丁办法》及其\n" * 5
+    )
+    reader = _Reader(ExtractionContext.build("c", text, title="丙办法", kind=None))
+    kept, sizes, copied = reader._open, [], 0
+    for start, end in reader.sentences():
+        before = len(kept)
+        reader.read(start, end)
+        if reader._open is not kept and reader._open:
+            copied += before
+        kept = reader._open
+        sizes.append(len(kept))
+    assert copied == 0
+    assert sizes == [0, *range(1, 41), 0, *range(1, 6)]
+
+
+@pytest.mark.parametrize("broken_at", [None, 0, 1, 150, 299])
+@pytest.mark.parametrize("line", ["《第{}号办法》。", "《第{}号办法》。\n"])
+def test_g6_only_the_titles_after_a_break_are_left_open(line: str, broken_at: int | None) -> None:
+    listed = [line.format(number) for number in range(300)]
+    if broken_at is not None:
+        listed.insert(broken_at, "现印发《戊办法》，请遵照执行。")
+    listed[-1] = listed[-1].replace("。", "；")
+    text = f"{SOURCE}{''.join(listed)}自2022年1月1日起废止。"
+    found = record(text, "丙办法", "c").relations
+    names = [f"第{number}号办法" for number in range(broken_at or 0, 300)]
+    assert [item.target_title for item in found] == names
+    for item in found:
+        assert text[item.evidence.start : item.evidence.end] == item.evidence.quote
+
+
 def test_g6_fifty_coordinated_documents_and_a_long_sentence_are_read() -> None:
     titles = "、".join(f"《第{number}号办法》（甲发〔2015〕{number}号）" for number in range(50))
     assert len(repeals(f"{titles}同时废止。")) == 50
@@ -1319,6 +1363,68 @@ def test_g6_the_time_grows_with_the_number_of_titles(unit: str) -> None:
 
     fastest(50)
     assert fastest(200) < 9 * max(fastest(50), 0.0005)
+
+
+def _past_the_list(after: str) -> str:
+    """How each title read the rest of its list before the titles shared it."""
+
+    listed = re.match(
+        rf"(?P<part>{nouns.PARTS.pattern})"
+        rf"(?:(?:以及|[、和与及])\s*+《[^《》]*+》(?:{nouns.PARTS.pattern}|\s*+))++",
+        after[:2000],
+    )
+    return after if listed is None else listed.group("part") + after[listed.end() :]
+
+
+def test_g6_a_list_that_is_read_once_ends_where_it_did() -> None:
+    choose = random.Random(3)
+    parts = (
+        "第三条",
+        "的第三条",
+        "附件",
+        "",
+        " ",
+        "部分条款",
+        "的收费标准",
+        "第三条的",
+        "\n",
+        "乱",
+    )
+    joined = ("和", "、", "以及", " 与 ", "，", "")
+    for _ in range(600):
+        clause = "".join(
+            f"《{'甲' * choose.choice((1, 3, 40, 200))}》{choose.choice(parts)}"
+            f"{choose.choice(joined[:4] if choose.random() < 0.93 else joined)}"
+            for _ in range(choose.choice((2, 5, 20, 90)))
+        ) + choose.choice(("予以撤销", "第三条予以撤销", "", "同时废止"))
+        lists, stop = nouns.ListsAfter(clause), len(clause) - choose.choice((0, 0, 1, 3))
+        starts = [mark.end() for mark in re.finditer("》", clause) if mark.end() <= stop]
+        choose.shuffle(starts)
+        for start in starts[:12]:
+            assert lists.without(start, stop) == _past_the_list(clause[start:stop])
+
+
+def test_g6_the_rest_of_a_list_is_not_read_again_for_each_title(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """800 titles: 1,429,665 characters when each title read the list, 23,541 now."""
+
+    read = [0]
+
+    class Counted:
+        def __init__(self, pattern: re.Pattern[str]) -> None:
+            self._pattern = pattern
+
+        def match(self, *arguments: Any) -> re.Match[str] | None:
+            found = self._pattern.match(*arguments)
+            read[0] += found.end() - found.start() if found else 0
+            return found
+
+    for name in ("_FIRST_LISTED", "_NEXT_LISTED"):
+        monkeypatch.setattr(nouns, name, Counted(getattr(nouns, name)))
+    text = "".join(f"《{number}号办法》第三条和" for number in range(100, 900)) + "同时废止。"
+    record(text, "丙办法", "c")
+    assert 0 < read[0] < 4 * len(text)
 
 
 # --- the fourth review: the same causes in other words ------------------------------------
@@ -3137,3 +3243,101 @@ def test_g6_a_very_long_run_of_limits_is_read_in_time(lead: str, unit: str) -> N
     began = time.perf_counter()
     repeals(lead + (unit * 2000)[:8000] + "《乙办法》同时废止。")
     assert time.perf_counter() - began < 5
+
+
+# The next checks count what is read, not the time it takes: a sentence that repeals many
+# documents is read once, and not once for each of them (master ee080cd did the latter).
+class _Counted:
+    """A pattern that adds up the length of every stretch it is asked to look through."""
+
+    def __init__(self, inner: re.Pattern[str], read: list[int]) -> None:
+        self._inner = inner
+        self._read = read
+
+    def _add(self, text: str, start: int, stop: int | None) -> tuple[str, int, int]:
+        stop = len(text) if stop is None else stop
+        self._read.append(max(0, stop - start))
+        return text, start, stop
+
+    def finditer(self, text: str, start: int = 0, stop: int | None = None) -> Any:
+        return self._inner.finditer(*self._add(text, start, stop))
+
+    def search(self, text: str, start: int = 0, stop: int | None = None) -> Any:
+        return self._inner.search(*self._add(text, start, stop))
+
+
+@pytest.mark.parametrize(
+    "unit",
+    [
+        "《丁办法》\n附件",
+        "《丁办法》、",
+        "《丁{i}办法》、",
+        "《丁{i}办法》\n",
+        "《丁{i}办法》第三条、",
+        "《丁{i}办法》（但已批准的项目除外）、",
+    ],
+)
+@pytest.mark.parametrize("lead", ["废止", "除已批准的项目外，废止", "下列文件停止执行："])
+def test_g6_a_sentence_is_read_once_for_all_its_targets(
+    monkeypatch: pytest.MonkeyPatch, lead: str, unit: str
+) -> None:
+    def text(count: int) -> str:
+        return SOURCE + lead + "".join(unit.format(i=index) for index in range(count)) + "。"
+
+    plain = [record(text(count), "丙办法", "c") for count in (50, 200)]
+    read: list[int] = []
+    for module, name in (
+        (repeal_rules, "_CONDITION_CUE"),
+        (repeal_rules, "IF_CLAUSE"),
+        (repeal_rules, "_EXCEPTION_BEFORE"),
+        (relation_rules, "_TRANSITION"),
+    ):
+        monkeypatch.setattr(module, name, _Counted(getattr(module, name), read))
+    totals = []
+    for count, expected in zip((50, 200), plain, strict=True):
+        read.clear()
+        assert record(text(count), "丙办法", "c") == expected
+        totals.append(sum(read))
+    # four times the targets (and a digit more in a name): not sixteen times the reading
+    assert 0 < totals[1] < 5 * totals[0]
+
+
+@pytest.mark.parametrize(
+    ("statement", "exempted"),
+    [
+        ("除已批准的项目外，《丁办法》、《戊办法》同时废止。", {"丁办法": 1, "戊办法": 1}),
+        ("除一类外，《丁办法》废止；除二类外，《戊办法》废止。", {"丁办法": 1, "戊办法": 1}),
+        ("除一外二外，《丁办法》同时废止。", {"丁办法": 1}),
+        ("除已批准的项目外，经研究，《丁办法》同时废止。", {"丁办法": 0}),
+        ("《丁办法》、《戊办法》同时废止，但已受理的除外。", {"丁办法": 1, "戊办法": 1}),
+        ("除已批准的项目外，《丁办法》（甲发〔2015〕1号）和《戊办法》同时废止。", {"戊办法": 1}),
+    ],
+)
+def test_e4_each_target_keeps_its_own_exceptions(statement: str, exempted: dict[str, int]) -> None:
+    found = {title: len(item.exceptions) for title, item in repeals(statement).items()}
+    assert {title: found[title] for title in exempted} == exempted
+
+
+def test_g6_targets_of_one_sentence_keep_their_own_dates_and_parts() -> None:
+    said = (
+        "《丁办法》第三条自2022年1月1日起废止，《戊办法》自2023年1月1日起废止，"
+        "《己办法》自平台建成之日起废止。"
+    )
+    found = repeals(said)
+    assert found["丁办法"].parts and found["戊办法"].parts is None
+    assert found["丁办法"].effective_from == date(2022, 1, 1)
+    assert found["戊办法"].effective_from == date(2023, 1, 1)
+    assert found["己办法"].modality is EffectModality.CONDITIONAL
+
+
+def test_g6_each_sentence_keeps_its_own_transition_and_moment() -> None:
+    found = repeals(
+        "《丁办法》同时废止。已受理的仍按原规定执行。\n第二条 其他事项由各部门负责。\n"
+        "《戊办法》自平台建成之日起废止。各单位做好宣传工作。\n第三条 其他事项另行规定。\n"
+        "《己办法》自2023年1月1日起废止，过渡期三个月。"
+    )
+    quoted = {title: [item.quote for item in found[title].transition] for title in found}
+    assert quoted == {"丁办法": ["仍按"], "戊办法": [], "己办法": ["过渡期"]}
+    assert found["丁办法"].condition is None and found["己办法"].condition is None
+    assert found["戊办法"].condition is not None
+    assert found["己办法"].effective_from == date(2023, 1, 1)

@@ -28,6 +28,7 @@ from app.policy_intelligence.fact_extraction.patterns import (
     _EXCEPTION_AFTER,
     _EXCEPTION_BEFORE,
     _INTERPRETATION,
+    _LISTED_AFTER,
     _MOMENT_CLAUSE,
     _MOMENT_DATE,
     _OTHER_DATED,
@@ -314,14 +315,37 @@ def _named_moment(ctx: ExtractionContext, facts: FactView, text: str) -> RepealT
     return RepealTiming(EffectModality.CONDITIONAL, text)
 
 
-def exceptions(ctx: ExtractionContext, statement: RepealStatement) -> tuple[Evidence, ...]:
+Exempted = dict[int, tuple[int, int]]  # by where a target begins, the clause before its list
+
+
+def exempted_from(statement: RepealStatement) -> int:
+    """How far back a clause that leaves something out is looked for."""
+
+    return statement.layout.at(max(statement.opens, statement.near))
+
+
+def exempted_before(written: str, begin: int, until: int) -> Exempted:
+    """Every position up to ``until`` that such a clause speaks of, over the titles between."""
+
+    found: Exempted = {}
+    for lead in _EXCEPTION_BEFORE.finditer(written, begin, until):
+        at = lead.end()
+        found.setdefault(at, lead.span("x"))
+        while (listed := _LISTED_AFTER.match(written, at, until)) is not None:
+            at = listed.end()
+            found.setdefault(at, lead.span("x"))
+    return found
+
+
+def exceptions(
+    ctx: ExtractionContext, statement: RepealStatement, exempted: Exempted
+) -> tuple[Evidence, ...]:
     """The clauses next to the repeal that exempt something from it."""
 
     found: list[Evidence] = []
     text = statement.layout
-    begin = text.at(max(statement.opens, statement.near))
-    if before := _EXCEPTION_BEFORE.search(text.written, begin, text.at(statement.target.start)):
-        found.append(ctx.span(*text.place(*before.span("x"))))
+    if before := exempted.get(text.at(statement.target.start)):
+        found.append(ctx.span(*text.place(*before)))
     title = statement.target.start
     for note in scopes.notes(ctx.text[title : statement.target.end]):
         if scopes.exempts(note.group("n")):
