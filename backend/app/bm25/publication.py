@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from datetime import date
 from typing import TYPE_CHECKING
 
 from app.policy_intelligence.identity import (
@@ -277,6 +278,85 @@ def _same_origin(owner: BM25Document, notice: BM25Document, region: str) -> bool
     )
 
 
+def _primary_source(doc: BM25Document) -> bool:
+    meta = doc.metadata
+    source = meta.get("source_id")
+    version = meta.get("document_version")
+    return (
+        type(source) is int
+        and source > 0
+        and type(version) is int
+        and version == 1
+        and meta.get("official_status") == "official"
+        and meta.get("attachment_id") is None
+        and meta.get("document_number") is None
+    )
+
+
+def _city_record(doc: BM25Document) -> str | None:
+    """Require an explicit city, office and canonical publication day."""
+    if not _primary_source(doc):
+        return None
+    meta = doc.metadata
+    city = meta.get("city")
+    if not isinstance(city, str) or not re.fullmatch(r"[一-鿿]{1,6}市", city):
+        return None
+    if any(ch in city[:-1] for ch in "市省县区"):
+        return None
+    office = meta.get("issuing_authority")
+    if not isinstance(office, str) or not office.strip():
+        return None
+    if (area := _JURISDICTION.match(office)) and area[0] != city:
+        return None
+    day = meta.get("publish_date")
+    try:
+        if not isinstance(day, str) or date.fromisoformat(day).isoformat() != day:
+            return None
+    except ValueError:
+        return None
+    return city
+
+
+def _municipal_directory(
+    local: str, ids: set[str], owners: dict[str, BM25Document], repeated: set[str]
+) -> dict[str, BM25Document]:
+    places: dict[str, BM25Document] = {}
+    provinces: set[str] = set()
+    for key in ids:
+        if key in repeated or key not in owners:
+            return {}
+        doc = owners[key]
+        city = _city_record(doc)
+        if not city or city in places or _compact(doc.title or "") != city + local:
+            return {}
+        province = doc.metadata.get("region")
+        if province is not None:
+            if not isinstance(province, str) or not province.strip() or province in provinces:
+                return {}
+            provinces.add(province)
+        places[city] = doc
+    return places if not provinces or len(provinces) == len(places) else {}
+
+
+def _bound_city_notice(owner: BM25Document, notice: BM25Document, city: str) -> bool:
+    left, right = owner.metadata, notice.metadata
+    return (
+        _same_origin(owner, notice, city)
+        and left.get("region") == right.get("region")
+        and left.get("source_name") == right.get("source_name")
+        and left["publish_date"] < right["publish_date"]
+    )
+
+
+def _bare_city_notice(text: str, local: str) -> bool:
+    # Limit the exception to one unqualified title in a single sentence.
+    if _sentence_name(text) != local or "。" in text.removesuffix("。"):
+        return False
+    if re.search(r"[省市县区（）()〔〕【】]|修订版|试行|暂行", text):
+        return False
+    return not _SERIAL_SUFFIX.match(text.partition("》")[2])
+
+
 @dataclass(frozen=True, slots=True)
 class PublicationScope:
     # An empty set of originals is a real constraint, distinct from no scope.
@@ -304,11 +384,14 @@ class PublicationIndex:
             for document in documents:
                 self._register(document)
             owners, blocked = _link_sources(documents)
+            shared: dict[str, list[BM25Document]] = {}
             # Resolve references after registration so order cannot affect recall.
             for document in documents:
                 self._link(document)
                 if "《" in document.content and document.document_id in owners:
-                    self._link_local(document, owners, blocked)
+                    self._link_local(document, owners, blocked, shared)
+            if shared:
+                self._link_shared(documents, owners, shared)
 
     def _register(self, document: BM25Document) -> None:
         key = document.document_id
@@ -459,8 +542,41 @@ class PublicationIndex:
             for name in resolved:
                 self._references.setdefault(name, set()).add(notice.document_id)
 
+    def _link_shared(
+        self,
+        documents: list[BM25Document],
+        owners: dict[str, BM25Document],
+        shared: dict[str, list[BM25Document]],
+    ) -> None:
+        # An unregistered heading containing the same name (a wrapper,
+        # edition, or nested jurisdiction) can conceal another owner. Check
+        # the unfiltered catalogue once, independent of the number of notices.
+        seen: set[str] = set()
+        repeated: set[str] = set()
+        for doc in documents:
+            key = doc.document_id
+            if key in seen:
+                repeated.add(key)
+            seen.add(key)
+            for name in self._matching_names(_compact(doc.title or "")) & shared.keys():
+                if key not in self._by_name[name]:
+                    del shared[name]
+        for local, notices in shared.items():
+            places = _municipal_directory(local, self._by_name[local], owners, repeated)
+            if not places:
+                continue
+            for notice in notices:
+                if notice.document_id in repeated or not (city := _city_record(notice)):
+                    continue
+                if city in places and _bound_city_notice(places[city], notice, city):
+                    self._references.setdefault(city + local, set()).add(notice.document_id)
+
     def _link_local(
-        self, notice: BM25Document, owners: dict[str, BM25Document], blocked: set[str]
+        self,
+        notice: BM25Document,
+        owners: dict[str, BM25Document],
+        blocked: set[str],
+        shared: dict[str, list[BM25Document]],
     ) -> None:
         # The date filter can hide another city or edition. Resolve uniqueness
         # against the whole catalogue before selecting any publication window.
@@ -474,10 +590,14 @@ class PublicationIndex:
                 self._link_joint(notice, text, owners, blocked)
             return
         candidates = self._by_name.get(local)
-        if not candidates or len(candidates) != 1 or notice.document_id in candidates:
+        if not candidates or notice.document_id in candidates or local in blocked:
+            return
+        if len(candidates) > 1:
+            if _bare_city_notice(text, local):
+                shared.setdefault(local, []).append(notice)
             return
         key = next(iter(candidates))
-        if local in blocked or key not in owners:
+        if key not in owners:
             return
         for name in self._publications[key][1]:
             prefix = _JURISDICTION.match(name)
