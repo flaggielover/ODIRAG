@@ -1304,33 +1304,41 @@ def _mixed_retractions(
     fact: RetrievalHit, hit: RetrievalHit, context: Sequence[RetrievalHit]
 ) -> bool:
     """Every value substitution and start change must be individually denied."""
-    if hit.content.count("《") < 2 or not _plain_clarification(fact, hit, context):
+    if "《" not in hit.content or not _plain_clarification(fact, hit, context):
         return False
     split = _LOCAL_TITLE.fullmatch(_display_name(fact))
     if not split or any(h.metadata.get("city") != split[1] for h in (fact, hit)):
         return False
     owner = _local_reference(fact, hit, context, denial=True)
-    if owner != f"《{_display_name(fact)}》":
+    if not owner:
         return False
     if any(re.search(r"(?<=\d)\s+(?=\d)", h.content) for h in (fact, hit)):
         return False
-    sentences = "".join(hit.content.split()).removesuffix("。").split("。")
-    return _denied_fields(fact, owner, sentences)
-
-
-def _denied_fields(fact: RetrievalHit, owner: str, sentences: list[str]) -> bool:
-    starts = 0
-    for sentence in sentences:
+    # Only the subject can carry across a comma. Each field must supply its
+    # own complete denial, and a new sentence must repeat the same subject.
+    fields = []
+    for sentence in "".join(hit.content.split()).removesuffix("。").split("。"):
         if not sentence.startswith(owner):
             return False
         body = sentence[len(owner) :]
+        # An intact event can contain its own comma before the verdict.
+        if _DENIED_EVENT.fullmatch("@" + body):
+            fields.append(body)
+        else:
+            fields.extend(re.split("[，,]", body))
+    return _denied_fields(fact, fields)
+
+
+def _denied_fields(fact: RetrievalHit, fields: list[str]) -> bool:
+    starts = 0
+    for body in fields:
         if _DENIED_EVENT.fullmatch("@" + body):
             if (when := _DATE.search(body)) and not _iso(when[0]):
                 return False
             starts += 1
         elif not _retracted_substitution(fact, body):
             return False
-    return 0 < starts < len(sentences)
+    return 0 < starts < len(fields)
 
 
 def _denial_for(
@@ -1367,6 +1375,27 @@ def _denied_documents(fact: RetrievalHit, title: str, context: Sequence[Retrieva
     }
 
 
+def _inherited_retractions(
+    text: str, fact: RetrievalHit, hits: Sequence[RetrievalHit], context: Sequence[RetrievalHit]
+) -> set[str]:
+    # The requirement resolver may have carried the policy pool but not
+    # its title. Only dismiss individually verified mixed reports when
+    # that leaves exactly the one original instrument in this pool.
+    if not any(_BARE_START.fullmatch(part) for part in _field_requests(text)):
+        return set()
+    counts = Counter(hit.document_id for hit in context)
+    denied = {
+        h.document_id
+        for h in context
+        if h.document_id != fact.document_id
+        and counts[h.document_id] == 1
+        and _mixed_retractions(fact, h, context)
+    }
+    if any(h.document_id != fact.document_id and h.document_id not in denied for h in hits):
+        return set()
+    return denied
+
+
 def commencement_evidence(
     aspect: str, hits: Sequence[RetrievalHit], context: Sequence[RetrievalHit]
 ) -> tuple[Sequence[RetrievalHit], Sequence[RetrievalHit]]:
@@ -1376,11 +1405,13 @@ def commencement_evidence(
         return hits, context
     fact = direct[0]
     title = _display_name(fact)
-    if not title or not _subject_name(
-        "".join(aspect.split()), title, fact, _number_subject(aspect)
-    ):
+    if not title:
         return hits, context
-    denied = _denied_documents(fact, title, context)
+    text = "".join(aspect.split())
+    if _subject_name(text, title, fact, _number_subject(aspect)):
+        denied = _denied_documents(fact, title, context)
+    else:
+        denied = _inherited_retractions(text, fact, hits, context)
     return (
         [hit for hit in hits if hit.document_id not in denied],
         [hit for hit in context if hit.document_id not in denied],
