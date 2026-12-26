@@ -497,3 +497,45 @@ def test_numbered_direct_sources_are_subsets_and_do_not_choose_a_display_variant
     assert direct_sources(_RENT + field, (original, notice)) == (original,)
     assert direct_sources(_IDENT + "涉及哪些文件", pool) == pool
     assert direct_sources("依据" + _IDENT + "制定的其他办法" + field, pool) == pool
+
+
+@pytest.mark.parametrize(
+    "frame,bind",
+    [
+        ("请问，{}", True),
+        ("请问：文件（{}）", True),
+        ("请问, 2024年以前发布的{}", True),
+        ("请问，根据文件（{}），", True),
+        ("依据{}第三条，", True),
+        ("根据（{}）规定，", True),
+        ("依照{}，", True),
+        ("按照{}的规定，", True),
+        ("2024年之前发布的文件({})", True),
+        ("请问，依据{}制定的其他办法", False),
+        ("根据{}，另行制定的创业办法", False),
+        ("请问，{}配套实施细则", False),
+        ("请问，{}与金人社〔2021〕36号", False),
+        ("依据{}，《另一办法》", False),
+        ("请问，文件（{}]", False),
+        ("关于{}的情况说明", False),
+        ("请问，东{}", False),
+    ],
+)
+def test_document_subject_frames_keep_authority_and_reference_roles(frame, bind):
+    from app.rag.revision_conflict import direct_sources
+
+    fact = RetrievalHit(
+        "c",
+        "a",
+        "每户创业场租补贴标准为3600元。",
+        _RENT,
+        "",
+        1.0,
+        metadata={"document_number": _IDENT},
+    )
+    change = RetrievalHit("n", "b", _IDENT + _COST, "修订通知", "", 1.0)
+    pool = (fact, change)
+    q = frame.format(_IDENT) + "每户创业场租补贴标准是多少"
+    assert revised_fact(q, [fact], pool) is bind
+    if bind:
+        assert direct_sources(q, pool) == (fact,)

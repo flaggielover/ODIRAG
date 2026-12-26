@@ -14,6 +14,7 @@ from app.policy_intelligence.identity import (
     document_number_key,
     document_number_mentions,
 )
+from app.rag.policy_names import mentions
 from app.rag.timing import Timing, TimingKind, policy_timing, timing_conflict
 from app.retrieval.models import RetrievalHit
 
@@ -474,18 +475,36 @@ def _display_name(hit: RetrievalHit) -> str:
     return "".join(raw.split()).strip("《》")
 
 
+_REQUEST = re.compile(r"^(?:请问|请告知|请说明|请告诉我)\s*[,，:：]?\s*")
+_AUTHORITY = re.compile(r"^(?:根据|依据|按照|依照)\s*")
+_PROVISION = re.compile(r"^(?:的)?(?:第[一二三四五六七八九十百零0-9]+条)?(?:的?规定)?[,，:：]?")
+
+
+def _subject_frame(text: str, ref: NumberMention) -> bool:
+    """A preposition may introduce the authority or the basis of another policy."""
+    prefix = text[: ref.start].strip()
+    tail = text[ref.end :].strip()
+    if prefix:
+        closing = {"（": "）", "(": ")", "文件（": "）", "文件(": ")"}.get(prefix)
+        if not closing or not tail.startswith(closing):
+            return False
+        tail = tail[1:].strip()
+    # Do not reassign a predicate that belongs to a second policy.
+    return not any(mentions(_PROVISION.sub("", tail)))
+
+
 def _number_subject(aspect: str) -> NumberMention | None:
     """Require one full identifier at the subject boundary, before whitespace folding."""
     if "《" in aspect or "号" not in aspect:
         return None
-    text = _PUBLISHED_BEFORE_OR_AFTER.sub("", aspect.strip())
+    text = _REQUEST.sub("", aspect.strip())
+    text = _PUBLISHED_BEFORE_OR_AFTER.sub("", text).lstrip()
+    text = _AUTHORITY.sub("", text)
     refs = document_number_mentions(text)
     if len(refs) != 1 or not refs[0].key:
         return None
     ref = refs[0]
-    if text[: ref.start].strip() not in ("", "文件（", "文件(", "（", "("):
-        return None
-    return ref
+    return ref if _subject_frame(text, ref) else None
 
 
 def direct_sources(aspect: str, hits: Sequence[RetrievalHit]) -> Sequence[RetrievalHit]:
