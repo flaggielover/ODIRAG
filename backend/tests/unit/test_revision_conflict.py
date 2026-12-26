@@ -636,7 +636,10 @@ def test_numbered_file_article_requires_a_single_explicit_heading(body, located)
         assert revised_fact(q, [fact], [fact, notice])
 
 
-@pytest.mark.parametrize("frame", ["文件中规定的", "文件所规定的", "文件 第三条 规定的"])
+@pytest.mark.parametrize(
+    "frame",
+    ["文件中规定的", "文件所规定的", "文件 第三条 规定的", "所规定的", "的规定，", "的规定中"],
+)
 def test_provision_terms_never_remove_another_policy_or_field_constraints(frame):
     from app.rag.revision_conflict import provision_terms
 

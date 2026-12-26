@@ -117,7 +117,15 @@ async def test_provision_owner_and_location_precede_field_scoring(
             ),
         ],
     )
-    frames = ("文件所规定的", "文件中规定的", "文件要求的", "文件所载的", "文件 第三条 规定的")
+    frames = (
+        "所规定的",
+        "的规定，",
+        "文件所规定的",
+        "文件中规定的",
+        "文件要求的",
+        "文件所载的",
+        "文件 第三条 规定的",
+    )
     fields = [("每户创业场租补贴标准是多少", "3600元"), ("申请什么时候截止", "2024年3月31日")]
     errors = []
     for frame, (field, expected) in product(frames, fields):
