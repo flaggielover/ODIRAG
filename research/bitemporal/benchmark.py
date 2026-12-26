@@ -21,6 +21,7 @@ from model import Event, Log, Query
 from naive import Panel
 from reference import batch
 from replay import export
+from splice import Splice
 
 DAY = date(2020, 1, 1)
 SEED = 20261226
@@ -32,6 +33,26 @@ CASES = {"sparse": (1, 1), "partial": (3, 8), "global": (12, 24)}
 METHODS = ("batch", "naive", "indexed", "no_guard", "counting")
 
 
+def synthetic_rule(rng, slot, tick, start, span):
+    sign = rng.choice(("support", "oppose", "withdraw")) if tick > 1 else "support"
+    text = f"synthetic {slot} {tick} {sign}"
+    return Event(
+        ("p", str(slot), "r"),
+        "A",
+        "grant",
+        tick,
+        DAY + timedelta(days=start),
+        DAY + timedelta(days=start + span),
+        sign,
+        rng.randrange(4),
+        str(tick),
+        text,
+        Evidence(str(slot), 0, len(text), text),
+        ("eligible",) if sign != "withdraw" and rng.randrange(2) else (),
+        ("waiver",) if sign != "withdraw" and rng.randrange(2) else (),
+    )
+
+
 def workload(name, rounds):
     changes, width = CASES[name]
     rng = Random(SEED)
@@ -41,31 +62,13 @@ def workload(name, rounds):
         for i in range(SIZE)
     )
 
-    def rule(slot, tick, start, span):
-        sign = rng.choice(("support", "oppose", "withdraw")) if tick > 1 else "support"
-        text = f"synthetic {slot} {tick} {sign}"
-        return Event(
-            ("p", str(slot), "r"),
-            "A",
-            "grant",
-            tick,
-            DAY + timedelta(days=start),
-            DAY + timedelta(days=start + span),
-            sign,
-            rng.randrange(4),
-            str(tick),
-            text,
-            Evidence(str(slot), 0, len(text), text),
-            ("eligible",) if sign != "withdraw" and rng.randrange(2) else (),
-            ("waiver",) if sign != "withdraw" and rng.randrange(2) else (),
-        )
-
-    stream = [tuple(rule(s, 1, 0, SIZE) for s in range(SLOTS))]
+    stream = [tuple(synthetic_rule(rng, s, 1, 0, SIZE) for s in range(SLOTS))]
     for tick in range(2, rounds + 2):
         start = rng.randrange(SIZE + 1 - width)
         stream.append(
             tuple(
-                rule(s, tick, start, width) for s in rng.sample(range(SLOTS), changes)
+                synthetic_rule(rng, s, tick, start, width)
+                for s in rng.sample(range(SLOTS), changes)
             )
         )
     return queries, tuple(stream)
@@ -77,8 +80,9 @@ class Trial:
     def __init__(self, method, queries):
         self.method = method
         self.queries = queries
-        if method == "naive":
-            self.engine = Panel.empty(queries)
+        if method in ("naive", "splice"):
+            engine = Panel if method == "naive" else Splice
+            self.engine = engine.empty(queries)
             self.snapshots = {}
         elif method == "counting":
             self.engine = Counting(queries)
@@ -97,7 +101,7 @@ class Trial:
             self.log = self.log.append(*events)
             self.output = tuple(batch(self.log, q, tick) for q in self.queries)
             return sum(len(p.steps) for p in self.output)
-        if self.method == "naive":
+        if self.method in ("naive", "splice"):
             self.engine, n = self.engine.update(*events)
             self.output = self.engine.proofs
             self.snapshots[tick] = self.output
@@ -113,7 +117,7 @@ class Trial:
     def history(self, i, k):
         if self.method == "batch":
             return batch(self.log, self.queries[i], k)
-        if self.method == "naive":
+        if self.method in ("naive", "splice"):
             return self.snapshots[k][i]
         if self.method == "counting":
             raise ValueError("no historical proofs")
