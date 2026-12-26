@@ -1,6 +1,6 @@
 # RP-6 · 双时间选版对照
 
-比较对象是 [v0](CONTRACT.md) 中可见的槽及其完整原文版本。引用真实片段的规则仍为人工指定的开发夹具。使用 Python 3.12.14 和 SQLite 3.53.1，内存数据库只加载调用者传入的合成或公开历史，不连接 ODIRAG 数据库。在仓库根目录执行
+比较对象是 [v0](CONTRACT.md) 中可见的槽及其完整原文版本。引用真实片段的规则是 AI 编码的开发夹具，未经独立人工标注。使用 Python 3.12.14 和 SQLite 3.53.1，内存数据库只加载调用者传入的合成或公开历史，不连接 ODIRAG 数据库。在仓库根目录执行
 
 ```bash
 PYTHONPATH=backend python -m pytest -q research/bitemporal/test_date_filter.py

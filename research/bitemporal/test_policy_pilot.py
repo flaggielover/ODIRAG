@@ -1,4 +1,4 @@
-"""Public, manually encoded development fixtures only."""
+"""AI-encoded public development fixtures, not independent human labels."""
 
 from dataclasses import replace
 from datetime import date

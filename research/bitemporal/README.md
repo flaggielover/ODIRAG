@@ -19,7 +19,7 @@ PYTHONPATH=backend python research/bitemporal/replay.py
 PYTHONPATH=backend python -m pytest -q research/bitemporal
 ```
 
-模型文件复用 app.policy_intelligence.models.Evidence，以字符半开区间校验明文。Event.slot 是稳定政策、条款和规则键，recorded 与槽共同标识规则修订，version 标识输入文本版本。事件只绑定一个已选定片段，digest 是 UTF-8 片段摘要。PolicyRecord 的 subject 可能指被解读政策，不能当作原文 ID。当前用人工指定映射的开发夹具，不从 PolicyFact 自动生成规范性规则。证据不齐时应明确 complete=False。调用者只能追加新批次，原始 Log 构造器用于可信批次集合的乱序加载，不提供持久化防篡改。为比较历史输出，调用方需保留权限、事实及范围的同版输入。
+模型文件复用 app.policy_intelligence.models.Evidence，以字符半开区间校验明文。Event.slot 是稳定政策、条款和规则键，recorded 与槽共同标识规则修订，version 标识输入文本版本。事件只绑定一个已选定片段，digest 是 UTF-8 片段摘要。PolicyRecord 的 subject 可能指被解读政策，不能当作原文 ID。当前用 AI 按公开原文显式编码的开发夹具，不从 PolicyFact 自动生成规范性规则。证据不齐时应明确 complete=False。调用者只能追加新批次，原始 Log 构造器用于可信批次集合的乱序加载，不提供持久化防篡改。为比较历史输出，调用方需保留权限、事实及范围的同版输入。
 
 ### RP-6 公开历史文本试点
 
@@ -32,7 +32,7 @@ PYTHONPATH=backend python -m pytest -q research/bitemporal
 |2005-01-01|oppose|oppose|
 |2020-01-01|unknown|support|
 
-这是带人工编码规则的公开文本开发对照。合成规则、公开开发数据、独立试标和独立封存集分层，后两层尚未执行。禁止读取 Phase 6 私卷、使用公开回归题声称独立性或调参后继续使用原测试集作独立报告。
+该公开文本开发对照由 AI 编码，未经独立人工标注。合成规则、公开开发数据、独立试标和独立封存集分层，后两层尚未执行。禁止读取 Phase 6 私卷、使用公开回归题声称独立性或调参后继续使用原测试集作独立报告。
 
 ### 算法和实验协议
 
