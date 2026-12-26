@@ -1,6 +1,7 @@
 """An offline comparison has one budget from query analysis through reranking."""
 
 import asyncio
+import gc
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -11,10 +12,10 @@ from app.retrieval import shadow_evaluation as shadow
 from tests.unit.test_ada_shadow import QUERY, engine
 
 
-def block_loop():
+def block_loop(seconds=0.04):
     # Model a synchronous CPU stage. An async sleep would allow cancellation
     # before the late result reaches the next stage.
-    time.sleep(0.04)
+    time.sleep(seconds)
 
 
 def sample(source, adaptive, budget_ms=400):
@@ -80,6 +81,9 @@ async def test_late_candidates_never_enter_reranker(monkeypatch, adaptive):
 
 
 async def test_analysis_failure_does_not_abort_another_trial():
+    # Reclaim cycles left by earlier tests before constructing either trial.
+    # Collections during measure() still count against the real deadline.
+    gc.collect()
     bad, good = await engine(), await engine()
     bad.analyzer = Mock()
     bad.analyzer.analyze.side_effect = RuntimeError("sensitive")
@@ -90,6 +94,27 @@ async def test_analysis_failure_does_not_abort_another_trial():
     bad.analyzer.analyze.side_effect = asyncio.CancelledError
     with pytest.raises(asyncio.CancelledError):
         await sample(bad, True)
+
+
+async def test_second_response_overrun_is_not_scored(monkeypatch):
+    source = await engine()
+    rerank = AsyncMock(wraps=source.rerank_provider.rerank)
+    source.rerank_provider.rerank = rerank
+    search = shadow._BudgetedChannels.search
+
+    async def delayed(self, *args, **kwargs):
+        results = await search(self, *args, **kwargs)
+        if self.calls == 2:
+            # A synchronous stall after retrieval can delay cancellation.
+            block_loop(0.425)
+        return results
+
+    monkeypatch.setattr(shadow._BudgetedChannels, "search", delayed)
+    row = await sample(source, True)
+    assert_unscored(row, "timeout")
+    assert row.latency_ms >= 400
+    assert row.calls == 2 and row.candidates > 0
+    rerank.assert_not_awaited()
 
 
 async def test_channel_checks_expiry_at_dispatch(monkeypatch):
