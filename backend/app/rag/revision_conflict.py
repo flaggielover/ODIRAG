@@ -950,15 +950,15 @@ def _date_correction(
 
 # A generic subject carries no independent claim about a policy, date or event.
 # A named instrument, date, cessation, field or second action cannot fit this
-# entire heading. The body must still retract exactly one identified claim.
+# entire heading. The body must still explicitly retract every claim.
 _GENERIC_UPDATE = re.compile(
     r"关于(?:调整|变更)(?:有关|相关|部分|若干)(?:工作)?事项的(?:通知|公告|通告)"
 )
 _IMPLICIT_START = re.compile(r"开始(?:适用|执行)|哪天启用")
 
 
-def _single_denial(hit: RetrievalHit, names: tuple[str, ...]) -> bool:
-    """A complete single-statement denial cannot supply a positive date."""
+def _only_denials(hit: RetrievalHit, names: tuple[str, ...]) -> bool:
+    """Require every sentence in this chunk to deny a claim about one explicit subject."""
     if hit.metadata.get("attachment_id") is not None:
         return False
     if _DATE.search(hit.title) or "《" in hit.title:
@@ -969,19 +969,28 @@ def _single_denial(hit: RetrievalHit, names: tuple[str, ...]) -> bool:
     if re.search(r"(?<=\d)\s+(?=\d)", hit.content):
         return False
     body = "".join(hit.content.split()).removesuffix("。")
+    # Never discard apparent duplicates. An intervening change, a different
+    # subject, or an incomplete sentence must keep the original veto.
+    statements = body.split("。")
     return any(
-        name in body and _DENIED_EVENT.fullmatch(body.replace(name, "@", 1)) for name in names
+        all(
+            name in part and _DENIED_EVENT.fullmatch(part.replace(name, "@", 1))
+            for part in statements
+        )
+        for name in names
     )
 
 
 def _retracted_claim(hit: RetrievalHit) -> bool:
     """Remove a complete denial from lexical support, never identify an owner with it."""
-    text = "".join(hit.content.split())
+    # A shared subject must occur in the first sentence. Validate the entire
+    # chunk below, including every subsequent occurrence.
+    text = "".join(hit.content.split()).partition("。")[0]
     names = tuple(m[0] for m in _TITLES.finditer(text))
     # Read the issuer after the denial's introducer, never as part of it.
     plain = re.sub(r"^(?:(?:关于)?将|(?:决定)?不(?:调整|变更))", "", text)
     numbers = tuple(m.raw for m in document_number_mentions(plain) if m.key)
-    return _single_denial(hit, names + numbers)
+    return _only_denials(hit, names + numbers)
 
 
 def _local_reference(
@@ -1001,10 +1010,10 @@ def _local_reference(
 def _denial_for(
     fact: RetrievalHit, hit: RetrievalHit, names: tuple[str, ...], context: Sequence[RetrievalHit]
 ) -> bool:
-    if _single_denial(hit, names):
+    if _only_denials(hit, names):
         return True
     if _retracted_claim(hit) and (local := _local_reference(fact, hit, context)):
-        return _single_denial(hit, (local,))
+        return _only_denials(hit, (local,))
     return False
 
 

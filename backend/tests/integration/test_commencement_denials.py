@@ -134,3 +134,45 @@ def test_retraction_does_not_establish_an_implicit_date(body):
         decision = gate.assess(_N + suffix, [notice, _FACT])
         assert not decision.sufficient
         assert not decision.supported_chunk_ids
+
+
+_SHORT = f"《{_T[3:]}》"
+_SAME = _SHORT + _DENY
+_ACTUAL = _SHORT + "施行日期推迟至2024年10月1日。"
+
+
+@pytest.mark.parametrize("label", [_T, f"关于印发{_R}的通知", _T + "（2022年修订）"])
+@pytest.mark.parametrize(
+    "statements,denied",
+    [
+        (_SAME * 2, True),
+        (_SAME + _SHORT + "施行日期不作调整。", True),
+        (_SAME + _SHORT + _DENY.replace(_NEW, "2024年11月1日"), True),
+        (_SAME + _ACTUAL, False),
+        (_ACTUAL + _SAME, False),
+        (_SAME + _ACTUAL + _SAME, False),
+        (_SAME + _SHORT + _DENY.replace("不属实", "并非不属实"), False),
+        (_SAME + _SAME + "上述决定已撤销。", False),
+        (_SAME + _SAME + "实际改至2024年12月1日。", False),
+        (_SAME + "另有调整。" + _SAME, False),
+    ],
+)
+def test_all_statements_must_deny_the_same_policy(label, statements, denied):
+    fact = replace(_FACT, title=label, metadata={"source_id": 1})
+    note = replace(_NOTE, content=statements, metadata={"source_id": 1})
+    for ask in _ASK[1:]:
+        for pool in ([fact, note], [note, fact]):
+            result = EvidenceSufficiencyGate().assess(_R + ask, pool)
+            assert result.sufficient is denied
+            assert result.supported_chunk_ids == (("a",) if denied else ())
+
+
+@pytest.mark.parametrize("same_doc", [True, False])
+def test_multiple_retractions_cannot_cancel_another_chunk(same_doc):
+    fact = replace(_FACT, metadata={"source_id": 1})
+    note = replace(_NOTE, content=_SAME * 2, metadata={"source_id": 1})
+    changed = replace(note, chunk_id="c", document_id="b" if same_doc else "c", content=_ACTUAL)
+    for ask in _ASK[1:]:
+        for pool in ([fact, note, changed], [changed, note, fact]):
+            result = EvidenceSufficiencyGate().assess(_R + ask, pool)
+            assert not result.sufficient and not result.supported_chunk_ids
