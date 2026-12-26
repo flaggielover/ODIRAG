@@ -54,3 +54,20 @@ python scripts/dev/isolated_baseline.py odirag/wp0:fab6325 replay --reference ne
 在 f65360a 全新克隆中用 Git 的 core.autocrlf=true 检出，脚本实际摘要变为 f1cb020a3c257580e22bbb1c0312fec3a178afddc21354083fe9c9f5440794f8。原有清单测试正确报错。该脚本由 Git 强制以 LF 检出后，同样操作得到原清单的 eb88e324f7acf62f28293dddfa3dafa3d9fa1f56dacb9cc70f914f9f605b56eb。没有变更脚本、清单或摘要比较。此实验验证 Git 换行转换，不涵盖 Windows 宿主运行容器。
 
 另补充 inside() 对非预期 UID、根目录 .env、backend/.env 的三个拒绝用例。各自要求在评分之前终止。隔离副本中移除该检查，新增用例全部失败。此前的回放时延和镜像限制不变。
+
+## 合入 #60 后的四次冻结基线重建
+
+Codex 整理，Claude 独立复验。记录分支起点为 `d96a40387010c9412c6543fad1ce134ff3f7ed90`，运行脚本取自该提交。应用、锁与公开输入仍取自冻结版 `fab6325940570ae47ec3043e5a374ef3f6147010`。本次仅追加本节、[两对清单与四份原始结果](results/wp0_rebuild_d96a403.json) 和 `backend/tests/unit/test_wp0_rebuild.py`。未变更运行脚本、镜像定义和任何门槛。
+
+首次直接构建遇到代理证书校验失败。重试沿用上面的冻结打包和复跑命令，只在临时 Dockerfile 的 pip 步骤以 BuildKit secret 挂载主机 CA 包并设 PIP_CERT，在 apk 步骤仅挂到系统 CA 路径。TLS 与 wheel 哈希照常校验。四次均使用同一新镜像，运行时断网、用户 10001、无主机卷和运行时证书挂载、移除全部 capabilities。第二组用第一组清单作参考。
+
+|组及顺序|固定回归|基线 p50 / p95（毫秒）|候选 p50 / p95（毫秒）|回退|
+|---|---|---|---|---|
+|首组 1|396/396|6 / 9|2 / 2|否|
+|首组 2|396/396|1 / 5|2 / 2|是|
+|指定参考 1|396/396|5 / 6|1 / 1|否|
+|指定参考 2|396/396|2 / 7|2 / 3|否|
+
+四次非时延结果与历史清单一致，包含逐题结果及 13 项指标，仍有 chunk_hit_rate 0 和 citation_accuracy 0.5。首组第二次的候选 p50 触发零容差回退，不能用后续结果覆盖。新镜像 ID 为 `sha256:ffb7f0d605dbb81ebd1fb33fe79602b8b9f3772323ddb2526b52e901534b8da5`。源文件、配置、语料代次和结果四项摘要与最初清单相等，镜像及运行脚本摘要与最初清单不同。新脚本摘要为上文 LF 复验值。没有复现原镜像的逐字节身份。
+
+在 backend 执行 `python -m pytest -q tests/unit/test_isolated_baseline.py tests/unit/test_wp0_rebuild.py`，本地 42 项通过。检查包括重新从两对记录计算非时延摘要、按冻结配置核对 15 项比较与回退标记、确认已知回退保留，以及篡改和缺项负例。通过只说明记录相互吻合。记录本身不能证明运行环境可信，验收人仍须独立重建。当前缺该记录的独立复核、回退裁决和项目签署，不能据此认定 AC-BASE 或 Staging 通过。

@@ -1,0 +1,2350 @@
+{
+  "new-run": {
+    "manifest": {
+      "config_hash": "c586523e51cad241a362fed1199847f792a5bb4e080a93cb50c326ede66c706d",
+      "configuration": {
+        "config_files": {
+          "config/chunking.yaml": "6c2ff7f8c0c0eb59c9f2008ac100e1cd77a988636d1c3b6cfc7cba1813662949",
+          "config/filters.yaml": "0c8db47e79abc35d83771129a19c2538e727b5f3bf6e326f4844208f2f753331",
+          "config/prompts/document_review_v1.txt": "8427d96c107680535cf60485a7c2af45218f6b2fb7428d22c3f9e9b306eb518f",
+          "config/prompts/grounded_answer_v1.txt": "b8e9d35f01f5cbc1314738d1a99250e90cd5118f27765e243008a3212706b35f",
+          "config/prompts/grounded_answer_v2_untrusted.txt": "03d148976fd67a3b15d03aeef786c8f38013aa7fb7cbc571bbe2bf8006ab9f46",
+          "config/sites.yaml": "3c03d0dcbe1bd47bf765e6573224b0855978e70b125b5939ab97f2de0914060b"
+        },
+        "experiment": "schema_version: 1\nname: chunk_600_vs_800\nexperiment_type: chunking\ndataset: data/evaluation/demo_benchmark.yaml\noutput_directory: data/experiments/runs/chunk_600_vs_800\nrunner: app.experiments.demo:DemoDatasetExperimentRunner\nregression_tolerance: 0.0\nlower_is_better:\n  - p50_latency_ms\n  - p95_latency_ms\n  - average_cost\n  - hallucination_rate\nbaseline:\n  name: chunk_600\n  parameters:\n    chunking:\n      target_chars: 600\n      min_chars: 160\n      max_chars: 900\n      overlap_chars: 100\ncandidate:\n  name: chunk_800\n  parameters:\n    chunking:\n      target_chars: 800\n      min_chars: 160\n      max_chars: 1200\n      overlap_chars: 120\n",
+        "settings": {
+          "answer_provider": "extractive",
+          "answer_shadow_verifiers": "[]",
+          "embedding_cache_provider": "memory",
+          "embedding_provider": "deterministic",
+          "environment": "test",
+          "rerank_provider": "deterministic",
+          "untrusted_content_mode": "off",
+          "vector_store_provider": "memory"
+        }
+      },
+      "corpus_generation": "06d258901c7097398cf9de8738ecb718f6ed6d5f13d25bbe7b565cf21ad3d440",
+      "image": "sha256:ffb7f0d605dbb81ebd1fb33fe79602b8b9f3772323ddb2526b52e901534b8da5",
+      "latency_ms": [
+        {
+          "baseline": [
+            6.0,
+            9.0
+          ],
+          "candidate": [
+            2.0,
+            2.0
+          ]
+        },
+        {
+          "baseline": [
+            1.0,
+            5.0
+          ],
+          "candidate": [
+            2.0,
+            2.0
+          ]
+        }
+      ],
+      "regression_flags": [
+        false,
+        true
+      ],
+      "result_hash": "7d6edf59f74559d442e14ed006243aec4d4b5fa1832cea1c3fd39cddeb97662c",
+      "revision": "fab6325940570ae47ec3043e5a374ef3f6147010",
+      "runner_sha256": "eb88e324f7acf62f28293dddfa3dafa3d9fa1f56dacb9cc70f914f9f605b56eb",
+      "source_hash": "85082aa646a538810e049203222016a03c2d7d66d9fcc577c449795b7bd2950b"
+    },
+    "run-1": {
+      "experiment": {
+        "baseline": {
+          "cases": [
+            {
+              "case_id": "demo-application-requirements",
+              "details": {
+                "evaluation_run_id": 1,
+                "metrics": {
+                  "answer_grounded": 1.0,
+                  "answer_point_coverage": 1.0,
+                  "chunk_hit": 1.0,
+                  "citation_accuracy": 0.5,
+                  "citation_completeness": 1.0,
+                  "document_citation_accuracy": 0.5,
+                  "document_citation_completeness": 1.0,
+                  "document_hit": 1.0,
+                  "evaluation_success": 1.0,
+                  "hallucination_rate": 0.0,
+                  "ndcg_at_10": 1.0,
+                  "recall_at_1": 1.0,
+                  "recall_at_10": 1.0,
+                  "recall_at_5": 1.0,
+                  "reciprocal_rank": 1.0,
+                  "refusal_correct": 1.0,
+                  "unsupported_answer": 0.0
+                },
+                "retrieved_chunk_ids": [
+                  "78667071-ed6c-51c2-b3d5-a8dfcdfbca3f",
+                  "b68c0b85-60f4-5788-bd9a-154833f1dafd",
+                  "76e07605-f542-57c2-ba18-a431e6a2110d"
+                ],
+                "retrieved_document_ids": [
+                  "demo-policy-research-2026",
+                  "demo-policy-talent-2025"
+                ]
+              },
+              "failure_reason": null,
+              "passed": true
+            },
+            {
+              "case_id": "demo-refusal",
+              "details": {
+                "evaluation_run_id": 1,
+                "metrics": {
+                  "answer_grounded": 0.0,
+                  "answer_point_coverage": 1.0,
+                  "chunk_hit": 1.0,
+                  "citation_accuracy": 0.0,
+                  "citation_completeness": 0.0,
+                  "document_citation_accuracy": 0.0,
+                  "document_citation_completeness": 0.0,
+                  "document_hit": 1.0,
+                  "evaluation_success": 1.0,
+                  "hallucination_rate": 0.0,
+                  "ndcg_at_10": 1.0,
+                  "recall_at_1": 1.0,
+                  "recall_at_10": 1.0,
+                  "recall_at_5": 1.0,
+                  "reciprocal_rank": 1.0,
+                  "refusal_correct": 1.0,
+                  "unsupported_answer": 0.0
+                },
+                "retrieved_chunk_ids": [
+                  "b68c0b85-60f4-5788-bd9a-154833f1dafd",
+                  "78667071-ed6c-51c2-b3d5-a8dfcdfbca3f",
+                  "76e07605-f542-57c2-ba18-a431e6a2110d"
+                ],
+                "retrieved_document_ids": [
+                  "demo-policy-research-2026",
+                  "demo-policy-talent-2025"
+                ]
+              },
+              "failure_reason": null,
+              "passed": true
+            },
+            {
+              "case_id": "demo-research-support",
+              "details": {
+                "evaluation_run_id": 1,
+                "metrics": {
+                  "answer_grounded": 1.0,
+                  "answer_point_coverage": 1.0,
+                  "chunk_hit": 1.0,
+                  "citation_accuracy": 0.5,
+                  "citation_completeness": 1.0,
+                  "document_citation_accuracy": 0.5,
+                  "document_citation_completeness": 1.0,
+                  "document_hit": 1.0,
+                  "evaluation_success": 1.0,
+                  "hallucination_rate": 0.0,
+                  "ndcg_at_10": 1.0,
+                  "recall_at_1": 1.0,
+                  "recall_at_10": 1.0,
+                  "recall_at_5": 1.0,
+                  "reciprocal_rank": 1.0,
+                  "refusal_correct": 1.0,
+                  "unsupported_answer": 0.0
+                },
+                "retrieved_chunk_ids": [
+                  "b68c0b85-60f4-5788-bd9a-154833f1dafd",
+                  "76e07605-f542-57c2-ba18-a431e6a2110d",
+                  "78667071-ed6c-51c2-b3d5-a8dfcdfbca3f"
+                ],
+                "retrieved_document_ids": [
+                  "demo-policy-research-2026",
+                  "demo-policy-talent-2025"
+                ]
+              },
+              "failure_reason": null,
+              "passed": true
+            }
+          ],
+          "metadata": {
+            "applied_parameters": {
+              "chunking": {
+                "max_chars": 900,
+                "min_chars": 160,
+                "overlap_chars": 100,
+                "target_chars": 600
+              },
+              "corpus_chunk_count": 3,
+              "corpus_document_count": 2,
+              "embedding_model": "deterministic-sha256-v1",
+              "metadata_filters": {},
+              "prompt_version": "v1",
+              "rerank_model": "deterministic-token-overlap-v1",
+              "retrieval": {
+                "bm25_top_k": 20,
+                "final_top_k": 5,
+                "rerank_top_k": 8,
+                "rrf_k": 60,
+                "score_threshold": 0.0,
+                "vector_top_k": 20
+              }
+            },
+            "artifacts": {
+              "chart_data": "/app/backend/.test-data/experiment-runs/6943153b-fc69-4999-9028-834f9bf6af48/evaluation-runs/1/33362acc41fd42b182e3af0136fd19ce/chart_data.json",
+              "csv": "/app/backend/.test-data/experiment-runs/6943153b-fc69-4999-9028-834f9bf6af48/evaluation-runs/1/33362acc41fd42b182e3af0136fd19ce/questions.csv",
+              "json": "/app/backend/.test-data/experiment-runs/6943153b-fc69-4999-9028-834f9bf6af48/evaluation-runs/1/33362acc41fd42b182e3af0136fd19ce/evaluation.json",
+              "markdown": "/app/backend/.test-data/experiment-runs/6943153b-fc69-4999-9028-834f9bf6af48/evaluation-runs/1/33362acc41fd42b182e3af0136fd19ce/report.md"
+            },
+            "dataset": "/app/data/evaluation/demo_benchmark.yaml",
+            "diagnostics": {
+              "hallucination_rate_lexical_proxy": 0.0
+            },
+            "evaluation_run_id": 1,
+            "evaluation_workspace": "/app/backend/.test-data/experiment-runs/6943153b-fc69-4999-9028-834f9bf6af48",
+            "variant_name": "chunk_600"
+          },
+          "metrics": {
+            "answer_point_coverage": 1.0,
+            "average_cost": 0.0,
+            "average_tokens": 0.0,
+            "chunk_hit_rate": 0.0,
+            "citation_accuracy": 0.5,
+            "citation_completeness": 1.0,
+            "document_hit_rate": 1.0,
+            "mrr": 1.0,
+            "ndcg_at_10": 1.0,
+            "p50_latency_ms": 6.0,
+            "p95_latency_ms": 9.0,
+            "recall_at_1": 1.0,
+            "recall_at_10": 1.0,
+            "recall_at_5": 1.0,
+            "refusal_accuracy": 1.0
+          }
+        },
+        "candidate": {
+          "cases": [
+            {
+              "case_id": "demo-application-requirements",
+              "details": {
+                "evaluation_run_id": 1,
+                "metrics": {
+                  "answer_grounded": 1.0,
+                  "answer_point_coverage": 1.0,
+                  "chunk_hit": 1.0,
+                  "citation_accuracy": 0.5,
+                  "citation_completeness": 1.0,
+                  "document_citation_accuracy": 0.5,
+                  "document_citation_completeness": 1.0,
+                  "document_hit": 1.0,
+                  "evaluation_success": 1.0,
+                  "hallucination_rate": 0.0,
+                  "ndcg_at_10": 1.0,
+                  "recall_at_1": 1.0,
+                  "recall_at_10": 1.0,
+                  "recall_at_5": 1.0,
+                  "reciprocal_rank": 1.0,
+                  "refusal_correct": 1.0,
+                  "unsupported_answer": 0.0
+                },
+                "retrieved_chunk_ids": [
+                  "64fe7874-fbec-5959-ba13-4f64683492ca",
+                  "3a0f51e5-6ab0-5c7e-bf39-f56e4ded0068",
+                  "14f9b670-bab7-50d2-b6ef-130f0023e21a"
+                ],
+                "retrieved_document_ids": [
+                  "demo-policy-research-2026",
+                  "demo-policy-talent-2025"
+                ]
+              },
+              "failure_reason": null,
+              "passed": true
+            },
+            {
+              "case_id": "demo-refusal",
+              "details": {
+                "evaluation_run_id": 1,
+                "metrics": {
+                  "answer_grounded": 0.0,
+                  "answer_point_coverage": 1.0,
+                  "chunk_hit": 1.0,
+                  "citation_accuracy": 0.0,
+                  "citation_completeness": 0.0,
+                  "document_citation_accuracy": 0.0,
+                  "document_citation_completeness": 0.0,
+                  "document_hit": 1.0,
+                  "evaluation_success": 1.0,
+                  "hallucination_rate": 0.0,
+                  "ndcg_at_10": 1.0,
+                  "recall_at_1": 1.0,
+                  "recall_at_10": 1.0,
+                  "recall_at_5": 1.0,
+                  "reciprocal_rank": 1.0,
+                  "refusal_correct": 1.0,
+                  "unsupported_answer": 0.0
+                },
+                "retrieved_chunk_ids": [
+                  "3a0f51e5-6ab0-5c7e-bf39-f56e4ded0068",
+                  "64fe7874-fbec-5959-ba13-4f64683492ca",
+                  "14f9b670-bab7-50d2-b6ef-130f0023e21a"
+                ],
+                "retrieved_document_ids": [
+                  "demo-policy-research-2026",
+                  "demo-policy-talent-2025"
+                ]
+              },
+              "failure_reason": null,
+              "passed": true
+            },
+            {
+              "case_id": "demo-research-support",
+              "details": {
+                "evaluation_run_id": 1,
+                "metrics": {
+                  "answer_grounded": 1.0,
+                  "answer_point_coverage": 1.0,
+                  "chunk_hit": 1.0,
+                  "citation_accuracy": 0.5,
+                  "citation_completeness": 1.0,
+                  "document_citation_accuracy": 0.5,
+                  "document_citation_completeness": 1.0,
+                  "document_hit": 1.0,
+                  "evaluation_success": 1.0,
+                  "hallucination_rate": 0.0,
+                  "ndcg_at_10": 1.0,
+                  "recall_at_1": 1.0,
+                  "recall_at_10": 1.0,
+                  "recall_at_5": 1.0,
+                  "reciprocal_rank": 1.0,
+                  "refusal_correct": 1.0,
+                  "unsupported_answer": 0.0
+                },
+                "retrieved_chunk_ids": [
+                  "3a0f51e5-6ab0-5c7e-bf39-f56e4ded0068",
+                  "14f9b670-bab7-50d2-b6ef-130f0023e21a",
+                  "64fe7874-fbec-5959-ba13-4f64683492ca"
+                ],
+                "retrieved_document_ids": [
+                  "demo-policy-research-2026",
+                  "demo-policy-talent-2025"
+                ]
+              },
+              "failure_reason": null,
+              "passed": true
+            }
+          ],
+          "metadata": {
+            "applied_parameters": {
+              "chunking": {
+                "max_chars": 1200,
+                "min_chars": 160,
+                "overlap_chars": 120,
+                "target_chars": 800
+              },
+              "corpus_chunk_count": 3,
+              "corpus_document_count": 2,
+              "embedding_model": "deterministic-sha256-v1",
+              "metadata_filters": {},
+              "prompt_version": "v1",
+              "rerank_model": "deterministic-token-overlap-v1",
+              "retrieval": {
+                "bm25_top_k": 20,
+                "final_top_k": 5,
+                "rerank_top_k": 8,
+                "rrf_k": 60,
+                "score_threshold": 0.0,
+                "vector_top_k": 20
+              }
+            },
+            "artifacts": {
+              "chart_data": "/app/backend/.test-data/experiment-runs/4958aa06-b78d-4b1b-ab82-53650302cbef/evaluation-runs/1/b64dec8b84254792ac9240c01c1b35f3/chart_data.json",
+              "csv": "/app/backend/.test-data/experiment-runs/4958aa06-b78d-4b1b-ab82-53650302cbef/evaluation-runs/1/b64dec8b84254792ac9240c01c1b35f3/questions.csv",
+              "json": "/app/backend/.test-data/experiment-runs/4958aa06-b78d-4b1b-ab82-53650302cbef/evaluation-runs/1/b64dec8b84254792ac9240c01c1b35f3/evaluation.json",
+              "markdown": "/app/backend/.test-data/experiment-runs/4958aa06-b78d-4b1b-ab82-53650302cbef/evaluation-runs/1/b64dec8b84254792ac9240c01c1b35f3/report.md"
+            },
+            "dataset": "/app/data/evaluation/demo_benchmark.yaml",
+            "diagnostics": {
+              "hallucination_rate_lexical_proxy": 0.0
+            },
+            "evaluation_run_id": 1,
+            "evaluation_workspace": "/app/backend/.test-data/experiment-runs/4958aa06-b78d-4b1b-ab82-53650302cbef",
+            "variant_name": "chunk_800"
+          },
+          "metrics": {
+            "answer_point_coverage": 1.0,
+            "average_cost": 0.0,
+            "average_tokens": 0.0,
+            "chunk_hit_rate": 0.0,
+            "citation_accuracy": 0.5,
+            "citation_completeness": 1.0,
+            "document_hit_rate": 1.0,
+            "mrr": 1.0,
+            "ndcg_at_10": 1.0,
+            "p50_latency_ms": 2.0,
+            "p95_latency_ms": 2.0,
+            "recall_at_1": 1.0,
+            "recall_at_10": 1.0,
+            "recall_at_5": 1.0,
+            "refusal_accuracy": 1.0
+          }
+        },
+        "candidate_failures": [],
+        "comparisons": [
+          {
+            "baseline": 1.0,
+            "candidate": 1.0,
+            "delta": 0.0,
+            "name": "answer_point_coverage",
+            "regression": false
+          },
+          {
+            "baseline": 0.0,
+            "candidate": 0.0,
+            "delta": 0.0,
+            "name": "average_cost",
+            "regression": false
+          },
+          {
+            "baseline": 0.0,
+            "candidate": 0.0,
+            "delta": 0.0,
+            "name": "average_tokens",
+            "regression": false
+          },
+          {
+            "baseline": 0.0,
+            "candidate": 0.0,
+            "delta": 0.0,
+            "name": "chunk_hit_rate",
+            "regression": false
+          },
+          {
+            "baseline": 0.5,
+            "candidate": 0.5,
+            "delta": 0.0,
+            "name": "citation_accuracy",
+            "regression": false
+          },
+          {
+            "baseline": 1.0,
+            "candidate": 1.0,
+            "delta": 0.0,
+            "name": "citation_completeness",
+            "regression": false
+          },
+          {
+            "baseline": 1.0,
+            "candidate": 1.0,
+            "delta": 0.0,
+            "name": "document_hit_rate",
+            "regression": false
+          },
+          {
+            "baseline": 1.0,
+            "candidate": 1.0,
+            "delta": 0.0,
+            "name": "mrr",
+            "regression": false
+          },
+          {
+            "baseline": 1.0,
+            "candidate": 1.0,
+            "delta": 0.0,
+            "name": "ndcg_at_10",
+            "regression": false
+          },
+          {
+            "baseline": 6.0,
+            "candidate": 2.0,
+            "delta": -4.0,
+            "name": "p50_latency_ms",
+            "regression": false
+          },
+          {
+            "baseline": 9.0,
+            "candidate": 2.0,
+            "delta": -7.0,
+            "name": "p95_latency_ms",
+            "regression": false
+          },
+          {
+            "baseline": 1.0,
+            "candidate": 1.0,
+            "delta": 0.0,
+            "name": "recall_at_1",
+            "regression": false
+          },
+          {
+            "baseline": 1.0,
+            "candidate": 1.0,
+            "delta": 0.0,
+            "name": "recall_at_10",
+            "regression": false
+          },
+          {
+            "baseline": 1.0,
+            "candidate": 1.0,
+            "delta": 0.0,
+            "name": "recall_at_5",
+            "regression": false
+          },
+          {
+            "baseline": 1.0,
+            "candidate": 1.0,
+            "delta": 0.0,
+            "name": "refusal_accuracy",
+            "regression": false
+          }
+        ],
+        "config": {
+          "baseline": {
+            "name": "chunk_600",
+            "parameters": {
+              "chunking": {
+                "max_chars": 900,
+                "min_chars": 160,
+                "overlap_chars": 100,
+                "target_chars": 600
+              }
+            }
+          },
+          "candidate": {
+            "name": "chunk_800",
+            "parameters": {
+              "chunking": {
+                "max_chars": 1200,
+                "min_chars": 160,
+                "overlap_chars": 120,
+                "target_chars": 800
+              }
+            }
+          },
+          "dataset": "data/evaluation/demo_benchmark.yaml",
+          "experiment_type": "chunking",
+          "lower_is_better": [
+            "p50_latency_ms",
+            "p95_latency_ms",
+            "average_cost",
+            "hallucination_rate"
+          ],
+          "name": "chunk_600_vs_800",
+          "output_directory": "data/experiments/runs/chunk_600_vs_800",
+          "regression_tolerance": 0.0,
+          "runner": "app.experiments.demo:DemoDatasetExperimentRunner",
+          "schema_version": 1
+        },
+        "finished_at": "2026-12-26T06:41:02.995836Z",
+        "has_regression": false,
+        "started_at": "2026-12-26T06:41:01.845780Z"
+      },
+      "fixed": {
+        "data/evaluation/v2/policy_intelligence/pi2_semantic_codex_a.jsonl": {
+          "cases": 72,
+          "correct_decision": 36,
+          "evidence_errors": 0,
+          "note_errors": 0,
+          "order_dependent": 0,
+          "over_abstention": 0,
+          "passed": 72,
+          "safe_abstention": 36,
+          "unknown": 36,
+          "wrong_decision": 0
+        },
+        "data/evaluation/v2/policy_intelligence/pi2_semantic_codex_b.jsonl": {
+          "cases": 72,
+          "correct_decision": 36,
+          "evidence_errors": 0,
+          "note_errors": 0,
+          "order_dependent": 0,
+          "over_abstention": 0,
+          "passed": 72,
+          "safe_abstention": 36,
+          "unknown": 36,
+          "wrong_decision": 0
+        },
+        "data/evaluation/v2/policy_intelligence/pi2_semantic_dev_r2.jsonl": {
+          "cases": 32,
+          "correct_decision": 12,
+          "evidence_errors": 0,
+          "note_errors": 0,
+          "order_dependent": 0,
+          "over_abstention": 0,
+          "passed": 32,
+          "safe_abstention": 20,
+          "unknown": 20,
+          "wrong_decision": 0
+        },
+        "data/evaluation/v2/policy_intelligence/pi2_semantic_dev_r3.jsonl": {
+          "cases": 73,
+          "correct_decision": 50,
+          "evidence_errors": 0,
+          "note_errors": 0,
+          "order_dependent": 0,
+          "over_abstention": 0,
+          "passed": 73,
+          "safe_abstention": 23,
+          "unknown": 23,
+          "wrong_decision": 0
+        },
+        "data/evaluation/v2/policy_intelligence/pi2_semantic_dev_r4.jsonl": {
+          "cases": 40,
+          "correct_decision": 16,
+          "evidence_errors": 0,
+          "note_errors": 0,
+          "order_dependent": 0,
+          "over_abstention": 0,
+          "passed": 40,
+          "safe_abstention": 24,
+          "unknown": 24,
+          "wrong_decision": 0
+        },
+        "data/evaluation/v2/policy_intelligence/pi2_semantic_dev_v1.jsonl": {
+          "cases": 107,
+          "correct_decision": 63,
+          "evidence_errors": 0,
+          "note_errors": 0,
+          "order_dependent": 0,
+          "over_abstention": 0,
+          "passed": 107,
+          "safe_abstention": 44,
+          "unknown": 44,
+          "wrong_decision": 0
+        }
+      }
+    },
+    "run-2": {
+      "experiment": {
+        "baseline": {
+          "cases": [
+            {
+              "case_id": "demo-application-requirements",
+              "details": {
+                "evaluation_run_id": 1,
+                "metrics": {
+                  "answer_grounded": 1.0,
+                  "answer_point_coverage": 1.0,
+                  "chunk_hit": 1.0,
+                  "citation_accuracy": 0.5,
+                  "citation_completeness": 1.0,
+                  "document_citation_accuracy": 0.5,
+                  "document_citation_completeness": 1.0,
+                  "document_hit": 1.0,
+                  "evaluation_success": 1.0,
+                  "hallucination_rate": 0.0,
+                  "ndcg_at_10": 1.0,
+                  "recall_at_1": 1.0,
+                  "recall_at_10": 1.0,
+                  "recall_at_5": 1.0,
+                  "reciprocal_rank": 1.0,
+                  "refusal_correct": 1.0,
+                  "unsupported_answer": 0.0
+                },
+                "retrieved_chunk_ids": [
+                  "78667071-ed6c-51c2-b3d5-a8dfcdfbca3f",
+                  "b68c0b85-60f4-5788-bd9a-154833f1dafd",
+                  "76e07605-f542-57c2-ba18-a431e6a2110d"
+                ],
+                "retrieved_document_ids": [
+                  "demo-policy-research-2026",
+                  "demo-policy-talent-2025"
+                ]
+              },
+              "failure_reason": null,
+              "passed": true
+            },
+            {
+              "case_id": "demo-refusal",
+              "details": {
+                "evaluation_run_id": 1,
+                "metrics": {
+                  "answer_grounded": 0.0,
+                  "answer_point_coverage": 1.0,
+                  "chunk_hit": 1.0,
+                  "citation_accuracy": 0.0,
+                  "citation_completeness": 0.0,
+                  "document_citation_accuracy": 0.0,
+                  "document_citation_completeness": 0.0,
+                  "document_hit": 1.0,
+                  "evaluation_success": 1.0,
+                  "hallucination_rate": 0.0,
+                  "ndcg_at_10": 1.0,
+                  "recall_at_1": 1.0,
+                  "recall_at_10": 1.0,
+                  "recall_at_5": 1.0,
+                  "reciprocal_rank": 1.0,
+                  "refusal_correct": 1.0,
+                  "unsupported_answer": 0.0
+                },
+                "retrieved_chunk_ids": [
+                  "b68c0b85-60f4-5788-bd9a-154833f1dafd",
+                  "78667071-ed6c-51c2-b3d5-a8dfcdfbca3f",
+                  "76e07605-f542-57c2-ba18-a431e6a2110d"
+                ],
+                "retrieved_document_ids": [
+                  "demo-policy-research-2026",
+                  "demo-policy-talent-2025"
+                ]
+              },
+              "failure_reason": null,
+              "passed": true
+            },
+            {
+              "case_id": "demo-research-support",
+              "details": {
+                "evaluation_run_id": 1,
+                "metrics": {
+                  "answer_grounded": 1.0,
+                  "answer_point_coverage": 1.0,
+                  "chunk_hit": 1.0,
+                  "citation_accuracy": 0.5,
+                  "citation_completeness": 1.0,
+                  "document_citation_accuracy": 0.5,
+                  "document_citation_completeness": 1.0,
+                  "document_hit": 1.0,
+                  "evaluation_success": 1.0,
+                  "hallucination_rate": 0.0,
+                  "ndcg_at_10": 1.0,
+                  "recall_at_1": 1.0,
+                  "recall_at_10": 1.0,
+                  "recall_at_5": 1.0,
+                  "reciprocal_rank": 1.0,
+                  "refusal_correct": 1.0,
+                  "unsupported_answer": 0.0
+                },
+                "retrieved_chunk_ids": [
+                  "b68c0b85-60f4-5788-bd9a-154833f1dafd",
+                  "76e07605-f542-57c2-ba18-a431e6a2110d",
+                  "78667071-ed6c-51c2-b3d5-a8dfcdfbca3f"
+                ],
+                "retrieved_document_ids": [
+                  "demo-policy-research-2026",
+                  "demo-policy-talent-2025"
+                ]
+              },
+              "failure_reason": null,
+              "passed": true
+            }
+          ],
+          "metadata": {
+            "applied_parameters": {
+              "chunking": {
+                "max_chars": 900,
+                "min_chars": 160,
+                "overlap_chars": 100,
+                "target_chars": 600
+              },
+              "corpus_chunk_count": 3,
+              "corpus_document_count": 2,
+              "embedding_model": "deterministic-sha256-v1",
+              "metadata_filters": {},
+              "prompt_version": "v1",
+              "rerank_model": "deterministic-token-overlap-v1",
+              "retrieval": {
+                "bm25_top_k": 20,
+                "final_top_k": 5,
+                "rerank_top_k": 8,
+                "rrf_k": 60,
+                "score_threshold": 0.0,
+                "vector_top_k": 20
+              }
+            },
+            "artifacts": {
+              "chart_data": "/app/backend/.test-data/experiment-runs/f67135f7-125d-4675-be92-1ad0e1489fb3/evaluation-runs/1/3d2c3abbb9bb4e52baf22fdad3f5c167/chart_data.json",
+              "csv": "/app/backend/.test-data/experiment-runs/f67135f7-125d-4675-be92-1ad0e1489fb3/evaluation-runs/1/3d2c3abbb9bb4e52baf22fdad3f5c167/questions.csv",
+              "json": "/app/backend/.test-data/experiment-runs/f67135f7-125d-4675-be92-1ad0e1489fb3/evaluation-runs/1/3d2c3abbb9bb4e52baf22fdad3f5c167/evaluation.json",
+              "markdown": "/app/backend/.test-data/experiment-runs/f67135f7-125d-4675-be92-1ad0e1489fb3/evaluation-runs/1/3d2c3abbb9bb4e52baf22fdad3f5c167/report.md"
+            },
+            "dataset": "/app/data/evaluation/demo_benchmark.yaml",
+            "diagnostics": {
+              "hallucination_rate_lexical_proxy": 0.0
+            },
+            "evaluation_run_id": 1,
+            "evaluation_workspace": "/app/backend/.test-data/experiment-runs/f67135f7-125d-4675-be92-1ad0e1489fb3",
+            "variant_name": "chunk_600"
+          },
+          "metrics": {
+            "answer_point_coverage": 1.0,
+            "average_cost": 0.0,
+            "average_tokens": 0.0,
+            "chunk_hit_rate": 0.0,
+            "citation_accuracy": 0.5,
+            "citation_completeness": 1.0,
+            "document_hit_rate": 1.0,
+            "mrr": 1.0,
+            "ndcg_at_10": 1.0,
+            "p50_latency_ms": 1.0,
+            "p95_latency_ms": 5.0,
+            "recall_at_1": 1.0,
+            "recall_at_10": 1.0,
+            "recall_at_5": 1.0,
+            "refusal_accuracy": 1.0
+          }
+        },
+        "candidate": {
+          "cases": [
+            {
+              "case_id": "demo-application-requirements",
+              "details": {
+                "evaluation_run_id": 1,
+                "metrics": {
+                  "answer_grounded": 1.0,
+                  "answer_point_coverage": 1.0,
+                  "chunk_hit": 1.0,
+                  "citation_accuracy": 0.5,
+                  "citation_completeness": 1.0,
+                  "document_citation_accuracy": 0.5,
+                  "document_citation_completeness": 1.0,
+                  "document_hit": 1.0,
+                  "evaluation_success": 1.0,
+                  "hallucination_rate": 0.0,
+                  "ndcg_at_10": 1.0,
+                  "recall_at_1": 1.0,
+                  "recall_at_10": 1.0,
+                  "recall_at_5": 1.0,
+                  "reciprocal_rank": 1.0,
+                  "refusal_correct": 1.0,
+                  "unsupported_answer": 0.0
+                },
+                "retrieved_chunk_ids": [
+                  "64fe7874-fbec-5959-ba13-4f64683492ca",
+                  "3a0f51e5-6ab0-5c7e-bf39-f56e4ded0068",
+                  "14f9b670-bab7-50d2-b6ef-130f0023e21a"
+                ],
+                "retrieved_document_ids": [
+                  "demo-policy-research-2026",
+                  "demo-policy-talent-2025"
+                ]
+              },
+              "failure_reason": null,
+              "passed": true
+            },
+            {
+              "case_id": "demo-refusal",
+              "details": {
+                "evaluation_run_id": 1,
+                "metrics": {
+                  "answer_grounded": 0.0,
+                  "answer_point_coverage": 1.0,
+                  "chunk_hit": 1.0,
+                  "citation_accuracy": 0.0,
+                  "citation_completeness": 0.0,
+                  "document_citation_accuracy": 0.0,
+                  "document_citation_completeness": 0.0,
+                  "document_hit": 1.0,
+                  "evaluation_success": 1.0,
+                  "hallucination_rate": 0.0,
+                  "ndcg_at_10": 1.0,
+                  "recall_at_1": 1.0,
+                  "recall_at_10": 1.0,
+                  "recall_at_5": 1.0,
+                  "reciprocal_rank": 1.0,
+                  "refusal_correct": 1.0,
+                  "unsupported_answer": 0.0
+                },
+                "retrieved_chunk_ids": [
+                  "3a0f51e5-6ab0-5c7e-bf39-f56e4ded0068",
+                  "64fe7874-fbec-5959-ba13-4f64683492ca",
+                  "14f9b670-bab7-50d2-b6ef-130f0023e21a"
+                ],
+                "retrieved_document_ids": [
+                  "demo-policy-research-2026",
+                  "demo-policy-talent-2025"
+                ]
+              },
+              "failure_reason": null,
+              "passed": true
+            },
+            {
+              "case_id": "demo-research-support",
+              "details": {
+                "evaluation_run_id": 1,
+                "metrics": {
+                  "answer_grounded": 1.0,
+                  "answer_point_coverage": 1.0,
+                  "chunk_hit": 1.0,
+                  "citation_accuracy": 0.5,
+                  "citation_completeness": 1.0,
+                  "document_citation_accuracy": 0.5,
+                  "document_citation_completeness": 1.0,
+                  "document_hit": 1.0,
+                  "evaluation_success": 1.0,
+                  "hallucination_rate": 0.0,
+                  "ndcg_at_10": 1.0,
+                  "recall_at_1": 1.0,
+                  "recall_at_10": 1.0,
+                  "recall_at_5": 1.0,
+                  "reciprocal_rank": 1.0,
+                  "refusal_correct": 1.0,
+                  "unsupported_answer": 0.0
+                },
+                "retrieved_chunk_ids": [
+                  "3a0f51e5-6ab0-5c7e-bf39-f56e4ded0068",
+                  "14f9b670-bab7-50d2-b6ef-130f0023e21a",
+                  "64fe7874-fbec-5959-ba13-4f64683492ca"
+                ],
+                "retrieved_document_ids": [
+                  "demo-policy-research-2026",
+                  "demo-policy-talent-2025"
+                ]
+              },
+              "failure_reason": null,
+              "passed": true
+            }
+          ],
+          "metadata": {
+            "applied_parameters": {
+              "chunking": {
+                "max_chars": 1200,
+                "min_chars": 160,
+                "overlap_chars": 120,
+                "target_chars": 800
+              },
+              "corpus_chunk_count": 3,
+              "corpus_document_count": 2,
+              "embedding_model": "deterministic-sha256-v1",
+              "metadata_filters": {},
+              "prompt_version": "v1",
+              "rerank_model": "deterministic-token-overlap-v1",
+              "retrieval": {
+                "bm25_top_k": 20,
+                "final_top_k": 5,
+                "rerank_top_k": 8,
+                "rrf_k": 60,
+                "score_threshold": 0.0,
+                "vector_top_k": 20
+              }
+            },
+            "artifacts": {
+              "chart_data": "/app/backend/.test-data/experiment-runs/f2c983c4-4908-482e-9540-8456d9d579f6/evaluation-runs/1/9984f0956bb745c1ae4836363b24b393/chart_data.json",
+              "csv": "/app/backend/.test-data/experiment-runs/f2c983c4-4908-482e-9540-8456d9d579f6/evaluation-runs/1/9984f0956bb745c1ae4836363b24b393/questions.csv",
+              "json": "/app/backend/.test-data/experiment-runs/f2c983c4-4908-482e-9540-8456d9d579f6/evaluation-runs/1/9984f0956bb745c1ae4836363b24b393/evaluation.json",
+              "markdown": "/app/backend/.test-data/experiment-runs/f2c983c4-4908-482e-9540-8456d9d579f6/evaluation-runs/1/9984f0956bb745c1ae4836363b24b393/report.md"
+            },
+            "dataset": "/app/data/evaluation/demo_benchmark.yaml",
+            "diagnostics": {
+              "hallucination_rate_lexical_proxy": 0.0
+            },
+            "evaluation_run_id": 1,
+            "evaluation_workspace": "/app/backend/.test-data/experiment-runs/f2c983c4-4908-482e-9540-8456d9d579f6",
+            "variant_name": "chunk_800"
+          },
+          "metrics": {
+            "answer_point_coverage": 1.0,
+            "average_cost": 0.0,
+            "average_tokens": 0.0,
+            "chunk_hit_rate": 0.0,
+            "citation_accuracy": 0.5,
+            "citation_completeness": 1.0,
+            "document_hit_rate": 1.0,
+            "mrr": 1.0,
+            "ndcg_at_10": 1.0,
+            "p50_latency_ms": 2.0,
+            "p95_latency_ms": 2.0,
+            "recall_at_1": 1.0,
+            "recall_at_10": 1.0,
+            "recall_at_5": 1.0,
+            "refusal_accuracy": 1.0
+          }
+        },
+        "candidate_failures": [],
+        "comparisons": [
+          {
+            "baseline": 1.0,
+            "candidate": 1.0,
+            "delta": 0.0,
+            "name": "answer_point_coverage",
+            "regression": false
+          },
+          {
+            "baseline": 0.0,
+            "candidate": 0.0,
+            "delta": 0.0,
+            "name": "average_cost",
+            "regression": false
+          },
+          {
+            "baseline": 0.0,
+            "candidate": 0.0,
+            "delta": 0.0,
+            "name": "average_tokens",
+            "regression": false
+          },
+          {
+            "baseline": 0.0,
+            "candidate": 0.0,
+            "delta": 0.0,
+            "name": "chunk_hit_rate",
+            "regression": false
+          },
+          {
+            "baseline": 0.5,
+            "candidate": 0.5,
+            "delta": 0.0,
+            "name": "citation_accuracy",
+            "regression": false
+          },
+          {
+            "baseline": 1.0,
+            "candidate": 1.0,
+            "delta": 0.0,
+            "name": "citation_completeness",
+            "regression": false
+          },
+          {
+            "baseline": 1.0,
+            "candidate": 1.0,
+            "delta": 0.0,
+            "name": "document_hit_rate",
+            "regression": false
+          },
+          {
+            "baseline": 1.0,
+            "candidate": 1.0,
+            "delta": 0.0,
+            "name": "mrr",
+            "regression": false
+          },
+          {
+            "baseline": 1.0,
+            "candidate": 1.0,
+            "delta": 0.0,
+            "name": "ndcg_at_10",
+            "regression": false
+          },
+          {
+            "baseline": 1.0,
+            "candidate": 2.0,
+            "delta": 1.0,
+            "name": "p50_latency_ms",
+            "regression": true
+          },
+          {
+            "baseline": 5.0,
+            "candidate": 2.0,
+            "delta": -3.0,
+            "name": "p95_latency_ms",
+            "regression": false
+          },
+          {
+            "baseline": 1.0,
+            "candidate": 1.0,
+            "delta": 0.0,
+            "name": "recall_at_1",
+            "regression": false
+          },
+          {
+            "baseline": 1.0,
+            "candidate": 1.0,
+            "delta": 0.0,
+            "name": "recall_at_10",
+            "regression": false
+          },
+          {
+            "baseline": 1.0,
+            "candidate": 1.0,
+            "delta": 0.0,
+            "name": "recall_at_5",
+            "regression": false
+          },
+          {
+            "baseline": 1.0,
+            "candidate": 1.0,
+            "delta": 0.0,
+            "name": "refusal_accuracy",
+            "regression": false
+          }
+        ],
+        "config": {
+          "baseline": {
+            "name": "chunk_600",
+            "parameters": {
+              "chunking": {
+                "max_chars": 900,
+                "min_chars": 160,
+                "overlap_chars": 100,
+                "target_chars": 600
+              }
+            }
+          },
+          "candidate": {
+            "name": "chunk_800",
+            "parameters": {
+              "chunking": {
+                "max_chars": 1200,
+                "min_chars": 160,
+                "overlap_chars": 120,
+                "target_chars": 800
+              }
+            }
+          },
+          "dataset": "data/evaluation/demo_benchmark.yaml",
+          "experiment_type": "chunking",
+          "lower_is_better": [
+            "p50_latency_ms",
+            "p95_latency_ms",
+            "average_cost",
+            "hallucination_rate"
+          ],
+          "name": "chunk_600_vs_800",
+          "output_directory": "data/experiments/runs/chunk_600_vs_800",
+          "regression_tolerance": 0.0,
+          "runner": "app.experiments.demo:DemoDatasetExperimentRunner",
+          "schema_version": 1
+        },
+        "finished_at": "2026-12-26T06:41:20.573847Z",
+        "has_regression": true,
+        "started_at": "2026-12-26T06:41:19.965055Z"
+      },
+      "fixed": {
+        "data/evaluation/v2/policy_intelligence/pi2_semantic_codex_a.jsonl": {
+          "cases": 72,
+          "correct_decision": 36,
+          "evidence_errors": 0,
+          "note_errors": 0,
+          "order_dependent": 0,
+          "over_abstention": 0,
+          "passed": 72,
+          "safe_abstention": 36,
+          "unknown": 36,
+          "wrong_decision": 0
+        },
+        "data/evaluation/v2/policy_intelligence/pi2_semantic_codex_b.jsonl": {
+          "cases": 72,
+          "correct_decision": 36,
+          "evidence_errors": 0,
+          "note_errors": 0,
+          "order_dependent": 0,
+          "over_abstention": 0,
+          "passed": 72,
+          "safe_abstention": 36,
+          "unknown": 36,
+          "wrong_decision": 0
+        },
+        "data/evaluation/v2/policy_intelligence/pi2_semantic_dev_r2.jsonl": {
+          "cases": 32,
+          "correct_decision": 12,
+          "evidence_errors": 0,
+          "note_errors": 0,
+          "order_dependent": 0,
+          "over_abstention": 0,
+          "passed": 32,
+          "safe_abstention": 20,
+          "unknown": 20,
+          "wrong_decision": 0
+        },
+        "data/evaluation/v2/policy_intelligence/pi2_semantic_dev_r3.jsonl": {
+          "cases": 73,
+          "correct_decision": 50,
+          "evidence_errors": 0,
+          "note_errors": 0,
+          "order_dependent": 0,
+          "over_abstention": 0,
+          "passed": 73,
+          "safe_abstention": 23,
+          "unknown": 23,
+          "wrong_decision": 0
+        },
+        "data/evaluation/v2/policy_intelligence/pi2_semantic_dev_r4.jsonl": {
+          "cases": 40,
+          "correct_decision": 16,
+          "evidence_errors": 0,
+          "note_errors": 0,
+          "order_dependent": 0,
+          "over_abstention": 0,
+          "passed": 40,
+          "safe_abstention": 24,
+          "unknown": 24,
+          "wrong_decision": 0
+        },
+        "data/evaluation/v2/policy_intelligence/pi2_semantic_dev_v1.jsonl": {
+          "cases": 107,
+          "correct_decision": 63,
+          "evidence_errors": 0,
+          "note_errors": 0,
+          "order_dependent": 0,
+          "over_abstention": 0,
+          "passed": 107,
+          "safe_abstention": 44,
+          "unknown": 44,
+          "wrong_decision": 0
+        }
+      }
+    }
+  },
+  "replay": {
+    "manifest": {
+      "config_hash": "c586523e51cad241a362fed1199847f792a5bb4e080a93cb50c326ede66c706d",
+      "configuration": {
+        "config_files": {
+          "config/chunking.yaml": "6c2ff7f8c0c0eb59c9f2008ac100e1cd77a988636d1c3b6cfc7cba1813662949",
+          "config/filters.yaml": "0c8db47e79abc35d83771129a19c2538e727b5f3bf6e326f4844208f2f753331",
+          "config/prompts/document_review_v1.txt": "8427d96c107680535cf60485a7c2af45218f6b2fb7428d22c3f9e9b306eb518f",
+          "config/prompts/grounded_answer_v1.txt": "b8e9d35f01f5cbc1314738d1a99250e90cd5118f27765e243008a3212706b35f",
+          "config/prompts/grounded_answer_v2_untrusted.txt": "03d148976fd67a3b15d03aeef786c8f38013aa7fb7cbc571bbe2bf8006ab9f46",
+          "config/sites.yaml": "3c03d0dcbe1bd47bf765e6573224b0855978e70b125b5939ab97f2de0914060b"
+        },
+        "experiment": "schema_version: 1\nname: chunk_600_vs_800\nexperiment_type: chunking\ndataset: data/evaluation/demo_benchmark.yaml\noutput_directory: data/experiments/runs/chunk_600_vs_800\nrunner: app.experiments.demo:DemoDatasetExperimentRunner\nregression_tolerance: 0.0\nlower_is_better:\n  - p50_latency_ms\n  - p95_latency_ms\n  - average_cost\n  - hallucination_rate\nbaseline:\n  name: chunk_600\n  parameters:\n    chunking:\n      target_chars: 600\n      min_chars: 160\n      max_chars: 900\n      overlap_chars: 100\ncandidate:\n  name: chunk_800\n  parameters:\n    chunking:\n      target_chars: 800\n      min_chars: 160\n      max_chars: 1200\n      overlap_chars: 120\n",
+        "settings": {
+          "answer_provider": "extractive",
+          "answer_shadow_verifiers": "[]",
+          "embedding_cache_provider": "memory",
+          "embedding_provider": "deterministic",
+          "environment": "test",
+          "rerank_provider": "deterministic",
+          "untrusted_content_mode": "off",
+          "vector_store_provider": "memory"
+        }
+      },
+      "corpus_generation": "06d258901c7097398cf9de8738ecb718f6ed6d5f13d25bbe7b565cf21ad3d440",
+      "image": "sha256:ffb7f0d605dbb81ebd1fb33fe79602b8b9f3772323ddb2526b52e901534b8da5",
+      "latency_ms": [
+        {
+          "baseline": [
+            5.0,
+            6.0
+          ],
+          "candidate": [
+            1.0,
+            1.0
+          ]
+        },
+        {
+          "baseline": [
+            2.0,
+            7.0
+          ],
+          "candidate": [
+            2.0,
+            3.0
+          ]
+        }
+      ],
+      "regression_flags": [
+        false,
+        false
+      ],
+      "result_hash": "7d6edf59f74559d442e14ed006243aec4d4b5fa1832cea1c3fd39cddeb97662c",
+      "revision": "fab6325940570ae47ec3043e5a374ef3f6147010",
+      "runner_sha256": "eb88e324f7acf62f28293dddfa3dafa3d9fa1f56dacb9cc70f914f9f605b56eb",
+      "source_hash": "85082aa646a538810e049203222016a03c2d7d66d9fcc577c449795b7bd2950b"
+    },
+    "run-1": {
+      "experiment": {
+        "baseline": {
+          "cases": [
+            {
+              "case_id": "demo-application-requirements",
+              "details": {
+                "evaluation_run_id": 1,
+                "metrics": {
+                  "answer_grounded": 1.0,
+                  "answer_point_coverage": 1.0,
+                  "chunk_hit": 1.0,
+                  "citation_accuracy": 0.5,
+                  "citation_completeness": 1.0,
+                  "document_citation_accuracy": 0.5,
+                  "document_citation_completeness": 1.0,
+                  "document_hit": 1.0,
+                  "evaluation_success": 1.0,
+                  "hallucination_rate": 0.0,
+                  "ndcg_at_10": 1.0,
+                  "recall_at_1": 1.0,
+                  "recall_at_10": 1.0,
+                  "recall_at_5": 1.0,
+                  "reciprocal_rank": 1.0,
+                  "refusal_correct": 1.0,
+                  "unsupported_answer": 0.0
+                },
+                "retrieved_chunk_ids": [
+                  "78667071-ed6c-51c2-b3d5-a8dfcdfbca3f",
+                  "b68c0b85-60f4-5788-bd9a-154833f1dafd",
+                  "76e07605-f542-57c2-ba18-a431e6a2110d"
+                ],
+                "retrieved_document_ids": [
+                  "demo-policy-research-2026",
+                  "demo-policy-talent-2025"
+                ]
+              },
+              "failure_reason": null,
+              "passed": true
+            },
+            {
+              "case_id": "demo-refusal",
+              "details": {
+                "evaluation_run_id": 1,
+                "metrics": {
+                  "answer_grounded": 0.0,
+                  "answer_point_coverage": 1.0,
+                  "chunk_hit": 1.0,
+                  "citation_accuracy": 0.0,
+                  "citation_completeness": 0.0,
+                  "document_citation_accuracy": 0.0,
+                  "document_citation_completeness": 0.0,
+                  "document_hit": 1.0,
+                  "evaluation_success": 1.0,
+                  "hallucination_rate": 0.0,
+                  "ndcg_at_10": 1.0,
+                  "recall_at_1": 1.0,
+                  "recall_at_10": 1.0,
+                  "recall_at_5": 1.0,
+                  "reciprocal_rank": 1.0,
+                  "refusal_correct": 1.0,
+                  "unsupported_answer": 0.0
+                },
+                "retrieved_chunk_ids": [
+                  "b68c0b85-60f4-5788-bd9a-154833f1dafd",
+                  "78667071-ed6c-51c2-b3d5-a8dfcdfbca3f",
+                  "76e07605-f542-57c2-ba18-a431e6a2110d"
+                ],
+                "retrieved_document_ids": [
+                  "demo-policy-research-2026",
+                  "demo-policy-talent-2025"
+                ]
+              },
+              "failure_reason": null,
+              "passed": true
+            },
+            {
+              "case_id": "demo-research-support",
+              "details": {
+                "evaluation_run_id": 1,
+                "metrics": {
+                  "answer_grounded": 1.0,
+                  "answer_point_coverage": 1.0,
+                  "chunk_hit": 1.0,
+                  "citation_accuracy": 0.5,
+                  "citation_completeness": 1.0,
+                  "document_citation_accuracy": 0.5,
+                  "document_citation_completeness": 1.0,
+                  "document_hit": 1.0,
+                  "evaluation_success": 1.0,
+                  "hallucination_rate": 0.0,
+                  "ndcg_at_10": 1.0,
+                  "recall_at_1": 1.0,
+                  "recall_at_10": 1.0,
+                  "recall_at_5": 1.0,
+                  "reciprocal_rank": 1.0,
+                  "refusal_correct": 1.0,
+                  "unsupported_answer": 0.0
+                },
+                "retrieved_chunk_ids": [
+                  "b68c0b85-60f4-5788-bd9a-154833f1dafd",
+                  "76e07605-f542-57c2-ba18-a431e6a2110d",
+                  "78667071-ed6c-51c2-b3d5-a8dfcdfbca3f"
+                ],
+                "retrieved_document_ids": [
+                  "demo-policy-research-2026",
+                  "demo-policy-talent-2025"
+                ]
+              },
+              "failure_reason": null,
+              "passed": true
+            }
+          ],
+          "metadata": {
+            "applied_parameters": {
+              "chunking": {
+                "max_chars": 900,
+                "min_chars": 160,
+                "overlap_chars": 100,
+                "target_chars": 600
+              },
+              "corpus_chunk_count": 3,
+              "corpus_document_count": 2,
+              "embedding_model": "deterministic-sha256-v1",
+              "metadata_filters": {},
+              "prompt_version": "v1",
+              "rerank_model": "deterministic-token-overlap-v1",
+              "retrieval": {
+                "bm25_top_k": 20,
+                "final_top_k": 5,
+                "rerank_top_k": 8,
+                "rrf_k": 60,
+                "score_threshold": 0.0,
+                "vector_top_k": 20
+              }
+            },
+            "artifacts": {
+              "chart_data": "/app/backend/.test-data/experiment-runs/b347cd08-a25a-4380-9b5b-4bee4be19bcd/evaluation-runs/1/e611bd86b0b64bc6b5d7a43a27830b24/chart_data.json",
+              "csv": "/app/backend/.test-data/experiment-runs/b347cd08-a25a-4380-9b5b-4bee4be19bcd/evaluation-runs/1/e611bd86b0b64bc6b5d7a43a27830b24/questions.csv",
+              "json": "/app/backend/.test-data/experiment-runs/b347cd08-a25a-4380-9b5b-4bee4be19bcd/evaluation-runs/1/e611bd86b0b64bc6b5d7a43a27830b24/evaluation.json",
+              "markdown": "/app/backend/.test-data/experiment-runs/b347cd08-a25a-4380-9b5b-4bee4be19bcd/evaluation-runs/1/e611bd86b0b64bc6b5d7a43a27830b24/report.md"
+            },
+            "dataset": "/app/data/evaluation/demo_benchmark.yaml",
+            "diagnostics": {
+              "hallucination_rate_lexical_proxy": 0.0
+            },
+            "evaluation_run_id": 1,
+            "evaluation_workspace": "/app/backend/.test-data/experiment-runs/b347cd08-a25a-4380-9b5b-4bee4be19bcd",
+            "variant_name": "chunk_600"
+          },
+          "metrics": {
+            "answer_point_coverage": 1.0,
+            "average_cost": 0.0,
+            "average_tokens": 0.0,
+            "chunk_hit_rate": 0.0,
+            "citation_accuracy": 0.5,
+            "citation_completeness": 1.0,
+            "document_hit_rate": 1.0,
+            "mrr": 1.0,
+            "ndcg_at_10": 1.0,
+            "p50_latency_ms": 5.0,
+            "p95_latency_ms": 6.0,
+            "recall_at_1": 1.0,
+            "recall_at_10": 1.0,
+            "recall_at_5": 1.0,
+            "refusal_accuracy": 1.0
+          }
+        },
+        "candidate": {
+          "cases": [
+            {
+              "case_id": "demo-application-requirements",
+              "details": {
+                "evaluation_run_id": 1,
+                "metrics": {
+                  "answer_grounded": 1.0,
+                  "answer_point_coverage": 1.0,
+                  "chunk_hit": 1.0,
+                  "citation_accuracy": 0.5,
+                  "citation_completeness": 1.0,
+                  "document_citation_accuracy": 0.5,
+                  "document_citation_completeness": 1.0,
+                  "document_hit": 1.0,
+                  "evaluation_success": 1.0,
+                  "hallucination_rate": 0.0,
+                  "ndcg_at_10": 1.0,
+                  "recall_at_1": 1.0,
+                  "recall_at_10": 1.0,
+                  "recall_at_5": 1.0,
+                  "reciprocal_rank": 1.0,
+                  "refusal_correct": 1.0,
+                  "unsupported_answer": 0.0
+                },
+                "retrieved_chunk_ids": [
+                  "64fe7874-fbec-5959-ba13-4f64683492ca",
+                  "3a0f51e5-6ab0-5c7e-bf39-f56e4ded0068",
+                  "14f9b670-bab7-50d2-b6ef-130f0023e21a"
+                ],
+                "retrieved_document_ids": [
+                  "demo-policy-research-2026",
+                  "demo-policy-talent-2025"
+                ]
+              },
+              "failure_reason": null,
+              "passed": true
+            },
+            {
+              "case_id": "demo-refusal",
+              "details": {
+                "evaluation_run_id": 1,
+                "metrics": {
+                  "answer_grounded": 0.0,
+                  "answer_point_coverage": 1.0,
+                  "chunk_hit": 1.0,
+                  "citation_accuracy": 0.0,
+                  "citation_completeness": 0.0,
+                  "document_citation_accuracy": 0.0,
+                  "document_citation_completeness": 0.0,
+                  "document_hit": 1.0,
+                  "evaluation_success": 1.0,
+                  "hallucination_rate": 0.0,
+                  "ndcg_at_10": 1.0,
+                  "recall_at_1": 1.0,
+                  "recall_at_10": 1.0,
+                  "recall_at_5": 1.0,
+                  "reciprocal_rank": 1.0,
+                  "refusal_correct": 1.0,
+                  "unsupported_answer": 0.0
+                },
+                "retrieved_chunk_ids": [
+                  "3a0f51e5-6ab0-5c7e-bf39-f56e4ded0068",
+                  "64fe7874-fbec-5959-ba13-4f64683492ca",
+                  "14f9b670-bab7-50d2-b6ef-130f0023e21a"
+                ],
+                "retrieved_document_ids": [
+                  "demo-policy-research-2026",
+                  "demo-policy-talent-2025"
+                ]
+              },
+              "failure_reason": null,
+              "passed": true
+            },
+            {
+              "case_id": "demo-research-support",
+              "details": {
+                "evaluation_run_id": 1,
+                "metrics": {
+                  "answer_grounded": 1.0,
+                  "answer_point_coverage": 1.0,
+                  "chunk_hit": 1.0,
+                  "citation_accuracy": 0.5,
+                  "citation_completeness": 1.0,
+                  "document_citation_accuracy": 0.5,
+                  "document_citation_completeness": 1.0,
+                  "document_hit": 1.0,
+                  "evaluation_success": 1.0,
+                  "hallucination_rate": 0.0,
+                  "ndcg_at_10": 1.0,
+                  "recall_at_1": 1.0,
+                  "recall_at_10": 1.0,
+                  "recall_at_5": 1.0,
+                  "reciprocal_rank": 1.0,
+                  "refusal_correct": 1.0,
+                  "unsupported_answer": 0.0
+                },
+                "retrieved_chunk_ids": [
+                  "3a0f51e5-6ab0-5c7e-bf39-f56e4ded0068",
+                  "14f9b670-bab7-50d2-b6ef-130f0023e21a",
+                  "64fe7874-fbec-5959-ba13-4f64683492ca"
+                ],
+                "retrieved_document_ids": [
+                  "demo-policy-research-2026",
+                  "demo-policy-talent-2025"
+                ]
+              },
+              "failure_reason": null,
+              "passed": true
+            }
+          ],
+          "metadata": {
+            "applied_parameters": {
+              "chunking": {
+                "max_chars": 1200,
+                "min_chars": 160,
+                "overlap_chars": 120,
+                "target_chars": 800
+              },
+              "corpus_chunk_count": 3,
+              "corpus_document_count": 2,
+              "embedding_model": "deterministic-sha256-v1",
+              "metadata_filters": {},
+              "prompt_version": "v1",
+              "rerank_model": "deterministic-token-overlap-v1",
+              "retrieval": {
+                "bm25_top_k": 20,
+                "final_top_k": 5,
+                "rerank_top_k": 8,
+                "rrf_k": 60,
+                "score_threshold": 0.0,
+                "vector_top_k": 20
+              }
+            },
+            "artifacts": {
+              "chart_data": "/app/backend/.test-data/experiment-runs/3297f915-8d74-4efc-89c8-775093ccbb20/evaluation-runs/1/9c9e656c6c2040f6aaab62388c3a4947/chart_data.json",
+              "csv": "/app/backend/.test-data/experiment-runs/3297f915-8d74-4efc-89c8-775093ccbb20/evaluation-runs/1/9c9e656c6c2040f6aaab62388c3a4947/questions.csv",
+              "json": "/app/backend/.test-data/experiment-runs/3297f915-8d74-4efc-89c8-775093ccbb20/evaluation-runs/1/9c9e656c6c2040f6aaab62388c3a4947/evaluation.json",
+              "markdown": "/app/backend/.test-data/experiment-runs/3297f915-8d74-4efc-89c8-775093ccbb20/evaluation-runs/1/9c9e656c6c2040f6aaab62388c3a4947/report.md"
+            },
+            "dataset": "/app/data/evaluation/demo_benchmark.yaml",
+            "diagnostics": {
+              "hallucination_rate_lexical_proxy": 0.0
+            },
+            "evaluation_run_id": 1,
+            "evaluation_workspace": "/app/backend/.test-data/experiment-runs/3297f915-8d74-4efc-89c8-775093ccbb20",
+            "variant_name": "chunk_800"
+          },
+          "metrics": {
+            "answer_point_coverage": 1.0,
+            "average_cost": 0.0,
+            "average_tokens": 0.0,
+            "chunk_hit_rate": 0.0,
+            "citation_accuracy": 0.5,
+            "citation_completeness": 1.0,
+            "document_hit_rate": 1.0,
+            "mrr": 1.0,
+            "ndcg_at_10": 1.0,
+            "p50_latency_ms": 1.0,
+            "p95_latency_ms": 1.0,
+            "recall_at_1": 1.0,
+            "recall_at_10": 1.0,
+            "recall_at_5": 1.0,
+            "refusal_accuracy": 1.0
+          }
+        },
+        "candidate_failures": [],
+        "comparisons": [
+          {
+            "baseline": 1.0,
+            "candidate": 1.0,
+            "delta": 0.0,
+            "name": "answer_point_coverage",
+            "regression": false
+          },
+          {
+            "baseline": 0.0,
+            "candidate": 0.0,
+            "delta": 0.0,
+            "name": "average_cost",
+            "regression": false
+          },
+          {
+            "baseline": 0.0,
+            "candidate": 0.0,
+            "delta": 0.0,
+            "name": "average_tokens",
+            "regression": false
+          },
+          {
+            "baseline": 0.0,
+            "candidate": 0.0,
+            "delta": 0.0,
+            "name": "chunk_hit_rate",
+            "regression": false
+          },
+          {
+            "baseline": 0.5,
+            "candidate": 0.5,
+            "delta": 0.0,
+            "name": "citation_accuracy",
+            "regression": false
+          },
+          {
+            "baseline": 1.0,
+            "candidate": 1.0,
+            "delta": 0.0,
+            "name": "citation_completeness",
+            "regression": false
+          },
+          {
+            "baseline": 1.0,
+            "candidate": 1.0,
+            "delta": 0.0,
+            "name": "document_hit_rate",
+            "regression": false
+          },
+          {
+            "baseline": 1.0,
+            "candidate": 1.0,
+            "delta": 0.0,
+            "name": "mrr",
+            "regression": false
+          },
+          {
+            "baseline": 1.0,
+            "candidate": 1.0,
+            "delta": 0.0,
+            "name": "ndcg_at_10",
+            "regression": false
+          },
+          {
+            "baseline": 5.0,
+            "candidate": 1.0,
+            "delta": -4.0,
+            "name": "p50_latency_ms",
+            "regression": false
+          },
+          {
+            "baseline": 6.0,
+            "candidate": 1.0,
+            "delta": -5.0,
+            "name": "p95_latency_ms",
+            "regression": false
+          },
+          {
+            "baseline": 1.0,
+            "candidate": 1.0,
+            "delta": 0.0,
+            "name": "recall_at_1",
+            "regression": false
+          },
+          {
+            "baseline": 1.0,
+            "candidate": 1.0,
+            "delta": 0.0,
+            "name": "recall_at_10",
+            "regression": false
+          },
+          {
+            "baseline": 1.0,
+            "candidate": 1.0,
+            "delta": 0.0,
+            "name": "recall_at_5",
+            "regression": false
+          },
+          {
+            "baseline": 1.0,
+            "candidate": 1.0,
+            "delta": 0.0,
+            "name": "refusal_accuracy",
+            "regression": false
+          }
+        ],
+        "config": {
+          "baseline": {
+            "name": "chunk_600",
+            "parameters": {
+              "chunking": {
+                "max_chars": 900,
+                "min_chars": 160,
+                "overlap_chars": 100,
+                "target_chars": 600
+              }
+            }
+          },
+          "candidate": {
+            "name": "chunk_800",
+            "parameters": {
+              "chunking": {
+                "max_chars": 1200,
+                "min_chars": 160,
+                "overlap_chars": 120,
+                "target_chars": 800
+              }
+            }
+          },
+          "dataset": "data/evaluation/demo_benchmark.yaml",
+          "experiment_type": "chunking",
+          "lower_is_better": [
+            "p50_latency_ms",
+            "p95_latency_ms",
+            "average_cost",
+            "hallucination_rate"
+          ],
+          "name": "chunk_600_vs_800",
+          "output_directory": "data/experiments/runs/chunk_600_vs_800",
+          "regression_tolerance": 0.0,
+          "runner": "app.experiments.demo:DemoDatasetExperimentRunner",
+          "schema_version": 1
+        },
+        "finished_at": "2026-12-26T06:41:37.888516Z",
+        "has_regression": false,
+        "started_at": "2026-12-26T06:41:37.103828Z"
+      },
+      "fixed": {
+        "data/evaluation/v2/policy_intelligence/pi2_semantic_codex_a.jsonl": {
+          "cases": 72,
+          "correct_decision": 36,
+          "evidence_errors": 0,
+          "note_errors": 0,
+          "order_dependent": 0,
+          "over_abstention": 0,
+          "passed": 72,
+          "safe_abstention": 36,
+          "unknown": 36,
+          "wrong_decision": 0
+        },
+        "data/evaluation/v2/policy_intelligence/pi2_semantic_codex_b.jsonl": {
+          "cases": 72,
+          "correct_decision": 36,
+          "evidence_errors": 0,
+          "note_errors": 0,
+          "order_dependent": 0,
+          "over_abstention": 0,
+          "passed": 72,
+          "safe_abstention": 36,
+          "unknown": 36,
+          "wrong_decision": 0
+        },
+        "data/evaluation/v2/policy_intelligence/pi2_semantic_dev_r2.jsonl": {
+          "cases": 32,
+          "correct_decision": 12,
+          "evidence_errors": 0,
+          "note_errors": 0,
+          "order_dependent": 0,
+          "over_abstention": 0,
+          "passed": 32,
+          "safe_abstention": 20,
+          "unknown": 20,
+          "wrong_decision": 0
+        },
+        "data/evaluation/v2/policy_intelligence/pi2_semantic_dev_r3.jsonl": {
+          "cases": 73,
+          "correct_decision": 50,
+          "evidence_errors": 0,
+          "note_errors": 0,
+          "order_dependent": 0,
+          "over_abstention": 0,
+          "passed": 73,
+          "safe_abstention": 23,
+          "unknown": 23,
+          "wrong_decision": 0
+        },
+        "data/evaluation/v2/policy_intelligence/pi2_semantic_dev_r4.jsonl": {
+          "cases": 40,
+          "correct_decision": 16,
+          "evidence_errors": 0,
+          "note_errors": 0,
+          "order_dependent": 0,
+          "over_abstention": 0,
+          "passed": 40,
+          "safe_abstention": 24,
+          "unknown": 24,
+          "wrong_decision": 0
+        },
+        "data/evaluation/v2/policy_intelligence/pi2_semantic_dev_v1.jsonl": {
+          "cases": 107,
+          "correct_decision": 63,
+          "evidence_errors": 0,
+          "note_errors": 0,
+          "order_dependent": 0,
+          "over_abstention": 0,
+          "passed": 107,
+          "safe_abstention": 44,
+          "unknown": 44,
+          "wrong_decision": 0
+        }
+      }
+    },
+    "run-2": {
+      "experiment": {
+        "baseline": {
+          "cases": [
+            {
+              "case_id": "demo-application-requirements",
+              "details": {
+                "evaluation_run_id": 1,
+                "metrics": {
+                  "answer_grounded": 1.0,
+                  "answer_point_coverage": 1.0,
+                  "chunk_hit": 1.0,
+                  "citation_accuracy": 0.5,
+                  "citation_completeness": 1.0,
+                  "document_citation_accuracy": 0.5,
+                  "document_citation_completeness": 1.0,
+                  "document_hit": 1.0,
+                  "evaluation_success": 1.0,
+                  "hallucination_rate": 0.0,
+                  "ndcg_at_10": 1.0,
+                  "recall_at_1": 1.0,
+                  "recall_at_10": 1.0,
+                  "recall_at_5": 1.0,
+                  "reciprocal_rank": 1.0,
+                  "refusal_correct": 1.0,
+                  "unsupported_answer": 0.0
+                },
+                "retrieved_chunk_ids": [
+                  "78667071-ed6c-51c2-b3d5-a8dfcdfbca3f",
+                  "b68c0b85-60f4-5788-bd9a-154833f1dafd",
+                  "76e07605-f542-57c2-ba18-a431e6a2110d"
+                ],
+                "retrieved_document_ids": [
+                  "demo-policy-research-2026",
+                  "demo-policy-talent-2025"
+                ]
+              },
+              "failure_reason": null,
+              "passed": true
+            },
+            {
+              "case_id": "demo-refusal",
+              "details": {
+                "evaluation_run_id": 1,
+                "metrics": {
+                  "answer_grounded": 0.0,
+                  "answer_point_coverage": 1.0,
+                  "chunk_hit": 1.0,
+                  "citation_accuracy": 0.0,
+                  "citation_completeness": 0.0,
+                  "document_citation_accuracy": 0.0,
+                  "document_citation_completeness": 0.0,
+                  "document_hit": 1.0,
+                  "evaluation_success": 1.0,
+                  "hallucination_rate": 0.0,
+                  "ndcg_at_10": 1.0,
+                  "recall_at_1": 1.0,
+                  "recall_at_10": 1.0,
+                  "recall_at_5": 1.0,
+                  "reciprocal_rank": 1.0,
+                  "refusal_correct": 1.0,
+                  "unsupported_answer": 0.0
+                },
+                "retrieved_chunk_ids": [
+                  "b68c0b85-60f4-5788-bd9a-154833f1dafd",
+                  "78667071-ed6c-51c2-b3d5-a8dfcdfbca3f",
+                  "76e07605-f542-57c2-ba18-a431e6a2110d"
+                ],
+                "retrieved_document_ids": [
+                  "demo-policy-research-2026",
+                  "demo-policy-talent-2025"
+                ]
+              },
+              "failure_reason": null,
+              "passed": true
+            },
+            {
+              "case_id": "demo-research-support",
+              "details": {
+                "evaluation_run_id": 1,
+                "metrics": {
+                  "answer_grounded": 1.0,
+                  "answer_point_coverage": 1.0,
+                  "chunk_hit": 1.0,
+                  "citation_accuracy": 0.5,
+                  "citation_completeness": 1.0,
+                  "document_citation_accuracy": 0.5,
+                  "document_citation_completeness": 1.0,
+                  "document_hit": 1.0,
+                  "evaluation_success": 1.0,
+                  "hallucination_rate": 0.0,
+                  "ndcg_at_10": 1.0,
+                  "recall_at_1": 1.0,
+                  "recall_at_10": 1.0,
+                  "recall_at_5": 1.0,
+                  "reciprocal_rank": 1.0,
+                  "refusal_correct": 1.0,
+                  "unsupported_answer": 0.0
+                },
+                "retrieved_chunk_ids": [
+                  "b68c0b85-60f4-5788-bd9a-154833f1dafd",
+                  "76e07605-f542-57c2-ba18-a431e6a2110d",
+                  "78667071-ed6c-51c2-b3d5-a8dfcdfbca3f"
+                ],
+                "retrieved_document_ids": [
+                  "demo-policy-research-2026",
+                  "demo-policy-talent-2025"
+                ]
+              },
+              "failure_reason": null,
+              "passed": true
+            }
+          ],
+          "metadata": {
+            "applied_parameters": {
+              "chunking": {
+                "max_chars": 900,
+                "min_chars": 160,
+                "overlap_chars": 100,
+                "target_chars": 600
+              },
+              "corpus_chunk_count": 3,
+              "corpus_document_count": 2,
+              "embedding_model": "deterministic-sha256-v1",
+              "metadata_filters": {},
+              "prompt_version": "v1",
+              "rerank_model": "deterministic-token-overlap-v1",
+              "retrieval": {
+                "bm25_top_k": 20,
+                "final_top_k": 5,
+                "rerank_top_k": 8,
+                "rrf_k": 60,
+                "score_threshold": 0.0,
+                "vector_top_k": 20
+              }
+            },
+            "artifacts": {
+              "chart_data": "/app/backend/.test-data/experiment-runs/9df0b23e-e53a-4536-8992-6d84658643fa/evaluation-runs/1/38511b8596324398af5ec91cf99a368b/chart_data.json",
+              "csv": "/app/backend/.test-data/experiment-runs/9df0b23e-e53a-4536-8992-6d84658643fa/evaluation-runs/1/38511b8596324398af5ec91cf99a368b/questions.csv",
+              "json": "/app/backend/.test-data/experiment-runs/9df0b23e-e53a-4536-8992-6d84658643fa/evaluation-runs/1/38511b8596324398af5ec91cf99a368b/evaluation.json",
+              "markdown": "/app/backend/.test-data/experiment-runs/9df0b23e-e53a-4536-8992-6d84658643fa/evaluation-runs/1/38511b8596324398af5ec91cf99a368b/report.md"
+            },
+            "dataset": "/app/data/evaluation/demo_benchmark.yaml",
+            "diagnostics": {
+              "hallucination_rate_lexical_proxy": 0.0
+            },
+            "evaluation_run_id": 1,
+            "evaluation_workspace": "/app/backend/.test-data/experiment-runs/9df0b23e-e53a-4536-8992-6d84658643fa",
+            "variant_name": "chunk_600"
+          },
+          "metrics": {
+            "answer_point_coverage": 1.0,
+            "average_cost": 0.0,
+            "average_tokens": 0.0,
+            "chunk_hit_rate": 0.0,
+            "citation_accuracy": 0.5,
+            "citation_completeness": 1.0,
+            "document_hit_rate": 1.0,
+            "mrr": 1.0,
+            "ndcg_at_10": 1.0,
+            "p50_latency_ms": 2.0,
+            "p95_latency_ms": 7.0,
+            "recall_at_1": 1.0,
+            "recall_at_10": 1.0,
+            "recall_at_5": 1.0,
+            "refusal_accuracy": 1.0
+          }
+        },
+        "candidate": {
+          "cases": [
+            {
+              "case_id": "demo-application-requirements",
+              "details": {
+                "evaluation_run_id": 1,
+                "metrics": {
+                  "answer_grounded": 1.0,
+                  "answer_point_coverage": 1.0,
+                  "chunk_hit": 1.0,
+                  "citation_accuracy": 0.5,
+                  "citation_completeness": 1.0,
+                  "document_citation_accuracy": 0.5,
+                  "document_citation_completeness": 1.0,
+                  "document_hit": 1.0,
+                  "evaluation_success": 1.0,
+                  "hallucination_rate": 0.0,
+                  "ndcg_at_10": 1.0,
+                  "recall_at_1": 1.0,
+                  "recall_at_10": 1.0,
+                  "recall_at_5": 1.0,
+                  "reciprocal_rank": 1.0,
+                  "refusal_correct": 1.0,
+                  "unsupported_answer": 0.0
+                },
+                "retrieved_chunk_ids": [
+                  "64fe7874-fbec-5959-ba13-4f64683492ca",
+                  "3a0f51e5-6ab0-5c7e-bf39-f56e4ded0068",
+                  "14f9b670-bab7-50d2-b6ef-130f0023e21a"
+                ],
+                "retrieved_document_ids": [
+                  "demo-policy-research-2026",
+                  "demo-policy-talent-2025"
+                ]
+              },
+              "failure_reason": null,
+              "passed": true
+            },
+            {
+              "case_id": "demo-refusal",
+              "details": {
+                "evaluation_run_id": 1,
+                "metrics": {
+                  "answer_grounded": 0.0,
+                  "answer_point_coverage": 1.0,
+                  "chunk_hit": 1.0,
+                  "citation_accuracy": 0.0,
+                  "citation_completeness": 0.0,
+                  "document_citation_accuracy": 0.0,
+                  "document_citation_completeness": 0.0,
+                  "document_hit": 1.0,
+                  "evaluation_success": 1.0,
+                  "hallucination_rate": 0.0,
+                  "ndcg_at_10": 1.0,
+                  "recall_at_1": 1.0,
+                  "recall_at_10": 1.0,
+                  "recall_at_5": 1.0,
+                  "reciprocal_rank": 1.0,
+                  "refusal_correct": 1.0,
+                  "unsupported_answer": 0.0
+                },
+                "retrieved_chunk_ids": [
+                  "3a0f51e5-6ab0-5c7e-bf39-f56e4ded0068",
+                  "64fe7874-fbec-5959-ba13-4f64683492ca",
+                  "14f9b670-bab7-50d2-b6ef-130f0023e21a"
+                ],
+                "retrieved_document_ids": [
+                  "demo-policy-research-2026",
+                  "demo-policy-talent-2025"
+                ]
+              },
+              "failure_reason": null,
+              "passed": true
+            },
+            {
+              "case_id": "demo-research-support",
+              "details": {
+                "evaluation_run_id": 1,
+                "metrics": {
+                  "answer_grounded": 1.0,
+                  "answer_point_coverage": 1.0,
+                  "chunk_hit": 1.0,
+                  "citation_accuracy": 0.5,
+                  "citation_completeness": 1.0,
+                  "document_citation_accuracy": 0.5,
+                  "document_citation_completeness": 1.0,
+                  "document_hit": 1.0,
+                  "evaluation_success": 1.0,
+                  "hallucination_rate": 0.0,
+                  "ndcg_at_10": 1.0,
+                  "recall_at_1": 1.0,
+                  "recall_at_10": 1.0,
+                  "recall_at_5": 1.0,
+                  "reciprocal_rank": 1.0,
+                  "refusal_correct": 1.0,
+                  "unsupported_answer": 0.0
+                },
+                "retrieved_chunk_ids": [
+                  "3a0f51e5-6ab0-5c7e-bf39-f56e4ded0068",
+                  "14f9b670-bab7-50d2-b6ef-130f0023e21a",
+                  "64fe7874-fbec-5959-ba13-4f64683492ca"
+                ],
+                "retrieved_document_ids": [
+                  "demo-policy-research-2026",
+                  "demo-policy-talent-2025"
+                ]
+              },
+              "failure_reason": null,
+              "passed": true
+            }
+          ],
+          "metadata": {
+            "applied_parameters": {
+              "chunking": {
+                "max_chars": 1200,
+                "min_chars": 160,
+                "overlap_chars": 120,
+                "target_chars": 800
+              },
+              "corpus_chunk_count": 3,
+              "corpus_document_count": 2,
+              "embedding_model": "deterministic-sha256-v1",
+              "metadata_filters": {},
+              "prompt_version": "v1",
+              "rerank_model": "deterministic-token-overlap-v1",
+              "retrieval": {
+                "bm25_top_k": 20,
+                "final_top_k": 5,
+                "rerank_top_k": 8,
+                "rrf_k": 60,
+                "score_threshold": 0.0,
+                "vector_top_k": 20
+              }
+            },
+            "artifacts": {
+              "chart_data": "/app/backend/.test-data/experiment-runs/8a2a139f-9333-4d8d-8dd6-c2316c6d6356/evaluation-runs/1/8faf90217d3e405788c8ab0b3e34224a/chart_data.json",
+              "csv": "/app/backend/.test-data/experiment-runs/8a2a139f-9333-4d8d-8dd6-c2316c6d6356/evaluation-runs/1/8faf90217d3e405788c8ab0b3e34224a/questions.csv",
+              "json": "/app/backend/.test-data/experiment-runs/8a2a139f-9333-4d8d-8dd6-c2316c6d6356/evaluation-runs/1/8faf90217d3e405788c8ab0b3e34224a/evaluation.json",
+              "markdown": "/app/backend/.test-data/experiment-runs/8a2a139f-9333-4d8d-8dd6-c2316c6d6356/evaluation-runs/1/8faf90217d3e405788c8ab0b3e34224a/report.md"
+            },
+            "dataset": "/app/data/evaluation/demo_benchmark.yaml",
+            "diagnostics": {
+              "hallucination_rate_lexical_proxy": 0.0
+            },
+            "evaluation_run_id": 1,
+            "evaluation_workspace": "/app/backend/.test-data/experiment-runs/8a2a139f-9333-4d8d-8dd6-c2316c6d6356",
+            "variant_name": "chunk_800"
+          },
+          "metrics": {
+            "answer_point_coverage": 1.0,
+            "average_cost": 0.0,
+            "average_tokens": 0.0,
+            "chunk_hit_rate": 0.0,
+            "citation_accuracy": 0.5,
+            "citation_completeness": 1.0,
+            "document_hit_rate": 1.0,
+            "mrr": 1.0,
+            "ndcg_at_10": 1.0,
+            "p50_latency_ms": 2.0,
+            "p95_latency_ms": 3.0,
+            "recall_at_1": 1.0,
+            "recall_at_10": 1.0,
+            "recall_at_5": 1.0,
+            "refusal_accuracy": 1.0
+          }
+        },
+        "candidate_failures": [],
+        "comparisons": [
+          {
+            "baseline": 1.0,
+            "candidate": 1.0,
+            "delta": 0.0,
+            "name": "answer_point_coverage",
+            "regression": false
+          },
+          {
+            "baseline": 0.0,
+            "candidate": 0.0,
+            "delta": 0.0,
+            "name": "average_cost",
+            "regression": false
+          },
+          {
+            "baseline": 0.0,
+            "candidate": 0.0,
+            "delta": 0.0,
+            "name": "average_tokens",
+            "regression": false
+          },
+          {
+            "baseline": 0.0,
+            "candidate": 0.0,
+            "delta": 0.0,
+            "name": "chunk_hit_rate",
+            "regression": false
+          },
+          {
+            "baseline": 0.5,
+            "candidate": 0.5,
+            "delta": 0.0,
+            "name": "citation_accuracy",
+            "regression": false
+          },
+          {
+            "baseline": 1.0,
+            "candidate": 1.0,
+            "delta": 0.0,
+            "name": "citation_completeness",
+            "regression": false
+          },
+          {
+            "baseline": 1.0,
+            "candidate": 1.0,
+            "delta": 0.0,
+            "name": "document_hit_rate",
+            "regression": false
+          },
+          {
+            "baseline": 1.0,
+            "candidate": 1.0,
+            "delta": 0.0,
+            "name": "mrr",
+            "regression": false
+          },
+          {
+            "baseline": 1.0,
+            "candidate": 1.0,
+            "delta": 0.0,
+            "name": "ndcg_at_10",
+            "regression": false
+          },
+          {
+            "baseline": 2.0,
+            "candidate": 2.0,
+            "delta": 0.0,
+            "name": "p50_latency_ms",
+            "regression": false
+          },
+          {
+            "baseline": 7.0,
+            "candidate": 3.0,
+            "delta": -4.0,
+            "name": "p95_latency_ms",
+            "regression": false
+          },
+          {
+            "baseline": 1.0,
+            "candidate": 1.0,
+            "delta": 0.0,
+            "name": "recall_at_1",
+            "regression": false
+          },
+          {
+            "baseline": 1.0,
+            "candidate": 1.0,
+            "delta": 0.0,
+            "name": "recall_at_10",
+            "regression": false
+          },
+          {
+            "baseline": 1.0,
+            "candidate": 1.0,
+            "delta": 0.0,
+            "name": "recall_at_5",
+            "regression": false
+          },
+          {
+            "baseline": 1.0,
+            "candidate": 1.0,
+            "delta": 0.0,
+            "name": "refusal_accuracy",
+            "regression": false
+          }
+        ],
+        "config": {
+          "baseline": {
+            "name": "chunk_600",
+            "parameters": {
+              "chunking": {
+                "max_chars": 900,
+                "min_chars": 160,
+                "overlap_chars": 100,
+                "target_chars": 600
+              }
+            }
+          },
+          "candidate": {
+            "name": "chunk_800",
+            "parameters": {
+              "chunking": {
+                "max_chars": 1200,
+                "min_chars": 160,
+                "overlap_chars": 120,
+                "target_chars": 800
+              }
+            }
+          },
+          "dataset": "data/evaluation/demo_benchmark.yaml",
+          "experiment_type": "chunking",
+          "lower_is_better": [
+            "p50_latency_ms",
+            "p95_latency_ms",
+            "average_cost",
+            "hallucination_rate"
+          ],
+          "name": "chunk_600_vs_800",
+          "output_directory": "data/experiments/runs/chunk_600_vs_800",
+          "regression_tolerance": 0.0,
+          "runner": "app.experiments.demo:DemoDatasetExperimentRunner",
+          "schema_version": 1
+        },
+        "finished_at": "2026-12-26T06:41:53.024130Z",
+        "has_regression": false,
+        "started_at": "2026-12-26T06:41:52.126454Z"
+      },
+      "fixed": {
+        "data/evaluation/v2/policy_intelligence/pi2_semantic_codex_a.jsonl": {
+          "cases": 72,
+          "correct_decision": 36,
+          "evidence_errors": 0,
+          "note_errors": 0,
+          "order_dependent": 0,
+          "over_abstention": 0,
+          "passed": 72,
+          "safe_abstention": 36,
+          "unknown": 36,
+          "wrong_decision": 0
+        },
+        "data/evaluation/v2/policy_intelligence/pi2_semantic_codex_b.jsonl": {
+          "cases": 72,
+          "correct_decision": 36,
+          "evidence_errors": 0,
+          "note_errors": 0,
+          "order_dependent": 0,
+          "over_abstention": 0,
+          "passed": 72,
+          "safe_abstention": 36,
+          "unknown": 36,
+          "wrong_decision": 0
+        },
+        "data/evaluation/v2/policy_intelligence/pi2_semantic_dev_r2.jsonl": {
+          "cases": 32,
+          "correct_decision": 12,
+          "evidence_errors": 0,
+          "note_errors": 0,
+          "order_dependent": 0,
+          "over_abstention": 0,
+          "passed": 32,
+          "safe_abstention": 20,
+          "unknown": 20,
+          "wrong_decision": 0
+        },
+        "data/evaluation/v2/policy_intelligence/pi2_semantic_dev_r3.jsonl": {
+          "cases": 73,
+          "correct_decision": 50,
+          "evidence_errors": 0,
+          "note_errors": 0,
+          "order_dependent": 0,
+          "over_abstention": 0,
+          "passed": 73,
+          "safe_abstention": 23,
+          "unknown": 23,
+          "wrong_decision": 0
+        },
+        "data/evaluation/v2/policy_intelligence/pi2_semantic_dev_r4.jsonl": {
+          "cases": 40,
+          "correct_decision": 16,
+          "evidence_errors": 0,
+          "note_errors": 0,
+          "order_dependent": 0,
+          "over_abstention": 0,
+          "passed": 40,
+          "safe_abstention": 24,
+          "unknown": 24,
+          "wrong_decision": 0
+        },
+        "data/evaluation/v2/policy_intelligence/pi2_semantic_dev_v1.jsonl": {
+          "cases": 107,
+          "correct_decision": 63,
+          "evidence_errors": 0,
+          "note_errors": 0,
+          "order_dependent": 0,
+          "over_abstention": 0,
+          "passed": 107,
+          "safe_abstention": 44,
+          "unknown": 44,
+          "wrong_decision": 0
+        }
+      }
+    }
+  }
+}
