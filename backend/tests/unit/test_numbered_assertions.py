@@ -184,3 +184,88 @@ def test_other_fiscal_period_is_not_a_change_to_the_requested_rate(prefix, confl
     notice = RetrievalHit("n", "b", change, "调整通知", "", 1.0)
     assert revised_fact(_NUMBER + link + "2024年度" + _COST, [fact], [fact, notice]) is conflict
     assert revised_fact(_NUMBER + _COST, [fact], [fact, notice])
+
+
+@pytest.mark.parametrize(
+    "change,money,deadline",
+    [
+        ("每户创业设备补贴标准调整为4800元。", False, False),
+        ("设备购置补贴标准调整为4800元/户。", False, False),
+        ("创业设备补贴申请截止日期延长至2024年6月1日。", False, False),
+        ("创业场租补贴申请截止日期不变，每户创业设备补贴标准改为4800元。", False, False),
+        ("每户补贴标准调整为4800元。", True, False),
+        ("每户创业补贴标准调整为4800元。", True, False),
+        ("场地租金补贴标准调整为4800元/户。", True, False),
+        ("创业场租和设备补贴标准调整为4800元/户。", True, False),
+        ("设备购置和创业场租补贴标准调整为4800元/户。", True, False),
+        ("创业设备补贴申请截止日期不变，每户创业场租补贴标准改为4800元。", True, False),
+        ("每户创业场租补贴标准未调整至4800元，现更正为9600元。", True, False),
+        ("申请截止日期未延长至2024年6月1日，现更正为2024年7月1日。", False, True),
+        ("每户创业场租补贴标准调整至4800元，系误传，现更正为9600元。", True, False),
+        ("申请截止日期延长至2024年6月1日，系误传，现更正为2024年7月1日。", False, True),
+        ("申请截止日期未延长至2024年6月1日，培训时间调整为2024年7月1日。", False, False),
+        ("每户创业场租补贴标准未调整至4800元，现更正为3600元。", False, False),
+        ("每户创业场租补贴标准未调整至4800元，申请截止日期延长至2024年6月1日。", False, True),
+        ("每户创业场租补贴标准调整为4800元，申请截止日期仍为2024年3月31日。", True, False),
+        ("创业场租补贴标准由每户3600元改为每人3600元。", True, False),
+        ("创业场租补贴标准由3600元/户改为3600元/人。", True, False),
+        ("创业场租补贴标准由每户3600元改为3600元/户。", False, False),
+        ("每人创业场租补贴标准调整为4800元。", False, False),
+        ("申请截止日期不变。培训时间调整至2024年5月1日。", False, False),
+        ("每户创业场租补贴标准调整至4800元，系误传。", False, False),
+    ],
+)
+@pytest.mark.parametrize("reverse", [False, True])
+def test_revision_changes_only_the_targeted_subject_and_basis(change, money, deadline, reverse):
+    from app.rag.evidence import EvidenceSufficiencyGate
+
+    fact = _source("每户创业场租补贴标准为3600元。申请截止日期为2024年3月31日。")
+    notice = RetrievalHit("n", "b", _NUMBER + change, "调整通知", "", 1.0)
+    context = [notice, fact] if reverse else [fact, notice]
+    for field, veto in ((_COST, money), (_END, deadline)):
+        query = _NUMBER + field
+        assert revised_fact(query, [fact], context) is veto
+        result = EvidenceSufficiencyGate().assess(query, context)
+        assert result.sufficient is (not veto)
+        assert result.supported_chunk_ids == (() if veto else (fact.chunk_id,))
+
+
+@pytest.mark.parametrize(
+    "update,veto",
+    [
+        ("2025年度创业场租补贴标准调整至4800元/户。", False),
+        ("2024年度创业场租补贴标准调整至4800元/户。", True),
+        ("2025年3月1日创业场租补贴标准调整至4800元/户。", True),
+        ("2025年度起创业场租补贴标准调整至4800元/户。", True),
+        ("2025年度末创业场租补贴标准调整至4800元/户。", True),
+        ("2025年度起每户创业场租补贴标准调整至4800元。", True),
+        ("2025年度创业场租补贴标准调整至4800元/户，2024年度标准改为4200元。", True),
+    ],
+)
+def test_fiscal_rate_can_state_the_recipient_after_the_amount(update, veto):
+    fact = _source("2024年度每户创业场租补贴标准为3600元。")
+    notice = RetrievalHit("n", "b", _NUMBER + update, "调整通知", "", 1.0)
+    assert revised_fact(_NUMBER + "2024年度" + _COST, [fact], [fact, notice]) is veto
+    assert revised_fact(_NUMBER + _COST, [fact], [fact, notice])
+
+
+@pytest.mark.parametrize(
+    "change,query",
+    [
+        ("创业设备补贴与创业场租补贴标准均调整为4800元/户。", _COST),
+        ("设备购置补贴和创业场租补贴的申请截止日期延长至9月1日。", _END),
+    ],
+)
+def test_joint_revision_does_not_exclude_the_second_expense(change, query):
+    fact = _source("每户创业场租补贴标准为3600元。申请截止日期为3月31日。")
+    notice = RetrievalHit("n", "b", _NUMBER + change, "调整通知", "", 1.0)
+    assert revised_fact(_NUMBER + query, [fact], [fact, notice])
+
+
+def test_a_joint_title_does_not_disambiguate_an_unnamed_deadline():
+    from dataclasses import replace
+
+    fact = replace(_source("申请截止日期为3月31日。"), title="云岚市创业场租补贴和设备购置补贴办法")
+    text = _NUMBER + "设备购置补贴申请截止日期延长至9月1日。"
+    notice = RetrievalHit("n", "b", text, "调整通知", "", 1.0)
+    assert revised_fact(_NUMBER + _END, [fact], [fact, notice])

@@ -32,7 +32,8 @@ _BASIS_UNIT = r"[艘户人台家辆亩吨年次项个]"
 _UNIT = re.compile(rf"每{_BASIS_UNIT}")
 _DENOMINATOR = re.compile(rf"(?<=元)[/／]({_BASIS_UNIT})")
 _PER = re.compile(rf"按({_BASIS_UNIT})(?!口|数|均)")
-_ALLOWANCE = re.compile(r"([一-鿿]{2,24}?)(?=补[助贴]|奖补|资助)")
+_BENEFIT = re.compile(r"补[助贴]|奖补|资助")
+_ALLOWANCE = re.compile(rf"([一-鿿]{{2,24}}?)(?={_BENEFIT.pattern})")
 _PROGRAM = re.compile(r"(?:培训|交通|住宿|伙食|保险|维修|安置)(?=费?(?:补助|补贴|奖补|资助|标准))")
 _STANDARD = re.compile(r"补[助贴]|奖[励补]|资助|金额|标准")
 _OTHER_ACCOUNT = re.compile(
@@ -368,9 +369,20 @@ class _Subject:
     program: str
     allowance: str
     period: str
+    compound: bool
+
+    def separate_from(self, original: _Subject, title: str) -> bool:
+        if self.compound or original.compound:
+            return False
+        # A named auxiliary allowance may share the same currency and rate.
+        if self.program and self.program != original.program and self.program not in title:
+            return True
+        if self.unit and original.unit and self.unit != original.unit:
+            return True
+        return _different_expense(self, original, title)
 
 
-def _rate_unit(clause: str) -> str:
+def _rate_units(clause: str) -> set[str]:
     units = set(_UNIT.findall(clause))
     units.update("每" + u for u in _DENOMINATOR.findall(clause))
     units.update("每" + u for u in _PER.findall(clause))
@@ -378,6 +390,11 @@ def _rate_unit(clause: str) -> str:
     # cannot be resolved by taking the first mention.
     if len(units) > 1:
         units.discard("每年")
+    return units
+
+
+def _rate_unit(clause: str) -> str:
+    units = _rate_units(clause)
     return next(iter(units)) if len(units) == 1 else ""
 
 
@@ -409,7 +426,37 @@ def _field(clause: str, money: bool) -> _Subject | None:
     unit = _rate_unit(clause) if money else ""
     program = _PROGRAM.search(clause) if money else None
     period, name = _field_scope(clause)
-    return _Subject(unit, program[0] if program else "", _allowance(name), period)
+    compound = len(_BENEFIT.findall(name)) > 1
+    return _Subject(unit, program[0] if program else "", _allowance(name), period, compound)
+
+
+# Only disjoint, explicitly identifiable objects can rule out a revision.
+# A different spelling, a broader project, or a compound label is not proof.
+_EXPENSE_OBJECTS = {
+    "场租": "premises",
+    "场地租金": "premises",
+    "设备": "equipment",
+    "设备购置": "equipment",
+}
+
+
+def _expense_object(label: str) -> str | None:
+    return _EXPENSE_OBJECTS.get(label.removeprefix("创业"))
+
+
+def _different_expense(update: _Subject, original: _Subject, title: str) -> bool:
+    target = _expense_object(update.allowance)
+    if not target:
+        return False
+    source = _expense_object(original.allowance)
+    if not original.allowance:
+        # An unnamed application deadline may belong to a single-purpose
+        # instrument. Do not infer an object from a compound title.
+        local = re.sub(r"^[一-鿿]{1,6}?[省市县区]", "", title)
+        label = _allowance(local)
+        if local == label + "补贴办法":
+            source = _expense_object(label)
+    return bool(source and source != target)
 
 
 @dataclass(frozen=True)
@@ -420,12 +467,7 @@ class _Claim:
 
     def conflicts(self, original: _Claim, title: str) -> bool:
         if self.subject and original.subject:
-            # A named auxiliary allowance may share the same currency and rate.
-            program = self.subject.program
-            if program and program != original.subject.program and program not in title:
-                return False
-            unit = self.subject.unit
-            if unit and original.subject.unit and unit != original.subject.unit:
+            if self.subject.separate_from(original.subject, title):
                 return False
         else:
             # An unlabelled textual substitution must replace this very value.
@@ -499,7 +541,9 @@ def _extract(clause: str, money: bool, field: _Subject | None) -> _Claim | None:
         return None
     if not (values or _CHANGE.search(clause) or _unresolved(clause, money)):
         return None
-    if field and _WITHDRAW.search(clause):
+    # A change of denominator can leave the numeric value untouched.
+    # A mixed rate is not a single citable assertion either.
+    if field and (_WITHDRAW.search(clause) or (money and len(_rate_units(clause)) > 1)):
         values = ()
     return _Claim(values, article[0] if article else "", field)
 
@@ -528,7 +572,20 @@ def _inherited(part: str, money: bool, subject: _Subject | None) -> _Subject | N
     return subject
 
 
-def _claims(parts: list[str], money: bool) -> Iterator[_Claim]:
+def _denied_subject(parts: list[str], i: int, money: bool, revision: bool) -> _Subject | None:
+    part = parts[i]
+    if "不变" in part:
+        return _field(part, money)
+    if not revision or i + 1 == len(parts) or not _continuation(parts[i + 1]):
+        return None
+    # Only a revision may recover the named field for its adjacent correction.
+    # Do not import the denied value or create positive evidence in the source.
+    if i and _RETRACTION.fullmatch(part):
+        part = parts[i - 1]
+    return _field(part, money)
+
+
+def _claims(parts: list[str], money: bool, *, revision: bool = False) -> Iterator[_Claim]:
     """A bare predicate may inherit a field but never the preceding value."""
     field: _Subject | None = None
     for i, part in enumerate(parts):
@@ -539,7 +596,7 @@ def _claims(parts: list[str], money: bool) -> Iterator[_Claim]:
         if _UNASSERTED.search(part) or _RETRACTION.fullmatch(following):
             # A denial may be followed by a correction. Retain only the named
             # field for a new affirmative predicate, never its denied value.
-            field = _field(part, money) if "不变" in part else None
+            field = _denied_subject(parts, i, money, revision)
             continue
         if _CONNECTIVE.fullmatch(part) or _APPLIES_FROM.fullmatch(part):
             continue
@@ -605,15 +662,34 @@ def _scope_visible(part: str) -> bool:
     )
 
 
+def _fiscal_rate(clause: str, originals: list[_Claim]) -> str:
+    if rate := _FISCAL_RATE.match(clause):
+        return rate[1]
+    # A suffix such as 元/户 is a rate only if the same named allowance
+    # follows the year directly. A start date or another modifier is not
+    # sufficient to rule out a revision.
+    period, name = _field_scope(clause)
+    unit = _DENOMINATOR.search(name)
+    label = _allowance(name)
+    if not period or not unit or not label or not clause.startswith(period + "年度" + label):
+        return ""
+    if all(
+        claim.subject and claim.subject.allowance == label and claim.subject.unit == "每" + unit[1]
+        for claim in originals
+    ):
+        return period
+    return ""
+
+
 def _other_period(section: list[str], requested: str, originals: list[_Claim]) -> bool:
     # Only an explicit fiscal rate for a separate year is out of scope.
     # Dates of issue, effective dates and mixed amendments remain challenges.
     if not requested or len(section) != 1 or len(_REQUESTED_YEAR.findall(section[0])) != 1:
         return False
-    rate = _FISCAL_RATE.match(section[0])
     if len(_MONEY.findall(section[0])) != 1 or _ARTICLE.search(section[0]):
         return False
-    return bool(rate and rate[1] != requested) and all(
+    period = _fiscal_rate(section[0], originals)
+    return bool(period and period != requested) and all(
         claim.subject and claim.subject.period == requested for claim in originals
     )
 
@@ -635,7 +711,7 @@ def _conflict_in_notice(
             _article_change(part, original, money) for part in section for original in originals
         ):
             return True
-        for update in _claims(section, money):
+        for update in _claims(section, money, revision=True):
             if any(update.conflicts(original, title) for original in originals):
                 return True
     return False
