@@ -139,6 +139,48 @@ def _aliases(names: set[str]) -> set[str]:
     return names | {key for key in local if len(key) >= 6 and not _GENERIC_NAME.fullmatch(key)}
 
 
+_IDENTITY_FIELDS = (
+    "source_id",
+    "city",
+    "region",
+    "issuing_authority",
+    "publish_date",
+    "document_version",
+    "document_number",
+)
+
+
+def _same_document(first: BM25Document, other: BM25Document) -> bool:
+    # Page, section and attachment belong to the chunk. Only compare
+    # document-level identity. A float or boolean cannot stand in for an ID.
+    return first.title == other.title and all(
+        type(first.metadata.get(field)) is type(other.metadata.get(field))
+        and first.metadata.get(field) == other.metadata.get(field)
+        for field in _IDENTITY_FIELDS
+    )
+
+
+def _link_sources(documents: list[BM25Document]) -> tuple[dict[str, BM25Document], set[str]]:
+    owners: dict[str, BM25Document] = {}
+    inconsistent: set[str] = set()
+    for doc in documents:
+        first = owners.setdefault(doc.document_id, doc)
+        if first is not doc and not _same_document(first, doc):
+            inconsistent.add(doc.document_id)
+    # A malformed secondary heading still competes for a short name even
+    # if the primary catalogue entry was registered under another title.
+    blocked: set[str] = set()
+    if inconsistent:
+        for key in inconsistent:
+            del owners[key]
+        for doc in documents:
+            if doc.document_id in inconsistent:
+                number = document_number_key(doc.metadata.get("document_number"))
+                names, _ = _issued_names(doc.title or "", number)
+                blocked.update(_aliases(names))
+    return owners, blocked
+
+
 def _same_origin(owner: BM25Document, notice: BM25Document, region: str) -> bool:
     left, right = owner.metadata, notice.metadata
     source = left.get("source_id")
@@ -178,15 +220,14 @@ class PublicationIndex:
         self._series: dict[str, set[str]] = {}
         self._publications: dict[str, tuple[str, set[str]]] = {}
         if documents:
-            owners: dict[str, BM25Document] = {}
             for document in documents:
-                owners.setdefault(document.document_id, document)
                 self._register(document)
+            owners, blocked = _link_sources(documents)
             # Resolve references after registration so order cannot affect recall.
             for document in documents:
                 self._link(document)
-                if "《" in document.content:
-                    self._link_local(document, owners)
+                if "《" in document.content and document.document_id in owners:
+                    self._link_local(document, owners, blocked)
 
     def _register(self, document: BM25Document) -> None:
         key = document.document_id
@@ -269,7 +310,9 @@ class PublicationIndex:
         names.update(self._matching_names(text[start:]))
         return names
 
-    def _link_local(self, notice: BM25Document, owners: dict[str, BM25Document]) -> None:
+    def _link_local(
+        self, notice: BM25Document, owners: dict[str, BM25Document], blocked: set[str]
+    ) -> None:
         # The date filter can hide another city or edition. Resolve uniqueness
         # against the whole catalogue before selecting any publication window.
         if re.search(r"[省市县区《》]", notice.title or ""):
@@ -283,6 +326,8 @@ class PublicationIndex:
         if not candidates or len(candidates) != 1 or notice.document_id in candidates:
             return
         key = next(iter(candidates))
+        if local in blocked or key not in owners:
+            return
         for name in self._publications[key][1]:
             prefix = _JURISDICTION.match(name)
             if (

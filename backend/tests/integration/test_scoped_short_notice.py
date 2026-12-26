@@ -128,3 +128,66 @@ def test_express_conditions_remain_in_force_on_both_channels(field):
     assert result.channel_filters() == {**explicit, "_publication_ids": {"a", "n"}}
     assert result.can_cite("a") and not result.can_cite("n")
     assert analyzer.analyze(query + "有哪些？").channel_filters()["_publication_ids"] == {"a"}
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("key", ["a", "n"])
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("source_id", 9),
+        ("city", "河屿市"),
+        ("title", "不相关的文件"),
+        ("document_number", "河林规〔2023〕1号"),
+        ("publish_date", "2021-10-08"),
+        ("issuing_authority", "河屿局"),
+        ("region", "乙省"),
+        ("document_version", 2),
+        ("source_id", 4.0),
+    ],
+)
+def test_inconsistent_chunks_never_link_an_abbreviation(reverse, key, field, value):
+    from dataclasses import replace
+
+    owner = document("a", FULL)
+    notice = document("n", "情况说明", CHANGE)
+    primary = owner if key == "a" else notice
+    alternate = replace(primary, chunk_id="alt", content="其他章节。")
+    if field == "title":
+        alternate = replace(alternate, title=value)
+    else:
+        alternate = replace(alternate, metadata=primary.metadata | {field: value})
+    rows = [owner, notice, alternate]
+    index = PublicationIndex(rows[::-1] if reverse else rows)
+    assert not index.scope(QUERY + "何时执行？", BOUNDS).references
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+def test_competitor_cannot_disappear_behind_inconsistent_chunks(reverse):
+    from dataclasses import replace
+
+    first = document("b", "不相关的文件")
+    second = replace(first, title="河屿市" + LOCAL, chunk_id="second")
+    rows = [document("a", FULL), first, second, document("n", "情况说明", CHANGE)]
+    index = PublicationIndex(rows[::-1] if reverse else rows)
+    assert not index.scope(QUERY + "何时执行？", BOUNDS).references
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+def test_matching_chunks_can_differ_by_location_and_attachment(reverse):
+    from dataclasses import replace
+
+    owner = document("a", FULL)
+    notice = document("n", "情况说明", CHANGE)
+    rows = [owner, notice]
+    for item in (owner, notice):
+        rows.append(
+            replace(
+                item,
+                chunk_id=item.chunk_id + "-extra",
+                content="其他章节。",
+                metadata=item.metadata | {"page_number": 2, "attachment_id": 8, "chunk_index": 5},
+            )
+        )
+    index = PublicationIndex(rows[::-1] if reverse else rows)
+    assert index.scope(QUERY + "何时执行？", BOUNDS).references == {"n"}
