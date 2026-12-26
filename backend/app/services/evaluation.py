@@ -6,7 +6,7 @@ import re
 import shutil
 import uuid
 from collections.abc import AsyncIterator, Callable, Coroutine
-from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -550,22 +550,30 @@ class EvaluationApplicationService:
                 raise EvaluationLeaseLostError(f"evaluation run {run_id} lost its lease")
             await session.commit()
 
-    async def _heartbeat(self, run_id: int, token: str) -> None:
+    async def _heartbeat(
+        self, run_id: int, token: str, *, guard: asyncio.Timeout | None = None
+    ) -> None:
         # A zero-row update is definitive. A failed connection is inconclusive.
         # Use the *start* of the last confirmed renewal, never the time of a
         # failed attempt, to bound both backoff and a hung DB checkout/commit.
         clock = asyncio.get_running_loop().time
         interval = min(60.0, self.stale_after_seconds / 3)
-        deadline = clock() + self.stale_after_seconds
+        deadline = guard.when() if guard is not None else None
+        if deadline is None:
+            deadline = clock() + self.stale_after_seconds
         delay = interval
         while True:
             try:
-                async with asyncio.timeout_at(deadline):
+                # The supervisor owns the timer when both tasks are running.
+                # Do not cancel a driver's cleanup twice at the same deadline.
+                async with nullcontext() if guard is not None else asyncio.timeout_at(deadline):
                     await asyncio.sleep(delay)
                     started = clock()
                     if started >= deadline:
                         raise TimeoutError
                     await self._renew_heartbeat(run_id, token)
+                    if clock() >= deadline:
+                        raise TimeoutError
             except Exception as exc:
                 if not _renewal_can_retry(exc):
                     raise
@@ -577,6 +585,8 @@ class EvaluationApplicationService:
                 delay = min(1.0, interval / 2)
             else:
                 deadline = started + self.stale_after_seconds
+                if guard is not None:
+                    guard.reschedule(deadline)
                 delay = interval
 
     async def _run_with_heartbeat(
@@ -586,17 +596,32 @@ class EvaluationApplicationService:
         evaluation: Coroutine[Any, Any, EvaluationRunResult],
     ) -> EvaluationRunResult:
         """Stop in-flight work on lease loss. Drain both tasks before releasing ownership."""
+        clock = asyncio.get_running_loop().time
+        guard = asyncio.timeout_at(clock() + self.stale_after_seconds)
         work = asyncio.create_task(evaluation)
-        heartbeat = asyncio.create_task(self._heartbeat(run_id, token))
+        heartbeat = asyncio.create_task(self._heartbeat(run_id, token, guard=guard))
         try:
-            done, _ = await asyncio.wait((work, heartbeat), return_when=asyncio.FIRST_COMPLETED)
+            # Cancel work on expiry without waiting for the database driver
+            # to finish cleaning up a cancelled checkout or transaction.
+            try:
+                async with guard:
+                    done, _ = await asyncio.wait(
+                        (work, heartbeat), return_when=asyncio.FIRST_COMPLETED
+                    )
+            except TimeoutError as exc:
+                raise EvaluationLeaseLostError("heartbeat renewal deadline elapsed") from exc
             if heartbeat in done:
                 heartbeat.result()
-            return work.result()
+            result = work.result()
         finally:
             work.cancel()
             heartbeat.cancel()
             await asyncio.gather(work, heartbeat, return_exceptions=True)
+        # Even a timely answer may have waited out the lease in cleanup.
+        deadline = guard.when()
+        if deadline is not None and clock() >= deadline:
+            raise EvaluationLeaseLostError("heartbeat renewal deadline elapsed")
+        return result
 
     async def resume(
         self,
