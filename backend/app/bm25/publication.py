@@ -58,13 +58,17 @@ def _issued_names(title: str, number: str | None) -> tuple[set[str], bool]:
     names.update(_full_names(plain))
     if header.startswith(number + "《") or header.endswith(f"({number})"):
         return names, False
+    if conflicting_heading_number(title, number):
+        return names, True
     # Index the name independently of how the catalogue spells a serial
     # (e.g. 5 vs 05). Never use that heading to assign a catalogue number.
     mentions = document_number_mentions(header)
     if len(mentions) == 1 and mentions[0].key:
         key = mentions[0].key
-        names.update(_full_names(header.removeprefix(key).removesuffix(f"({key})")))
-    return names, conflicting_heading_number(title, number)
+        plain = header.removeprefix(key).removesuffix(f"({key})")
+        quoted = _QUOTED.fullmatch(plain)
+        names.update(_full_names(quoted[1] if quoted else plain))
+    return names, False
 
 
 def _compact(text: str) -> str:
