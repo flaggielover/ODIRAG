@@ -117,3 +117,22 @@ def test_bound_fact_is_current_and_has_one_owner_and_event(field, body, eligible
     hit = _source(body)
     assert bool(provision_evidence(q, (hit,))) is eligible
     assert EvidenceSufficiencyGate().assess(q, [hit]).sufficient is eligible
+
+
+@pytest.mark.parametrize(
+    "year,day,eligible",
+    [
+        ("", "3月31日", True),
+        ("2024年", "3月31日", False),
+        ("2024年", "2023年3月31日", False),
+        ("2024年", "2024年3月31日", True),
+    ],
+)
+@pytest.mark.parametrize("unrelated", ["培训时间", "培训截止日期"])
+def test_calendar_year_must_belong_to_the_requested_event(year, day, eligible, unrelated):
+    from app.rag.evidence import EvidenceSufficiencyGate
+
+    q = _NUMBER + year + _END
+    hit = _source(f"申请截止日期为{day}，{unrelated}为2024年4月10日。")
+    assert bool(provision_evidence(q, (hit,))) is eligible
+    assert EvidenceSufficiencyGate().assess(q, [hit]).sufficient is eligible

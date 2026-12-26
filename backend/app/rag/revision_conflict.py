@@ -74,6 +74,7 @@ _RETAINED = re.compile(
 _NOT_CURRENT = re.compile(
     r"(?:不[是为]|并非|非(?=[0-9])|原[为是定]|曾[为是]|此前[为是]|未(?:确定|定)为)"
 )
+_REQUESTED_YEAR = re.compile(r"(?<![0-9])([0-9]{4})年")
 _OTHER_EVENT = re.compile(r"生效|施行|实施|执行|实行")
 _SOURCE_FRAME = re.compile(r"^本(?:办法|通知|规定|细则|方案)(?:规定|明确)的?")
 
@@ -924,13 +925,13 @@ def _citation_values(source: str, money: bool) -> set[Decimal | tuple[int, int, 
     return {
         value
         for part in re.split(r"[。；;，,]", source)
-        if _APPLICATION_END.search(part)
+        if re.search(r"申请|申报|受理", part)
         or not (_OTHER_DATE.search(part) or _OTHER_EVENT.search(part))
         for value in _values(part, False)
     }
 
 
-def _single_value(source: str, money: bool) -> bool:
+def _single_value(source: str, money: bool, aspect: str) -> bool:
     # The gate hands off a complete chunk, not an extracted number. A second
     # distinct amount (or deadline) must not ride along on the first claim.
     values = _citation_values(source, money)
@@ -940,6 +941,11 @@ def _single_value(source: str, money: bool) -> bool:
     if isinstance(value, Decimal):
         return True
     year, month, day = value
+    # Only a year qualifying the numbered field constrains its date. Never
+    # borrow the publication year, the issuer key or a training date.
+    years = _REQUESTED_YEAR.findall(aspect.rsplit("号", 1)[-1])
+    if any(int(requested) != year for requested in years):
+        return False
     try:
         date(2000 if year == -1 else year, month, day)
     except ValueError:
@@ -963,7 +969,7 @@ def _supports_numbered_field(aspect: str, hit: RetrievalHit) -> bool:
     """An issuer key cannot make an unrelated date, budget or draft authoritative."""
     money = bool(_AMOUNT.search(aspect))
     source = "".join(hit.content.split())
-    if not _single_value(source, money):
+    if not _single_value(source, money, aspect):
         return False
     unit = _UNIT.search(aspect)
     program = _PROGRAM.search(aspect)
