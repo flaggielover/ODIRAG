@@ -90,7 +90,10 @@ def _revision_key(match: re.Match[str]) -> str:
 
 def _compact(text: str) -> str:
     compact = "".join(text.split()).casefold()
-    return _REVISION.sub(_revision_key, compact) if "年修订" in compact else compact
+    # Canonical full-width revision annotations inside a title require no rewrite.
+    if "年修订" in compact and ("(" in compact or "》（" in compact):
+        return _REVISION.sub(_revision_key, compact)
+    return compact
 
 
 def _topic_request(text: str, name: str) -> bool:
@@ -248,8 +251,7 @@ class PublicationIndex:
             for name in (self._reference_names(compact, numbers) | numbers) - own:
                 self._references.setdefault(name, set()).add(key)
 
-    def _specific(self, query: str) -> set[str] | None:
-        text = _compact(query)
+    def _specific(self, text: str) -> set[str] | None:
         matches = self._matching_names(text)
         if not matches:
             # An explicit title absent from the catalogue cannot be supplied
@@ -268,14 +270,13 @@ class PublicationIndex:
         return self._by_name[longest]
 
     def unique(self, query: str) -> bool:
-        return len(self._specific(query) or ()) == 1
+        return len(self._specific(_compact(query)) or ()) == 1
 
     def _outside_scope(
-        self, query: str, matches: set[str], numbers: set[str], start: str, end: str
+        self, text: str, matches: set[str], numbers: set[str], start: str, end: str
     ) -> PublicationScope:
         if not matches or numbers or not all(self._publications[key][0] for key in matches):
             return PublicationScope(frozenset())
-        text = _compact(query)
         if not _SPECIFIC_TITLE.search(text):
             return PublicationScope(frozenset(), topic_outside_window=True)
         # 市场, 社区 and 账号 contain characters that would normally
@@ -292,7 +293,9 @@ class PublicationIndex:
         return PublicationScope(frozenset(), listed_issues=issues)
 
     def scope(self, query: str, bounds: dict[str, str]) -> PublicationScope | None:
-        matches = self._specific(query)
+        # Only the heading is compacted. The number parser needs raw boundaries.
+        text = _compact(query)
+        matches = self._specific(text)
         # Keep issuer boundaries when a number follows the publication clause.
         numbers = _numbers(_PUBLICATION_PREFIX.sub("，", query))
         if len(numbers) == 1:
@@ -313,10 +316,10 @@ class PublicationIndex:
             # A topic list can accidentally match an older article verbatim.
             # Explicitly named originals and unknown/quarantined dates must
             # still fail closed, even if a regional sibling is in the window.
-            return self._outside_scope(query, matches, numbers, start, end)
+            return self._outside_scope(text, matches, numbers, start, end)
         # A regional heading by itself asks for a catalogue listing. When
         # a predicate follows the name, keep challenges to that fact.
-        heading = _PUBLICATION_PREFIX.sub("", _compact(query), count=1).rstrip("？?")
+        heading = _PUBLICATION_PREFIX.sub("", text, count=1).rstrip("？?") if "各" in text else ""
         if (
             heading.startswith(("各地", "各省", "各市", "各县"))
             and heading[2:].strip("《》") in self._by_name
