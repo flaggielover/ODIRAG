@@ -33,17 +33,21 @@ test.beforeEach(async ({ page }) => {
   await page.goto('/login?redirect=%2Fchat')
   await page.locator('#username').fill(E2E_USERNAME)
   await page.locator('#password').fill(E2E_PASSWORD)
+})
+
+async function enterChat(page: Page) {
   await page.locator('.login-submit').click()
   await page.waitForURL(url => url.pathname === '/chat')
-})
+}
 
 test('逐条预览、填入并发送全部已验证推荐', async ({ page }) => {
   const ready = page.waitForResponse(async r =>
     r.url().endsWith('/api/chat/starters') && r.ok() && (await r.json()).pending === false,
     { timeout: 90_000 },
   )
-  await page.reload()
-  const { items }: StarterPage = await (await ready).json()
+  // Observe the initial request. Reloading can discard its response body.
+  const [response] = await Promise.all([ready, enterChat(page)])
+  const { items }: StarterPage = await response.json()
   expect(items).toHaveLength(5)
   const labels = { detail: '梳理要点', scope: '核对条件', date: '查找日期' }
   expect(new Set(items.map(item => item.direction)).size).toBe(3)
@@ -72,6 +76,7 @@ test('逐条预览、填入并发送全部已验证推荐', async ({ page }) => 
 })
 
 test('独立可答和应拒答样本不依赖推荐筛选', async ({ page }) => {
+  await enterChat(page)
   const cases = [
     ['四川省软件企业的申报截止日期是什么时候？请引用原文。', '2026 年 9 月 30 日'],
     ['数字化改造项目按核定投入的比例是多少？请注明出处。', '30%'],
