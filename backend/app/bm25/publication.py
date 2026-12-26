@@ -34,6 +34,11 @@ _SERIES = re.compile(
 )
 _REVISION = re.compile(r"》?(?:（20\d{2}年修订）|\(20\d{2}年修订\))")
 _ORDINAL = re.compile(r"(?<=[〕\]】)）］﹞])第(?=[0-9０-９])")
+_JURISDICTION = re.compile(r"^[一-鿿]{1,6}?[省市县区]")
+_SHORT_REFERENCE = re.compile(
+    r"(?:现将|决定将|现对|关于|调整|修改|修订|更正|将|对)?《([^《》]{6,})》"
+)
+_QUALIFIER = re.compile(r"[（(]|实施细则|配套|修订版|试行|附件")
 _ACTION = re.compile(r"(?:现将|决定将|现对|修改|更正|调整)")
 
 
@@ -130,8 +135,23 @@ def _full_names(title: str) -> set[str]:
 
 
 def _aliases(names: set[str]) -> set[str]:
-    local = {re.sub(r"^[一-鿿]{1,6}?[省市县区]", "", key) for key in names}
+    local = {_JURISDICTION.sub("", key) for key in names}
     return names | {key for key in local if len(key) >= 6 and not _GENERIC_NAME.fullmatch(key)}
+
+
+def _same_origin(owner: BM25Document, notice: BM25Document, region: str) -> bool:
+    left, right = owner.metadata, notice.metadata
+    source = left.get("source_id")
+    if type(source) is not int or source <= 0 or type(right.get("source_id")) is not int:
+        return False
+    if source != right["source_id"] or right.get("attachment_id") is not None:
+        return False
+    if any(meta.get("city") not in (None, region) for meta in (left, right)):
+        return False
+    return all(
+        not left.get(field) or not right.get(field) or left[field] == right[field]
+        for field in ("region", "issuing_authority")
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -158,11 +178,15 @@ class PublicationIndex:
         self._series: dict[str, set[str]] = {}
         self._publications: dict[str, tuple[str, set[str]]] = {}
         if documents:
+            owners: dict[str, BM25Document] = {}
             for document in documents:
+                owners.setdefault(document.document_id, document)
                 self._register(document)
             # Resolve references after registration so order cannot affect recall.
             for document in documents:
                 self._link(document)
+                if "《" in document.content:
+                    self._link_local(document, owners)
 
     def _register(self, document: BM25Document) -> None:
         key = document.document_id
@@ -244,6 +268,31 @@ class PublicationIndex:
             start = quote.end()
         names.update(self._matching_names(text[start:]))
         return names
+
+    def _link_local(self, notice: BM25Document, owners: dict[str, BM25Document]) -> None:
+        # The date filter can hide another city or edition. Resolve uniqueness
+        # against the whole catalogue before selecting any publication window.
+        if re.search(r"[省市县区《》]", notice.title or ""):
+            return
+        text = _compact(notice.content)
+        match = _SHORT_REFERENCE.match(text)
+        if not match or "《" in text[match.end() :] or _QUALIFIER.match(text, match.end()):
+            return
+        local = match[1]
+        candidates = self._by_name.get(local)
+        if not candidates or len(candidates) != 1 or notice.document_id in candidates:
+            return
+        key = next(iter(candidates))
+        for name in self._publications[key][1]:
+            prefix = _JURISDICTION.match(name)
+            if (
+                prefix
+                and name[prefix.end() :] == local
+                and _same_origin(owners[key], notice, prefix[0])
+            ):
+                # Only add a challenge to the full name. Neither the notice nor
+                # the short name acquires any additional ownership.
+                self._references.setdefault(name, set()).add(notice.document_id)
 
     def _link(self, document: BM25Document) -> None:
         key = document.document_id
