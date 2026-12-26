@@ -15,7 +15,6 @@ from time import perf_counter
 from typing import Any
 
 import verifier_layers as layers
-
 from app.rag.evidence import EvidenceSufficiencyGate
 from app.rag.verification import (
     LexicalAnswerVerifier,
@@ -102,13 +101,38 @@ async def replay(
     }
 
 
+def coverage_comparison(paired: list[dict[str, Any]]) -> dict[str, int]:
+    """Keep every paired item, including failures at the shared coverage gate."""
+    blocked = [r for r in paired if not r["covered"]]
+    if any(r["primary"] for r in blocked):
+        raise ValueError("primary accepted without evidence coverage")
+    return {
+        "blocked": len(blocked),
+        "blocked_supported": sum(r["supported"] for r in blocked),
+        "blocked_shadow_accepts": sum(r["shadow"] for r in blocked),
+        "false_accepts": sum(
+            r["covered"] and r["shadow"] and not r["supported"] for r in paired
+        ),
+        "false_rejects": sum(
+            not (r["covered"] and r["shadow"]) and r["supported"] for r in paired
+        ),
+        "disagreements": sum(
+            r["primary"] != (r["covered"] and r["shadow"]) for r in paired
+        ),
+    }
+
+
 async def run(items: list[dict[str, Any]]) -> dict[str, Any]:
     rows = []
+    gate = EvidenceSufficiencyGate()
     with ThreadPoolExecutor(max_workers=1) as pool:
         worker = Worker(pool)
         for item in items:
             request = layers._request(item)
             row = await replay(worker, request)
+            # Extra offline counterfactual only. Exclude this second coverage
+            # assessment from shadow timing and the provider simulation.
+            row["covered"] = gate.assess(request.query, request.cited_hits).sufficient
             row["supported"] = item["supported"]
             rows.append(row)
     # Separate pass: no judge (even a fake one) during the shadow measurements.
@@ -133,6 +157,7 @@ async def run(items: list[dict[str, Any]]) -> dict[str, Any]:
             }
             for method in ("primary", "shadow")
         },
+        "shadow_with_coverage": coverage_comparison(scored),
         "simulation_only": {k: sum(b[k] for b in budgets) for k in budgets[0]},
     }
 

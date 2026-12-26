@@ -94,3 +94,40 @@ async def test_meter_has_no_provider_and_simulates_at_most_two_calls(replay):
         assert row["prompt_chars"] <= 6000 * row["simulated_calls"]
         assert row["max_output_tokens"] == 300 * row["simulated_calls"]
         assert row["judge_errors"] == 0
+
+
+@pytest.mark.parametrize(
+    "primary,shadow,covered,supported",
+    [
+        (False, True, False, False),
+        (False, True, False, True),
+        (False, True, True, True),
+        (True, False, True, True),
+    ],
+)
+def test_coverage_comparison_keeps_both_denominators(replay, primary, shadow, covered, supported):
+    row = {"primary": primary, "shadow": shadow, "covered": covered, "supported": supported}
+    report = replay.coverage_comparison([row])
+    decision = shadow and covered
+    assert report["blocked"] == int(not covered)
+    assert report["blocked_supported"] == int(not covered and supported)
+    assert report["blocked_shadow_accepts"] == int(shadow and not covered)
+    assert report["false_accepts"] == int(decision and not supported)
+    assert report["false_rejects"] == int(not decision and supported)
+    assert report["disagreements"] == int(decision != primary)
+    assert row["shadow"] is shadow
+
+
+def test_primary_cannot_bypass_coverage_in_paired_report(replay):
+    with pytest.raises(ValueError, match="coverage"):
+        replay.coverage_comparison([{"covered": False, "primary": True}])
+
+
+async def test_known_missing_document_is_visible_before_and_after_coverage(replay):
+    report = await replay.run([_case(replay)])
+    assert report["paired"] == 1
+    assert report["errors"]["primary"]["false_accepts"] == 0
+    gated = report["shadow_with_coverage"]
+    assert gated["blocked"] == 1 and gated["false_accepts"] == 0
+    assert gated["blocked_shadow_accepts"] == report["errors"]["shadow"]["false_accepts"]
+    assert not gated["disagreements"]
