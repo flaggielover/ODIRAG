@@ -678,6 +678,7 @@ def _display_name(hit: RetrievalHit) -> str:
 
 _REQUEST = re.compile(r"^(?:请问|请告知|请说明|请告诉我)\s*[,，:：]?\s*")
 _AUTHORITY = re.compile(r"^(?:根据|依据|按照|依照)\s*")
+_FILE_RULE = re.compile(rf"文件(?P<article>{_ARTICLE.pattern})?(?:中|的)?规定(?:的|[,，:：])")
 _PROVISION = re.compile(r"^(?:的)?(?:第[一二三四五六七八九十百零0-9]+条)?(?:的?规定)?[,，:：]?")
 
 
@@ -690,6 +691,13 @@ def _subject_frame(text: str, ref: NumberMention) -> bool:
         if not closing or not tail.startswith(closing):
             return False
         tail = tail[1:].strip()
+    # “文件中规定” introduces the field, not a policy named “文件中规定”.
+    # Still inspect the remainder for another policy or implementing rules.
+    if frame := _FILE_RULE.match(tail):
+        field = tail[frame.end() :].lstrip()
+        return bool(
+            _UNIT.match(field) or field.startswith(("补助", "补贴", "申请", "申报"))
+        ) and not any(mentions(field))
     # Do not reassign a predicate that belongs to a second policy.
     return not any(mentions(_PROVISION.sub("", tail)))
 
@@ -708,15 +716,30 @@ def _number_subject(aspect: str) -> NumberMention | None:
     return ref if _subject_frame(text, ref) else None
 
 
+def _numbered_sources(
+    aspect: str, hits: Sequence[RetrievalHit], ref: NumberMention
+) -> tuple[RetrievalHit, ...]:
+    owners = tuple(
+        h for h in hits if document_number_key(h.metadata.get("document_number")) == ref.key
+    )
+    frame = _FILE_RULE.search(aspect)
+    if not frame or not (article := frame["article"]):
+        return owners
+    # A mention, a sub-article or a mixed fragment is not a located article.
+    return tuple(
+        h
+        for h in owners
+        if re.match(rf"^\s*{article}\s+", h.content) and _ARTICLE.findall(h.content) == [article]
+    )
+
+
 def direct_sources(aspect: str, hits: Sequence[RetrievalHit]) -> Sequence[RetrievalHit]:
     """A document mentioned in the body cannot supply the numbered instrument's facts."""
     if not (_AMOUNT.search(aspect) or _LIMIT.search(aspect)):
         return hits
     ref = _number_subject(aspect)
     if ref:
-        return tuple(
-            h for h in hits if document_number_key(h.metadata.get("document_number")) == ref.key
-        )
+        return _numbered_sources(aspect, hits, ref)
     # The normal subject pool may still contain other notices when the
     # catalogue displays the policy name with its number attached.
     text = "".join(aspect.split())
