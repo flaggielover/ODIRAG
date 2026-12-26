@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Any
 
-from sqlalchemy import case, delete, select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased, selectinload
 
@@ -185,30 +185,25 @@ class IndexRepository:
         # Only the columns the record needs: selecting whole Document rows
         # shipped each document's full content and raw_content once per
         # chunk (k chunks -> k copies), all decoded on the event loop.
-        other = aliased(Chunk)
-        # Only compare the first body chunk. A snapshot of partial, filtered or
-        # stale chunks cannot prove that a short denial is the entire document.
-        complete = case(
-            (
-                (Chunk.chunk_index == 0)
-                & Chunk.attachment_id.is_(None)
-                & Chunk.page_number.is_(None)
-                & Chunk.attachment_snapshot.is_(None),
-                select(1)
-                .select_from(Document)
-                .where(
-                    Document.id == Chunk.document_id,
-                    Document.content == Chunk.content,
-                    ~Document.attachments.any(),
-                    ~select(other.id)
-                    .where(other.document_id == Document.id, other.id != Chunk.id)
-                    .correlate(Document, Chunk)
-                    .exists(),
-                )
-                .correlate(Chunk)
+        first, other = aliased(Chunk), aliased(Chunk)
+        # Compute eligibility as a single relation. Correlating this lookup
+        # with every result row can rescan the attachment table once per hit.
+        # The source text stays in SQL and even unindexed siblings disqualify.
+        whole = (
+            select(first.id)
+            .join(Document, Document.id == first.document_id)
+            .where(
+                first.chunk_index == 0,
+                first.attachment_id.is_(None),
+                first.page_number.is_(None),
+                first.attachment_snapshot.is_(None),
+                first.content == Document.content,
+                ~Document.attachments.any(),
+                ~select(other.id)
+                .where(other.document_id == first.document_id, other.id != first.id)
                 .exists(),
-            ),
-            else_=False,
+            )
+            .correlate(None)
         )
         rows = (
             await self.session.execute(
@@ -233,7 +228,7 @@ class IndexRepository:
                     Chunk.page_number,
                     Chunk.chunk_index,
                     Chunk.attachment_id,
-                    complete.label("complete_body"),
+                    Chunk.id.in_(whole).label("complete_body"),
                 )
                 .join(Document, Document.id == Chunk.document_id)
                 .outerjoin(Source, Source.id == Document.source_id)
