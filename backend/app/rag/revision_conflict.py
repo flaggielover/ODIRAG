@@ -218,10 +218,52 @@ _INTRO = re.compile(
 _BOUNDARY = re.compile(r"[。；;！？：:，,、\n《》]")
 
 
-def _regional_view(text: str, title: str, city: object) -> str:
+_LOCAL_TITLE = re.compile(r"([一-鿿]{1,12}?[市区县])([^《》()（）]{6,})")
+_LOCAL_FRAME = re.compile(r"(?:现将|决定将|现对|关于|调整|修改|修订|更正|将|对)?")
+_DERIVATIVE = re.compile(r"\s*(?:实施细则|配套|修订版|试行|附件|[（(](?:试行|暂行|[0-9]{4}年))")
+
+
+_ANNOTATION = re.compile(r"\s*[（(]([^）)\n]{1,120})[）)]")
+
+
+def _different_annotation(text: str, cursor: int, key: str | None) -> bool:
+    if _DERIVATIVE.match(text, cursor):
+        return True
+    if number := _ANNOTATION.match(text, cursor):
+        return "号" in number[1] and document_number_key(number[1]) != key
+    return False
+
+
+def _outside_city(text: str, city: str, local: str, title: str, key: str | None) -> str:
+    """Keep a jurisdiction outside 《》 attached to its own instrument."""
+    parts: list[str] = []
+    cursor = 0
+    for match in _TITLES.finditer(text):
+        prefix = text[cursor : match.start()]
+        cursor = match.end()
+        area = _BOUNDARY.split(prefix.rstrip())[-1]
+        lead = _INTRO.match(area)
+        actor = area[lead.end() :] if lead else area
+        if not _CITY.fullmatch(actor) or "".join(match[1].split()) != local:
+            parts.extend((prefix, match[0]))
+            continue
+        # Keep foreign labels explicit even when the document's catalogue
+        # title lacks the city. A derivative is not the same policy.
+        if _different_annotation(text, cursor, key):
+            parts.extend((prefix, match[0]))
+            continue
+        name = title if actor == city else actor + local
+        parts.extend((prefix.rstrip()[: -len(actor)], f"《{name}》"))
+    return "".join(parts) + text[cursor:]
+
+
+def _regional_view(text: str, title: str, city: object, key: str | None) -> str:
     """Bind a city-qualified notice without treating a shared suffix as a subject."""
+    if "《" in text and (split := _LOCAL_TITLE.fullmatch(title)):
+        return _outside_city(text, split[1], split[2], title, key)
     if not isinstance(city, str) or not _CITY.fullmatch(city) or title.startswith(city):
         return text
+    text = _outside_city(text, city, title, title, key)
     # Keep the issuer and the action outside the title. In particular, a
     # different city ending with the requested city's name is not an alias.
     text = _TITLES.sub(
@@ -250,7 +292,7 @@ def _regional_view(text: str, title: str, city: object) -> str:
 
 def _heading(hit: RetrievalHit, title: str, fact: RetrievalHit) -> str:
     key = document_number_key(fact.metadata.get("document_number"))
-    view = _regional_view(hit.title, title, fact.metadata.get("city"))
+    view = _regional_view(hit.title, title, fact.metadata.get("city"), key)
     return "".join(_owners(view, title, key).split())
 
 
@@ -269,7 +311,7 @@ def _sections(hit: RetrievalHit, title: str, fact: RetrievalHit) -> Iterator[lis
         return
     owner = hit.metadata.get("attachment_id") is None and _owns_heading(heading, title)
     carry = False
-    view = _regional_view(hit.content, title, city)
+    view = _regional_view(hit.content, title, city, key)
     for sentence in _sentences(_owners(view, title, key)):
         active = owner or carry
         carry = False
@@ -530,6 +572,88 @@ def _conflict_in_notice(
     return False
 
 
+def _compatible_origin(fact: RetrievalHit, notice: RetrievalHit, city: str) -> bool:
+    source = fact.metadata.get("source_id")
+    if (
+        type(source) is not int
+        or source <= 0
+        or type(notice.metadata.get("source_id")) is not int
+        or notice.metadata.get("source_id") != source
+    ):
+        return False
+    if any(h.metadata.get("city") not in (None, city) for h in (fact, notice)):
+        return False
+    for field in ("issuing_authority", "region"):
+        left, right = fact.metadata.get(field), notice.metadata.get(field)
+        if left and right and left != right:
+            return False
+    return notice.metadata.get("attachment_id") is None
+
+
+def _another_copy(local: str, fact: RetrievalHit, context: Sequence[RetrievalHit]) -> bool:
+    for hit in context:
+        if hit.document_id == fact.document_id:
+            continue
+        name = _EDITION.sub("", _display_name(hit))
+        if name == local or ((split := _LOCAL_TITLE.fullmatch(name)) and split[2] == local):
+            return True
+    return False
+
+
+def _local_transition(notice: RetrievalHit, name: str) -> str:
+    """Only a single explicit transition can challenge an abbreviated title."""
+    before, found, body = "".join(notice.content.split()).partition(f"《{name}》")
+    if not found or not _LOCAL_FRAME.fullmatch(before) or _DERIVATIVE.match(body):
+        return ""
+    if "《" in body or _DRAFT.search(notice.title) or "《" in notice.title:
+        return ""
+    # A separate heading naming a place, a version or an annotated number
+    # needs independent disambiguation, even for unsupported number syntax.
+    if _CITY.search(notice.title) or body.startswith(("（", "(")) or document_number_mentions(body):
+        return ""
+    body = body.removesuffix("。")
+    if not _CHANGE.search(body) or _UNASSERTED.search(body) or re.search("[。；;！？]", body):
+        return ""
+    return body
+
+
+def _replaces_value(update: _Claim, original: _Claim, title: str) -> bool:
+    if update.article and update.article != original.article:
+        return False
+    return (
+        len(update.values) == 2
+        and update.values[0] in original.values
+        and update.conflicts(original, title)
+    )
+
+
+def _short_replacement(
+    notice: RetrievalHit,
+    fact: RetrievalHit,
+    title: str,
+    money: bool,
+    originals: list[_Claim],
+    context: Sequence[RetrievalHit],
+) -> bool:
+    """A possible replacement can veto, never identify or supply the new fact.
+
+    A shared publication source alone is insufficient. Require an isolated,
+    unqualified reference and an explicit transition from the actual value.
+    A competing document or an edition must not borrow this transition.
+    """
+    split = _LOCAL_TITLE.fullmatch(title)
+    if not split or not _compatible_origin(fact, notice, split[1]):
+        return False
+    body = _local_transition(notice, split[2])
+    if not body or _another_copy(split[2], fact, context):
+        return False
+    return any(
+        _replaces_value(update, original, title)
+        for update in _claims(list(_parts(body)), money)
+        for original in originals
+    )
+
+
 def _contradicts(
     fact: RetrievalHit, title: str, money: bool, context: Sequence[RetrievalHit]
 ) -> bool:
@@ -544,6 +668,7 @@ def _contradicts(
         return False
     return any(
         _conflict_in_notice(notice, fact, title, money, originals)
+        or _short_replacement(notice, fact, title, money, originals, context)
         for notice in _notices(fact, context)
     )
 
