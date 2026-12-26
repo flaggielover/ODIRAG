@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import type { ChatResponse, QueryTrace } from '../src/api/types'
 
 const liveEnabled = process.env.E2E_LIVE === '1'
 
@@ -38,7 +39,28 @@ test.describe('真实栈生产验收（live-stack）', () => {
       process.env.E2E_QUERY ??
       '存量APP备案阶段是什么时间？已完成网站备案手续的APP是否需要重复填报主办者真实身份信息？'
     await page.locator('textarea[placeholder="输入查询"]').fill(query)
-    await page.getByRole('button', { name: '发送' }).click()
+    const [posted, recorded] = await Promise.all([
+      page.waitForResponse(r => r.url().endsWith('/api/chat') && r.request().method() === 'POST'),
+      page.waitForResponse(r => /\/api\/chat\/traces\/[a-f0-9-]+$/.test(r.url()) && r.request().method() === 'GET'),
+      page.getByRole('button', { name: '发送' }).click(),
+    ])
+    expect(posted.ok()).toBe(true)
+    expect(recorded.ok()).toBe(true)
+    const result: ChatResponse = await posted.json()
+    const trace: QueryTrace = await recorded.json()
+    expect(trace.trace_id).toBe(result.trace_id)
+    expect(trace.user_query === query).toBe(true)
+    expect(result.refusal).toBe(false)
+    expect(trace.refusal).toBe(false)
+    expect(trace.bm25_results_json.length, 'BM25 hits for the indexed probe').toBeGreaterThan(0)
+    expect(trace.vector_results_json.length, 'Vector hits for the indexed probe').toBeGreaterThan(0)
+    expect(result.citations.length).toBeGreaterThan(0)
+    for (const citation of result.citations) {
+      const matches = (hit: Record<string, unknown>) =>
+        hit.document_id === citation.document_id && hit.chunk_id === citation.chunk_id
+      expect(trace.final_context_json.some(matches), 'Citation in final context').toBe(true)
+      expect(trace.citations_json.some(matches), 'Citation in persisted trace').toBe(true)
+    }
     await expect(page.locator('.evidence-card').first()).toBeVisible({ timeout: 60_000 })
     await expect(page.locator('.trace-inspector').getByText(/Trace ID/)).toBeVisible()
 

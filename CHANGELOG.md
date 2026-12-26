@@ -10,6 +10,10 @@ implementation entries remain under `Unreleased`.
 
 - NEW-17 separates a matched subsidy fund title from the requested effective date.
 
+### Browser acceptance
+
+- Require both retrieval channels and trace-bound citations for the live probe. Observe starter responses before login completes.
+
 ### Evaluation reliability
 
 - Phase 6 WP-ENG (#23) isolates SQLite request transactions, checks evaluation counts
