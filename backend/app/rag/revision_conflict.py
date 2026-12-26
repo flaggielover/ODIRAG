@@ -840,6 +840,45 @@ def _independent_subject(sentence: str) -> bool:
     )
 
 
+def _local_field_clause(local: str, clause: str) -> str:
+    # A deictic instrument type still has to match the named policy.
+    reference = "本" + local[-2:]
+    if local.endswith(("办法", "规定", "方案", "细则", "条例")) and clause.startswith(reference):
+        return _SOURCE_FRAME.sub("", clause).removeprefix(reference)
+    return clause
+
+
+def _partial_retractions(
+    fact: RetrievalHit, notice: RetrievalHit, local: str, sentence: str
+) -> Iterator[str]:
+    """A possible change in one complete clause can veto, never assert a value."""
+    name = f"《{local}》"
+    prefix, found, body = sentence.partition(name)
+    if not found or not _LOCAL_FRAME.fullmatch(prefix) or not _UNASSERTED.search(body):
+        return
+    # A freestanding cancellation or a collective denial can govern the
+    # entire list. Do not infer a narrower scope from the order of fields.
+    if re.search(r"上述|以上|前述|均|全部", body) or re.search(r"(?<=\d)\s+(?=\d)", notice.content):
+        return
+    clauses = re.split("[，,]", body)
+    source = "".join(fact.content.split())
+    changes = []
+    for clause in clauses:
+        if transition := _DIRECT_SUBSTITUTION.fullmatch(_local_field_clause(local, clause)):
+            # A new place or an unquoted instrument can introduce a different
+            # field. Require the stated label itself, not just its suffix.
+            if transition["label"] + "为" not in source:
+                return
+            changes.append(transition[0])
+        elif not (_DENIED_SUBSTITUTION.fullmatch(clause) or _DENIED_EVENT.fullmatch("@" + clause)):
+            return
+    if len(changes) == len(clauses):
+        return
+    for change in changes:
+        if action := _local_transition(replace(notice, content=prefix + name + change), local):
+            yield action
+
+
 def _local_transitions(
     fact: RetrievalHit, notice: RetrievalHit, city: str, local: str, context: Sequence[RetrievalHit]
 ) -> Iterator[str]:
@@ -854,13 +893,15 @@ def _local_transitions(
         return
     text = "".join(notice.content.split()).removesuffix("。")
     parts = text.split("。")
-    if len(parts) < 2 or not all(_independent_subject(part) for part in parts):
+    if not all(_independent_subject(part) for part in parts):
         return
     if _competing_heading(local, fact, context):
         return
     for part in parts:
         if body := _local_transition(replace(notice, content=part), local):
             yield body
+        else:
+            yield from _partial_retractions(fact, notice, local, part)
 
 
 def _replaces_value(update: _Claim, original: _Claim, title: str) -> bool:
@@ -1181,10 +1222,11 @@ def _parallel_denial(
 # A denial of a transition needs the actual old field, not just a similar
 # amount or a nearby date. Keep the complete label to check it verbatim.
 _OLD_OR_NEW = rf"(?:{_MONEY.pattern}|{_DATE.pattern})"
-_DENIED_SUBSTITUTION = re.compile(
+_DIRECT_SUBSTITUTION = re.compile(
     rf"(?P<label>[一-鿿]{{2,30}})由(?P<old>{_OLD_OR_NEW})"
-    rf"(?:调整为|变更为|改为|延长至|推迟至)(?P<new>{_OLD_OR_NEW})的{_RETRACTION.pattern}"
+    rf"(?:调整为|变更为|改为|延长至|推迟至)(?P<new>{_OLD_OR_NEW})"
 )
+_DENIED_SUBSTITUTION = re.compile(rf"{_DIRECT_SUBSTITUTION.pattern}的{_RETRACTION.pattern}")
 
 
 def _retracted_substitution(fact: RetrievalHit, body: str) -> bool:
