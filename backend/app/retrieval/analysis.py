@@ -6,11 +6,13 @@ from dataclasses import InitVar, dataclass, field
 from datetime import date
 from typing import Any
 
+from app.bm25.publication import PublicationScope
+
 
 class _ChannelScope:
     """Local dispatch constraints are not part of the public analysis dataclass."""
 
-    _publication_ids: frozenset[str]
+    _scope: PublicationScope | None
 
 
 @dataclass(frozen=True)
@@ -20,15 +22,19 @@ class RetrievalQueryAnalysis(_ChannelScope):
     terms: tuple[str, ...]
     inferred_filters: dict[str, Any] = field(default_factory=dict)
     applied_filters: dict[str, Any] = field(default_factory=dict)
-    scope: InitVar[frozenset[str]] = frozenset()
+    scope: InitVar[PublicationScope | None] = None
 
-    def __post_init__(self, scope: frozenset[str]) -> None:
-        object.__setattr__(self, "_publication_ids", scope)
+    def __post_init__(self, scope: PublicationScope | None) -> None:
+        object.__setattr__(self, "_scope", scope)
 
     def channel_filters(self) -> dict[str, Any]:
-        if self._publication_ids:
-            return {**self.applied_filters, "_publication_ids": self._publication_ids}
-        return self.applied_filters
+        if self._scope is None:
+            return self.applied_filters
+        candidates = self._scope.originals | self._scope.references
+        return {**self.applied_filters, "_publication_ids": candidates}
+
+    def can_cite(self, document_id: str) -> bool:
+        return self._scope is None or document_id in self._scope.originals
 
 
 class RetrievalQueryAnalyzer:
@@ -70,7 +76,7 @@ class RetrievalQueryAnalyzer:
     def __init__(
         self,
         mentions_title: Callable[[str], bool] | None = None,
-        publication_scope: Callable[[str, dict[str, str]], frozenset[str] | None] | None = None,
+        publication_scope: Callable[[str, dict[str, str]], PublicationScope | None] | None = None,
     ) -> None:
         self._publication_scope = publication_scope
         self._mentions_title = mentions_title
@@ -82,14 +88,14 @@ class RetrievalQueryAnalyzer:
         if not normalized:
             raise ValueError("query must not be empty")
         supplied = explicit_filters or {}
-        inferred, ids = self._publication_filters(normalized, supplied)
+        inferred, scope = self._publication_filters(normalized, supplied)
         self._infer_region(normalized, inferred)
         unknown = set(supplied) - _ALLOWED_FILTERS
         if unknown:
             raise ValueError(f"unsupported metadata filters: {sorted(unknown)}")
         applied = {**inferred, **supplied}
         terms = tuple(dict.fromkeys(_terms(normalized)))
-        return RetrievalQueryAnalysis(query, normalized, terms, inferred, applied, ids)
+        return RetrievalQueryAnalysis(query, normalized, terms, inferred, applied, scope)
 
     def _infer_region(self, query: str, filters: dict[str, Any]) -> None:
         lowered = query.lower()
@@ -100,24 +106,26 @@ class RetrievalQueryAnalyzer:
 
     def _publication_filters(
         self, query: str, supplied: dict[str, Any]
-    ) -> tuple[dict[str, str], frozenset[str]]:
+    ) -> tuple[dict[str, str], PublicationScope | None]:
         unquoted = re.sub(r"《[^《》]+》", " ", query)
         bounds = self._window(unquoted)
         if not bounds:
-            return {}, frozenset()
-        if self._listing.search(unquoted) and not self._temporal.search(unquoted):
-            return bounds, frozenset()
-        if len(bounds) == 1 and self._publication_scope:
-            ids = self._publication_scope(query, bounds)
-            if ids is not None:
-                if ids and bounds.keys() & supplied.keys():
-                    return {}, frozenset()
-                return ({}, ids) if ids else (bounds, ids)
+            return {}, None
+        listing = self._listing.search(unquoted) and not self._temporal.search(unquoted)
+        if self._publication_scope:
+            effective = {key: str(supplied.get(key, value)) for key, value in bounds.items()}
+            scope = self._publication_scope(query, effective)
+            if scope is not None:
+                if listing or len(bounds) == 2:
+                    return bounds, PublicationScope(scope.originals)
+                return {}, scope
+        if listing:
+            return bounds, None
         if unquoted != query or self._temporal.search(query):
-            return {}, frozenset()
+            return {}, None
         if len(bounds) == 1 and self._mentions_title and self._mentions_title(query):
-            return {}, frozenset()
-        return bounds, frozenset()
+            return {}, None
+        return bounds, None
 
     def _window(self, query: str) -> dict[str, str]:
         if self._unsafe_window.search(query) or "《" in query or "》" in query:

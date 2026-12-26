@@ -15,7 +15,7 @@ import numpy as np
 from numpy.typing import NDArray
 from rank_bm25 import BM25Okapi
 
-from app.bm25.publication import PublicationIndex
+from app.bm25.publication import PublicationIndex, PublicationScope
 from app.corpus.manifest import ChunkEntry, CorpusManifest, EmbeddingSpec, content_sha256
 from app.retrieval.models import RetrievalHit
 
@@ -161,10 +161,7 @@ class BM25Index:
         ranks[sorted(range(len(documents)), key=lambda index: documents[index].chunk_id)] = (
             np.arange(len(documents), dtype=np.intp)
         )
-        titles = PublicationIndex()
-        for document in documents:
-            titles.add(document)
-        self._titles = titles
+        self._titles = PublicationIndex(documents)
         self._documents = documents
         self._chunk_order = ranks
         self._scorer = scorer
@@ -178,7 +175,7 @@ class BM25Index:
         """Whether the most specific matching name identifies a single document."""
         return self._titles.unique(query)
 
-    def publication_scope(self, query: str, bounds: dict[str, str]) -> frozenset[str] | None:
+    def publication_scope(self, query: str, bounds: dict[str, str]) -> PublicationScope | None:
         return self._titles.scope(query, bounds)
 
     def content_hash(self, chunk_id: str) -> str | None:

@@ -1,8 +1,9 @@
-"""Resolve publication windows against titles and their quoted references at index time."""
+"""Bind publication dates to the published instruments, not to files citing them."""
 
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -11,96 +12,120 @@ if TYPE_CHECKING:
 _GENERIC_NAME = re.compile(
     r"(?:暂行|管理|实施|试行|工作|有关)*(?:办法|细则|通知|公告|文件|方案|规定|意见|决定|条例|政策)"
 )
-_EDITION = re.compile(r"[（(](?:试行|暂行|修订)[）)]$")
+_EDITION = re.compile(r"[（(](?:20\d{2}年)?(?:试行|暂行|修订)[）)]$")
+_ISSUANCE = re.compile(r"(?:印发|颁发|颁布|发布|公布|下发)《([^《》]+)》")
+_QUOTED = re.compile(r"《([^《》]+)》")
+_REGION = re.compile(r"(?<!各)[省市县区]$")
+_NUMBERED = re.compile(r"^《([^《》]+)》[（(]?[一-鿿]{1,12}[〔【]\d{4}[〕】]\d+号[）)]?$")
+
+
+def _compact(text: str) -> str:
+    return "".join(text.split()).casefold()
 
 
 def _full_names(title: str) -> set[str]:
-    """Conservative recall keys, never policy identity or answer evidence."""
-    text = "".join(title.split()).casefold()
-    forms = {text.strip("《》"), *re.findall(r"《([^《》]+)》", text)}
-    forms.update({_EDITION.sub("", key) for key in forms})
-    return forms
+    text = _compact(title)
+    # A decision amending 《X》 is not a newly published copy of X.
+    # The exception is the issuing wrapper, e.g. 关于印发《X》的通知.
+    names = {text, *_ISSUANCE.findall(text), *_NUMBERED.findall(text)}
+    names.update({_EDITION.sub("", key) for key in names})
+    names.update({key[1:-1] for key in names if _QUOTED.fullmatch(key)})
+    names.update({_EDITION.sub("", key) for key in names})
+    return {key for key in names if len(key) >= 3 and not _GENERIC_NAME.fullmatch(key)}
 
 
-def _instrument_names(title: str) -> set[str]:
-    forms = _full_names(title)
-    # A distinctive local name can be used without its administrative prefix.
-    # Retain the complete name too. Do not match arbitrary short substrings.
-    local = {re.sub(r"^[一-鿿]{1,6}?[省市县区]", "", key) for key in forms}
-    forms.update(key for key in local if len(key) >= 6)
-    return {key for key in forms if len(key) >= 3 and not _GENERIC_NAME.fullmatch(key)}
+def _aliases(names: set[str]) -> set[str]:
+    local = {re.sub(r"^[一-鿿]{1,6}?[省市县区]", "", key) for key in names}
+    return names | {key for key in local if len(key) >= 6 and not _GENERIC_NAME.fullmatch(key)}
+
+
+@dataclass(frozen=True, slots=True)
+class PublicationScope:
+    # An empty set of originals is a real constraint, distinct from no scope.
+    originals: frozenset[str]
+    references: frozenset[str] = frozenset()
 
 
 class PublicationIndex:
-    def __init__(self) -> None:
-        self._by_prefix: dict[str, dict[str, set[str]]] = {}
+    def __init__(self, documents: list[BM25Document] | None = None) -> None:
+        self._by_name: dict[str, set[str]] = {}
+        self._lengths: dict[str, set[int]] = {}
         self._references: dict[str, set[str]] = {}
         self._publications: dict[str, tuple[str, set[str]]] = {}
+        if documents:
+            for document in documents:
+                self._register(document)
+            # Resolve references after registration so order cannot affect recall.
+            for document in documents:
+                self._link(document)
 
-    def add(self, document: BM25Document) -> None:
+    def _register(self, document: BM25Document) -> None:
         key = document.document_id
+        if key in self._publications:
+            return
         title = document.title or ""
-        if key not in self._publications:
-            when = str(document.metadata.get("publish_date") or "")
-            self._publications[key] = when, _full_names(title)
-            for name in _instrument_names(title):
-                self._by_prefix.setdefault(name[:2], {}).setdefault(name, set()).add(key)
-        for text in (title, document.content):
-            for reference in re.findall(r"《([^《》]+)》", text):
-                name = "".join(reference.split()).casefold()
-                if name != "".join(title.split()).strip("《》").casefold():
-                    self._references.setdefault(name, set()).add(key)
+        names = _full_names(title)
+        when = str(document.metadata.get("publish_date") or "")
+        self._publications[key] = when, names
+        for name in _aliases(names):
+            self._owners(name).add(key)
 
-    def _matching_names(self, query: str) -> dict[str, set[str]]:
-        text = "".join(query.split()).casefold()
+    def _owners(self, name: str) -> set[str]:
+        self._lengths.setdefault(name[:3], set()).add(len(name))
+        return self._by_name.setdefault(name, set())
+
+    def _matching_names(self, text: str) -> set[str]:
+        # Prefix and length lookup avoids comparing every title with every chunk.
         return {
-            name: ids
-            for prefix in {text[i : i + 2] for i in range(len(text) - 1)}
-            for name, ids in self._by_prefix.get(prefix, {}).items()
-            if name in text
+            name
+            for i in range(len(text) - 2)
+            for length in self._lengths.get(text[i : i + 3], ())
+            if (name := text[i : i + length]) in self._by_name
         }
 
-    @staticmethod
-    def _specific(matches: dict[str, set[str]]) -> set[str]:
-        # A regional name takes precedence over the shorter shared alias.
+    def _link(self, document: BM25Document) -> None:
+        key = document.document_id
+        own = self._publications[key][1]
+        for text in (document.title or "", document.content):
+            compact = _compact(text)
+            # A quoted title can be known only by reference. Remember the
+            # empty owner set so that a shorter regional alias cannot win.
+            for quoted in _QUOTED.findall(compact):
+                if len(quoted) >= 6 and not _GENERIC_NAME.fullmatch(quoted):
+                    self._owners(quoted)
+            for name in self._matching_names(compact) - own:
+                self._references.setdefault(name, set()).add(key)
+
+    def _specific(self, query: str) -> set[str] | None:
+        text = _compact(query)
+        matches = self._matching_names(text)
         if not matches:
-            return set()
+            return None
+        # A regional name takes precedence over the shorter shared alias.
         longest = max(matches, key=len)
-        return matches[longest] if all(name in longest for name in matches) else set()
+        if not all(name in longest for name in matches):
+            return None
+        if _REGION.search(text.partition(longest)[0]):
+            return set()
+        return self._by_name[longest]
 
     def unique(self, query: str) -> bool:
-        return len(self._specific(self._matching_names(query))) == 1
+        return len(self._specific(query) or ()) == 1
 
-    def scope(self, query: str, bounds: dict[str, str]) -> frozenset[str] | None:
-        """None means no binding, empty means use the ordinary publication filter."""
-        names_found = self._matching_names(query)
-        matches = self._specific(names_found)
-        if not matches:
+    def scope(self, query: str, bounds: dict[str, str]) -> PublicationScope | None:
+        matches = self._specific(query)
+        if matches is None:
             return None
         start = bounds.get("publish_date_gte", "")
         end = bounds.get("publish_date_lte", "9999-12-31")
-        selected = set()
-        selected_names: set[str] = set()
+        selected: set[str] = set()
+        names: set[str] = set()
         for key in matches:
-            when, names = self._publications[key]
+            when, owned = self._publications[key]
             if when and start <= when <= end:
                 selected.add(key)
-                selected_names.update(names)
-        # An unambiguous instrument may also have unquoted follow-ups.
-        # Keep the original unrestricted recall when no sibling can leak in.
-        if (
-            len(matches) == 1
-            and all(ids == matches for ids in names_found.values())
-            and (selected or not self._publications[next(iter(matches))][0])
-        ):
-            return None
-        # Read each reference posting once, even for repeated editions.
-        related = {
-            key
-            for name in selected_names
-            for key in self._references.get(name, ())
-            if self._publications[key][0] >= start or not self._publications[key][0]
+                names.update(owned)
+        references = {
+            key for name in names for key in self._references.get(name, ()) if key not in selected
         }
-        if related - selected:
-            return frozenset(selected | related)
-        return frozenset()
+        return PublicationScope(frozenset(selected), frozenset(references))

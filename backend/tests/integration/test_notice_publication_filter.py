@@ -312,3 +312,159 @@ async def test_regional_policy_with_later_notices(app, client, auth_headers):
         query = f"{year}之前发布的{SUBJECT}有哪些？"
         result = await _publication_answer(client, auth_headers, query, {"a"})
         assert {c["document_id"] for c in result["citations"]} == {"a"}
+
+
+@pytest.mark.parametrize(
+    ("title", "body"),
+    [
+        ("丙县" + SUBJECT, f"参照《甲市{SUBJECT}》制定本办法。每艘渔船更新补助标准为9万元。"),
+        (f"关于学习《甲市{SUBJECT}》的通知", "丙县每艘渔船更新补助标准为9万元。"),
+    ],
+)
+async def test_incidental_reference_may_challenge_but_not_supply_amount(
+    app, client, auth_headers, title, body
+):
+    # Register the citing document first to catch order-dependent reference indexes.
+    await _index_publications(
+        app,
+        client,
+        auth_headers,
+        [("x", title, date(2025, 1, 1), body), REGIONAL[0], REGIONAL[2]],
+    )
+    for boundary in ("2023之前", "2023年之前"):
+        query = f"{boundary}发布的{SUBJECT}中，每艘渔船更新补助标准是多少？"
+        result = await _publication_answer(client, auth_headers, query, {"a", "x"})
+        assert not result["refusal"] and "6万元" in result["answer"]
+        assert "9万元" not in result["answer"]
+        assert [c["document_id"] for c in result["citations"]] == ["a"]
+
+
+@pytest.mark.parametrize("include_original", [True, False])
+async def test_empty_named_window_never_falls_back_to_sibling_or_reference(
+    app, client, auth_headers, include_original
+):
+    records = [
+        REGIONAL[2],
+        (
+            "n",
+            f"关于修改《甲市{SUBJECT}》的通知",
+            date(2025, 1, 1),
+            "每艘渔船更新补助标准调整为8万元。",
+        ),
+    ]
+    if include_original:
+        records.append(REGIONAL[0])
+    await _index_publications(app, client, auth_headers, records)
+    for boundary in ("2023以后", "2023年以后"):
+        for subject in ("甲市" + SUBJECT, f"《甲市{SUBJECT}》"):
+            for question in ("中，每艘渔船更新补助标准是多少", "有哪些"):
+                query = f"{boundary}发布的{subject}{question}？"
+                result = await _publication_answer(client, auth_headers, query, set())
+                assert result["refusal"] and not result["citations"]
+
+
+@pytest.mark.parametrize("sibling", [True, False])
+async def test_unquoted_notice_survives_even_with_a_distractor(app, client, auth_headers, sibling):
+    target = "甲市" + SUBJECT
+    distraction = (
+        REGIONAL[2]
+        if sibling
+        else ("x", f"关于学习《{target}》的通知", date(2024, 1, 1), "请及时宣传政策。")
+    )
+    records = [
+        ("n", "关于调整有关工作的通知", date(2024, 1, 1), f"{target}延期至2025年7月1日起执行。"),
+        distraction,
+        ("a", target, date(2022, 1, 1), f"本办法自{OLD}起执行。"),
+    ]
+    await _index_publications(app, client, auth_headers, records)
+    expected = {"a", "n"} if sibling else {"a", "n", "x"}
+    for boundary in ("2023之前", "2023年之前"):
+        for verb in ("执行", "施行"):
+            query = f"{boundary}发布的《{target}》何时{verb}？"
+            result = await _publication_answer(client, auth_headers, query, expected)
+            assert result["refusal"] and "conflicting_evidence" in result["refusal_reasons"]
+            assert OLD not in result["answer"] and not result["citations"]
+
+
+@pytest.mark.parametrize("cited", ["a", "x"])
+async def test_reference_excluded_from_generation_and_citations(cited):
+    from app.llm import AnswerResult
+    from tests.unit.test_chat_grounding import _service
+
+    title = "甲市" + SUBJECT
+    amount = "每艘渔船更新补助标准为5万元。"
+    service = await _service(
+        AnswerResult(answer=amount, cited_chunk_ids=[cited]),
+        documents=[
+            ("a", amount, title, "https://example.gov/a"),
+            (
+                "x",
+                "丙县每艘渔船更新补助标准为9万元。",
+                f"关于学习《{title}》的通知",
+                "https://example.gov/x",
+            ),
+        ],
+    )
+    query = f"2027之前发布的{SUBJECT}中，每艘渔船更新补助标准是多少？"
+    result = await service.answer(query)
+    assert set(result.evidence_sufficiency.supported_chunk_ids) == {"a", "x"}
+    assert service.orchestrator.calls == 1
+    assert [hit["chunk_id"] for hit in service.orchestrator.contexts[0]] == ["a"]
+    assert "9万元" not in str(service.orchestrator.contexts)
+    assert result.selected_context_chunk_ids == ("a",)
+    assert result.refusal == (cited == "x")
+    assert [c.chunk_id for c in result.citations] == (["a"] if cited == "a" else [])
+
+
+async def test_only_reference_passes_explicit_filter_never_calls_generation():
+    from app.llm import AnswerResult
+    from tests.unit.test_chat_grounding import _service
+
+    title = "甲市" + SUBJECT
+    amount = "每艘渔船更新补助标准为5万元。"
+    service = await _service(
+        AnswerResult(answer=amount, cited_chunk_ids=["x"]),
+        documents=[
+            ("a", amount, title, "https://example.gov/a"),
+            ("x", amount, f"关于学习《{title}》的通知", "https://example.gov/x"),
+        ],
+    )
+    query = f"2027之前发布的{SUBJECT}中，每艘渔船更新补助标准是多少？"
+    result = await service.answer(query, explicit_filters={"document_id": "document-x"})
+    assert {h.document_id for h in result.retrieval_trace.final_results} == {"document-x"}
+    assert result.refusal and not result.citations and service.orchestrator.calls == 0
+
+
+async def test_reference_does_not_reinstate_policy_excluded_by_grounding():
+    from dataclasses import replace
+
+    from app.llm import AnswerResult
+    from tests.unit.test_chat_grounding import _service
+
+    title = "甲市" + SUBJECT
+    amount = "每艘渔船更新补助标准为5万元。"
+    service = await _service(
+        AnswerResult(answer=amount, cited_chunk_ids=["a"]),
+        documents=[
+            ("a", amount, title, "https://example.gov/a"),
+            ("x", amount, f"关于修改《{title}》的决定", "https://example.gov/x"),
+        ],
+    )
+    query = f"2027之前发布的{SUBJECT}中，每艘渔船更新补助标准是多少？"
+    trace = await service.retrieval_engine.search(query)
+    hits = [
+        replace(
+            hit,
+            metadata={
+                **hit.metadata,
+                "policy_key": "shared",
+                "publish_date": "2022-01-01" if hit.chunk_id == "a" else "2026-02-01",
+            },
+        )
+        for hit in trace.final_results
+    ]
+    first = service.grounding.assess(query, hits)
+    assert first.sufficient and first.outdated and [c.chunk_id for c in first.citations] == ["x"]
+    selected = service._ground_publication(query, trace, hits)
+    assert not selected.sufficient and selected.outdated == first.outdated
+    assert not selected.citations
