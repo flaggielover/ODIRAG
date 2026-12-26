@@ -961,12 +961,125 @@ def _commencement_conflict(
     return timing_conflict([fact], relevant)
 
 
+# Classify an implicit value request by the operation, answer unit and
+# boundary direction. Publication years and list counts are not benefits.
+_QUANTITY = re.compile(r"多少(?![年月日天个份艘人户家辆次项台]|万?分之)")
+_BENEFIT_ACTION = re.compile(r"能补|补[贴助]|资助|奖补|补偿|领取")
+_NONMONETARY = re.compile(
+    r"比例|百分|占比|数量|年龄|多少[年月日天个份艘人户家辆次项台]|几[岁年月日]"
+)
+_CEILING = re.compile(r"最高|上限|至多|封顶")
+_APPLICATION = re.compile(r"申请|申报|报名")
+_RECEIVER_REQUEST = re.compile(r"向谁|哪个部门|哪个单位|何处受理|受理部门")
+_RECEIVER = re.compile(
+    r"(?:由([一-鿿]{2,24})受理|受理(?:部门|单位)(?:调整|变更|更改|改)?[为是]([一-鿿]{2,24}))"
+)
+_LATER_STAGE = re.compile(r"发放|拨付|领取|到账|审核|公示|审批")
+_END_POINT = re.compile(r"最[晚迟]|为止|最后(?:一天|期限)")
+_DURATION_FIELD = re.compile(r"船龄|车龄|工龄|树龄")
+_DURATION_VALUE = re.compile(
+    r"(?P<op>不超过|不得超过|不满|满|至少|不低于|超过|不足)?"
+    r"(?<![0-9一二三四五六七八九十两])"
+    r"(?P<years>[0-9]{1,3}|[一二三四五六七八九两]?十[一二三四五六七八九]?|[一二三四五六七八九两])年"
+    r"(?P<post>以上|以下|以内)?"
+)
+
+
+def _asks_benefit(text: str) -> bool:
+    if _AMOUNT.search(text):
+        return True
+    if not _BENEFIT_ACTION.search(text) or _NONMONETARY.search(text):
+        return False
+    return bool(_CEILING.search(text) or _QUANTITY.search(text))
+
+
+def _duration_value(clause: str) -> tuple[str, float, str] | None:
+    # Import here to keep the lexical verifier's evidence dependency acyclic.
+    from app.rag.verification.rules import parse_chinese_number
+
+    values = list(_DURATION_VALUE.finditer(clause))
+    if len(values) != 1:
+        return None
+    value = values[0]
+    years = value["years"]
+    count = float(years) if years.isdecimal() else parse_chinese_number(years)
+    if count is None:
+        return None
+    return (value["op"] or "", count, value["post"] or "")
+
+
+def _attribute_value(clause: str, label: str) -> str | tuple[str, float, str] | None:
+    if label == "受理":
+        receiver = _RECEIVER.search(clause)
+        return (receiver[1] or receiver[2]) if receiver else None
+    return _duration_value(clause)
+
+
+def _mentions_attribute(clause: str, label: str) -> bool:
+    if label == "受理":
+        return "受理部门" in clause or "受理单位" in clause or bool(_RECEIVER.search(clause))
+    return label in clause
+
+
+def _attribute_request(question: str) -> str:
+    if match := _DURATION_FIELD.search(question):
+        return match[0]
+    if _RECEIVER_REQUEST.search(question) and ("受理" in question or _APPLICATION.search(question)):
+        return "受理"
+    return ""
+
+
+def _attribute_updates(parts: list[str], label: str) -> Iterator[str]:
+    for i, part in enumerate(parts):
+        if not _mentions_attribute(part, label) or _UNASSERTED.search(part):
+            continue
+        if i + 1 < len(parts) and _RETRACTION.fullmatch(parts[i + 1]):
+            continue
+        if _CHANGE.search(part) or _WITHDRAW.search(part):
+            yield part
+
+
+def _attribute_changed(
+    fact: RetrievalHit, title: str, context: Sequence[RetrievalHit], label: str
+) -> bool:
+    # Compare the requested relationship, including any bound on a duration.
+    clauses = re.split(r"[。；;，,]", "".join(fact.content.split()))
+    originals = {
+        _attribute_value(part, label)
+        for part in clauses
+        if _mentions_attribute(part, label) and not _UNASSERTED.search(part)
+    }
+    if not originals:
+        return False
+    for notice in _notices(fact, context):
+        for parts in _sections(notice, title, fact):
+            for part in _attribute_updates(parts, label):
+                value = _attribute_value(part, label)
+                if value is None or originals != {value} or _WITHDRAW.search(part):
+                    return True
+    return False
+
+
 def _veto(question: str, title: str, fact: RetrievalHit, context: Sequence[RetrievalHit]) -> bool:
-    money = bool(_AMOUNT.search(question))
-    if money or _LIMIT.search(question):
+    deadline = bool(
+        _LIMIT.search(question)
+        or (
+            _APPLICATION.search(question)
+            and _END_POINT.search(question)
+            and not _LATER_STAGE.search(question)
+        )
+    )
+    money = _asks_benefit(question)
+    attribute = _attribute_request(question)
+    if money or deadline or attribute:
         if _HISTORY.search(question):
             return False
-        return _contradicts(fact, title, money, context, question)
+        if attribute and _attribute_changed(fact, title, context, attribute):
+            return True
+        return any(
+            requested and _contradicts(fact, title, kind, context, question)
+            for kind, requested in ((True, money), (False, deadline))
+        )
     if _OTHER_TOPIC.search(question):
         return False
     timing = policy_timing(fact)
