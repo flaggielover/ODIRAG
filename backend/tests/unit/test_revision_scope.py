@@ -126,6 +126,7 @@ def test_missing_revision_clause_and_contiguous_recovery(first):
         TITLE + "（试行）",
         TITLE + "（2023年修订）",
         f"关于印发{NAME}的通知",
+        f"甲市人民政府关于印发{NAME}的通知",
         f"{TITLE}（甲农规〔2023〕5号）",
     ],
 )
@@ -177,3 +178,28 @@ def test_field_scope_ends_before_an_independent_subject(body, amount, deadline):
 )
 def test_inheritance_does_not_cross_subjects(body):
     check([notice(NAME + body)], False, False)
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        TITLE + "（试行）",
+        f"关于印发{NAME}的通知",
+        f"甲市人民政府关于印发{NAME}的通知",
+        f"{NAME}（试行）",
+    ],
+)
+@pytest.mark.parametrize(
+    "reference",
+    [
+        NAME + "申请截止日期调整至2024年9月30日。",
+        "《乙市老旧渔船更新补助办法》延期至2024年7月1日起执行。",
+    ],
+)
+def test_shorter_timing_alias_requires_a_bound_event(label, reference):
+    fact = RetrievalHit("a", "a", "第十条 本办法自2024年1月1日起执行。", label, "", 1.0)
+    for suffix in ("什么时候开始适用", "现在开始执行了吗"):
+        for subject in (TITLE, TITLE[2:]):
+            assert not revised_fact(
+                subject + suffix, [fact], [notice(reference, "关于调整实施时间的通知")]
+            )

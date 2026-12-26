@@ -17,6 +17,7 @@ from app.policy_intelligence.identity import (
 from app.policy_intelligence.issued_identity import conflicting_heading_number
 from app.rag.policy_names import mentions
 from app.rag.timing import Timing, TimingKind, policy_timing, timing_conflict
+from app.rag.timing_syntax import _changes_event
 from app.retrieval.models import RetrievalHit
 
 _AMOUNT = re.compile(r"金额|补助标准|补贴标准|多少钱|多少万?元")
@@ -729,7 +730,7 @@ def _subject_name(
 
 
 _EDITION = re.compile(r"[（(](?:试行|暂行|(?:20[0-9]{2}年)?修订(?:版)?)[）)]$")
-_ISSUE = re.compile(r"(?:关于)?印发《([^《》]+)》的通知")
+_ISSUE = re.compile(r"(?:[一-鿿]{0,40}关于)?印发《([^《》]+)》的通知")
 
 
 def _timing_alias(aspect: str, hit: RetrievalHit, context: Sequence[RetrievalHit]) -> bool:
@@ -746,7 +747,22 @@ def _timing_alias(aspect: str, hit: RetrievalHit, context: Sequence[RetrievalHit
         return False
     target = replace(hit, title=title)
     timing = policy_timing(target)
-    return timing.supported and _commencement_conflict(target, title, timing, context)
+    if not timing.supported:
+        return False
+    # A generic heading about commencement can accompany an application
+    # deadline or another policy. Never infer this alias from the heading.
+    changes = [
+        notice
+        for notice in _notices(target, context)
+        if any(
+            _changes_event(part, timing)
+            for section in _sections(notice, title, target)
+            for part in section
+        )
+    ]
+    return _date_correction(target, title, timing, context) or (
+        bool(changes) and _commencement_conflict(target, title, timing, changes)
+    )
 
 
 def revised_fact(
