@@ -28,7 +28,11 @@ _MONEY = re.compile(r"(\d{1,16}(?:\.\d+)?)(亿|万|千)?元")
 _SCALE = {"亿": 100000000, "万": 10000, "千": 1000, None: 1}
 _DATE = re.compile(r"(\d{4})[年./-](\d{1,2})[月./-](\d{1,2})日?")
 _ARTICLE = re.compile(r"第[一二三四五六七八九十百零〇0-9]+条")
-_UNIT = re.compile(r"每(?:艘|户|人|台|家|辆|亩|吨|年|次|项|个)")
+_BASIS_UNIT = r"[艘户人台家辆亩吨年次项个]"
+_UNIT = re.compile(rf"每{_BASIS_UNIT}")
+_DENOMINATOR = re.compile(rf"(?<=元)[/／]({_BASIS_UNIT})")
+_PER = re.compile(rf"按({_BASIS_UNIT})(?!口|数|均)")
+_ALLOWANCE = re.compile(r"([一-鿿]{2,24}?)(?=补[助贴]|奖补|资助)")
 _PROGRAM = re.compile(r"(?:培训|交通|住宿|伙食|保险|维修|安置)(?=费?(?:补助|补贴|奖补|资助|标准))")
 _STANDARD = re.compile(r"补[助贴]|奖[励补]|资助|金额|标准")
 _OTHER_ACCOUNT = re.compile(
@@ -63,6 +67,12 @@ _WITHDRAW = re.compile(r"取消|不再(?:执行|设)|废止|停止执行|撤销"
 _APPLIES_FROM = re.compile(rf"(?:自|从){_DATE.pattern}起")
 _DELETE = re.compile(r"删去|删除|废止|取消")
 _SHORT_DATE = re.compile(r"(?<![年0-9])([0-9]{1,2})月([0-9]{1,2})日")
+
+
+_DAY = re.compile(_DATE.pattern + r"|(?<![0-9])([0-9]{1,2})月([0-9]{1,2})日")
+_RETAINED = re.compile(
+    rf"(?<![不未否])(?:保持|维持|仍为)(?:在)?(?:{_MONEY.pattern}|{_DAY.pattern})不变$"
+)
 
 
 def _published(hit: RetrievalHit) -> date | None:
@@ -348,6 +358,21 @@ def _disbursement(clause: str) -> bool:
 class _Subject:
     unit: str
     program: str
+    allowance: str
+
+
+def _rate_unit(clause: str) -> str:
+    units = set(_UNIT.findall(clause))
+    units.update("每" + u for u in _DENOMINATOR.findall(clause))
+    units.update("每" + u for u in _PER.findall(clause))
+    return next(iter(units)) if len(units) == 1 else ""
+
+
+def _allowance(clause: str) -> str:
+    field = _ARTICLE.sub("", clause)
+    field = _UNIT.sub("", _PER.sub("", field))
+    label = _ALLOWANCE.match(field)
+    return label[1] if label else ""
 
 
 def _field(clause: str, money: bool) -> _Subject | None:
@@ -363,9 +388,9 @@ def _field(clause: str, money: bool) -> _Subject | None:
         match = _APPLICATION_END.search(clause)
     if match is None:
         return None
-    unit = _UNIT.search(clause) if money else None
+    unit = _rate_unit(clause) if money else ""
     program = _PROGRAM.search(clause) if money else None
-    return _Subject(unit[0] if unit else "", program[0] if program else "")
+    return _Subject(unit, program[0] if program else "", _allowance(clause))
 
 
 @dataclass(frozen=True)
@@ -434,7 +459,12 @@ def _unresolved(clause: str, money: bool) -> bool:
 def _values(clause: str, money: bool) -> tuple[Decimal | tuple[int, int, int], ...]:
     if money:
         return tuple(Decimal(m[1]) * _SCALE[m[2]] for m in _MONEY.finditer(clause))
-    return tuple((int(m[1]), int(m[2]), int(m[3])) for m in _DATE.finditer(clause))
+    # Preserve order for substitutions. Zero denotes a missing year, never
+    # inferred from publication metadata or another fact in the passage.
+    return tuple(
+        (int(m[1]), int(m[2]), int(m[3])) if m[1] else (0, int(m[4]), int(m[5]))
+        for m in _DAY.finditer(clause)
+    )
 
 
 def _extract(clause: str, money: bool, field: _Subject | None) -> _Claim | None:
@@ -654,13 +684,22 @@ def _short_replacement(
     )
 
 
+def _original_parts(sentence: str) -> list[str]:
+    # An explicit retained value is affirmative in the source. Only consume
+    # its trailing marker so draft, denial and retraction checks still apply.
+    return [
+        part.removesuffix("不变") if _RETAINED.search(part) else part
+        for part in _CLAUSE.split(sentence)
+    ]
+
+
 def _assertions(fact: RetrievalHit, money: bool) -> list[_Claim]:
     """Use the same affirmative field binding for answers and revision checks."""
     source = "".join(fact.content.split())
     return [
         claim
         for sentence in re.split(r"[。；;！？]", source)
-        for claim in _claims(_CLAUSE.split(sentence), money)
+        for claim in _claims(_original_parts(sentence), money)
         if claim.subject and claim.values
     ]
 
@@ -867,17 +906,50 @@ def provision_terms(aspect: str) -> str:
     return aspect[: frame.start()] + " " + (frame["article"] or "") + " " + aspect[frame.end() :]
 
 
+def _single_value(source: str, money: bool) -> bool:
+    # The gate hands off a complete chunk, not an extracted number. A second
+    # distinct amount (or deadline) must not ride along on the first claim.
+    values = set(_values(source, money))
+    if len(values) != 1:
+        return False
+    value = values.pop()
+    if isinstance(value, Decimal):
+        return True
+    year, month, day = value
+    if year == 0 and _DATE.search(source):
+        return False
+    try:
+        date(year or 2000, month, day)
+    except ValueError:
+        return False
+    return True
+
+
+def _same_allowance(aspect: str, field: _Subject, title: str) -> bool:
+    # An explicit project in the claim overrides a general title. A separate
+    # sentence about another project cannot lend its qualifier to this one.
+    tail = _RULE_AT_NUMBER.sub("", aspect).rsplit("号", 1)[-1].lstrip("）)，,：:的")
+    requested = _allowance(tail)
+    if requested and field.allowance:
+        return requested == field.allowance
+    if requested:
+        return requested in title
+    return not field.allowance or field.allowance in title
+
+
 def _supports_numbered_field(aspect: str, hit: RetrievalHit) -> bool:
     """An issuer key cannot make an unrelated date, budget or draft authoritative."""
     money = bool(_AMOUNT.search(aspect))
-    claims = _assertions(hit, money)
-    if not money:
-        return bool(claims)
+    source = "".join(hit.content.split())
+    if not _single_value(source, money):
+        return False
     unit = _UNIT.search(aspect)
     program = _PROGRAM.search(aspect)
-    for claim in claims:
+    for claim in _assertions(hit, money):
         field = claim.subject
-        if not field or (unit and field.unit != unit[0]):
+        if not field or not _same_allowance(aspect, field, hit.title):
+            continue
+        if money and unit and field.unit != unit[0]:
             continue
         if program and program[0] != field.program and program[0] not in hit.title:
             continue
@@ -908,17 +980,16 @@ def _numbered_sources(
 def provision_evidence(aspect: str, hits: Sequence[RetrievalHit]) -> Sequence[RetrievalHit]:
     """Apply a detached article qualifier to the selected instrument as well."""
     owners = direct_sources(aspect, hits)
-    if not owners or "号" not in aspect:
+    money = bool(_AMOUNT.search(aspect))
+    if not owners or not (money or _LIMIT.search(aspect)) or not _number_subject(aspect):
         return owners
     frame = _RULE_AT_NUMBER.search(aspect)
-    if (
-        frame
-        and frame["article"]
-        and frame[0].endswith(("，", ",", "：", ":"))
-        and (_AMOUNT.search(aspect) or _LIMIT.search(aspect))
-        and _number_subject(aspect)
-    ):
-        return _located_article(frame["article"], owners)
+    if frame and frame["article"] and frame[0].endswith(("，", ",", "：", ":")):
+        owners = _located_article(frame["article"], owners)
+    if len(owners) > 1:
+        values = {value for h in owners for value in _values("".join(h.content.split()), money)}
+        if len(values) != 1:
+            return ()
     return owners
 
 
