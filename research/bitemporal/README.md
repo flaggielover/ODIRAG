@@ -9,6 +9,7 @@
 1. 从 [RP-4 算法与边界](INCREMENTAL.md) 进入 [Indexed](incremental.py)。查询面板固定，追加按录入批次处理，失效按有效日定位。原参考解释器不导入增量实现。
 2. [独立核证](CERTIFICATE.md) 检查完整证明。[证据搜索](COST_SEARCH.md) 只缩减已核验证书的展示来源，保留反证和未决义务。
 3. [首轮对照与原始记录](BENCHMARK.md) 同时报告重算、延迟、峰值与退化。另有[朴素维护](NAIVE.md)、[日期过滤](DATE_FILTER.md)、[计数与 288 个保守案例](CONTROLS.md)、[外部对照](EXTERNAL.md)和[三次工资修订](POLICY_PILOT.md)。仅限研究开发自测，仍需独立复核。
+4. [等量写入与步骤复用消融](SCALING.md) 比较相同重算量下的完整证明、历史读取与开销。
 
 ## 本地复现
 
