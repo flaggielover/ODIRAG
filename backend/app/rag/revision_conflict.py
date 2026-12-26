@@ -10,6 +10,7 @@ from datetime import date
 from decimal import Decimal
 from itertools import pairwise
 
+from app.notice_structure import challenge_sections
 from app.policy_intelligence.identity import (
     NumberMention,
     document_number_key,
@@ -938,7 +939,7 @@ def _framed_fields(local: str, text: str) -> list[str]:
     name = f"《{local}》"
     fields = []
     inherited = other = False
-    for part in re.split("[。；;]", text):
+    for part in challenge_sections(text):
         lead = re.split("[，,]", part, maxsplit=1)
         if len(lead) == 2 and _CONNECTIVE.fullmatch(lead[0]) and lead[1].startswith("《"):
             part = lead[1]
