@@ -2021,6 +2021,110 @@ def _verdict_only(hit: RetrievalHit) -> bool:
     return all(_reported_sentence(part) for part in sentences)
 
 
+def _amount_subject(text: str) -> tuple[str, str] | None:
+    """A quoted instrument and its own field, not a list, history or comparison."""
+    text = _PUBLISHED_BEFORE_OR_AFTER.sub("", _REQUEST.sub("", text))
+    title = _TITLES.match(text)
+    if not title or not re.fullmatch(r"[一-鿿]{4,}(?:办法|规定|条例|细则|方案)", title[1]):
+        return None
+    request = _bare_predicate(text[title.end() :].removeprefix("的").rstrip("？?"))
+    return (title[1], request) if _BARE_AMOUNT.fullmatch(request) else None
+
+
+def _amount_identities(name: str, hit: RetrievalHit) -> set[str]:
+    split = _LOCAL_TITLE.fullmatch(name)
+    city = hit.metadata.get("city")
+    if split:
+        if city and city != split[1]:
+            return set()
+        return {name, split[2]} if city == split[1] else {name}
+    if isinstance(city, str) and city and not _CITY.search(name):
+        return {name, city + name}
+    return {name}
+
+
+def _amount_parts(text: str, names: set[str]) -> Iterator[str]:
+    """A named clause may own one typed continuation, not an interpolated title."""
+    prior = ""
+    for sentence in re.split("[。；;！？]", text):
+        match = _TITLES.search(sentence)
+        if match:
+            prior = ""
+            if match[1] not in names or not _independent_subject(sentence):
+                continue
+            prior = match[1]
+            yield sentence[match.end() :]
+        elif prior:
+            continuation = _local_field_clause(prior, sentence)
+            prior = ""
+            if continuation != sentence:
+                yield continuation
+            elif sentence.startswith("实际"):
+                yield sentence.removeprefix("实际")
+
+
+def _affirmed_amount(hit: RetrievalHit, names: set[str], request: str) -> bool:
+    """A notice can state a new value, but cannot lend it from a different decision."""
+    if _DRAFT.search(hit.title) or re.search(r"(?<=\d)\s+(?=\d)", hit.content):
+        return False
+    text = "".join(hit.content.split()).removesuffix("。")
+    if re.search(r"(?:以上|上述|前述|均|全部)", text) and _UNASSERTED.search(text):
+        return False
+    parts = []
+    for part in re.split("[。；;]", text):
+        if _RETRACTION.fullmatch(part):
+            return False
+        lead = re.split("[，,]", part, maxsplit=1)
+        if len(lead) == 2 and _CONNECTIVE.fullmatch(lead[0]):
+            part = lead[1]
+        parts.append(part)
+    return _sole_amount(hit, names, request, "。".join(parts))
+
+
+def _sole_amount(hit: RetrievalHit, names: set[str], request: str, text: str) -> bool:
+    valid = 0
+    covered = 0
+    for body in _amount_parts(text, names):
+        if not _MONEY.search(body):
+            continue
+        covered += len(_values(body, True))
+        if _declined_clause(body):
+            continue
+        claims = [c for c in _claims(_original_parts(body), True) if c.values]
+        if len(claims) != 1 or claims[0].values != _values(body, True):
+            return False
+        field = claims[0].subject
+        if not field or not _requested_field(request, hit, field):
+            return False
+        valid += 1
+    return valid == 1 and covered == len(_values(text, True))
+
+
+def _amount_owner(hit: RetrievalHit, names: set[str]) -> bool:
+    title = _display_name(hit)
+    if title in names:
+        return True
+    # Preserve known issuing wrappers, never an adjustment with the same name.
+    issued = _ISSUE.fullmatch(title)
+    if not issued or issued[1] not in names:
+        return False
+    issuer = _ISSUING_CITY.match(title)
+    return not issuer or hit.metadata.get("city") == issuer[1]
+
+
+def _named_amount_sources(
+    hits: Sequence[RetrievalHit], name: str, request: str
+) -> Sequence[RetrievalHit]:
+    sources = []
+    for hit in hits:
+        names = _amount_identities(name, hit)
+        if not names:
+            continue
+        if _amount_owner(hit, names) or _affirmed_amount(hit, names, request):
+            sources.append(hit)
+    return sources if len({h.document_id for h in sources}) == 1 else ()
+
+
 def _followup_sources(aspect: str, hits: Sequence[RetrievalHit]) -> Sequence[RetrievalHit]:
     text = "".join(aspect.split())
     # Named and detached field requests must agree when the original is
@@ -2028,6 +2132,8 @@ def _followup_sources(aspect: str, hits: Sequence[RetrievalHit]) -> Sequence[Ret
     predicate = _TITLES.sub("", text)
     if _asks_benefit(predicate) or _LIMIT.search(predicate):
         hits = tuple(h for h in hits if not _verdict_only(h))
+    if subject := _amount_subject(text):
+        return _named_amount_sources(hits, *subject)
     request = _bare_predicate(text)
     if not request:
         return hits
