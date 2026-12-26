@@ -539,3 +539,70 @@ def test_document_subject_frames_keep_authority_and_reference_roles(frame, bind)
     assert revised_fact(q, [fact], pool) is bind
     if bind:
         assert direct_sources(q, pool) == (fact,)
+
+
+_CITY = "兰溪市"
+_LOCAL = "育苗大棚改造补贴办法"
+_LOCAL_DOC = "兰农规〔2022〕8号"
+_OTHER_DOC = "河农规〔2022〕8号"
+_LOCAL_FIELD = "每户育苗大棚改造补贴标准是多少"
+_LOCAL_CHANGE = "每户育苗大棚改造补贴标准由4800元调整为7800元。"
+_LOCAL_BODY = "每户育苗大棚改造补贴标准为4800元。申请截止日期为2024年3月31日。"
+
+
+@pytest.mark.parametrize(
+    "prefix,expected",
+    [
+        (f"《{_CITY}{_LOCAL}》", True),
+        (f"《{_CITY}{_LOCAL}》（{_LOCAL_DOC}）", True),
+        (f"《{_CITY}{_LOCAL}》（{_OTHER_DOC}）", False),
+        (f"《河塘市{_LOCAL}》（{_LOCAL_DOC}）", False),
+        (f"《河塘市{_LOCAL}》", False),
+        (f"《{_LOCAL}》", True),
+        (f"{_CITY}{_LOCAL}", True),
+        (f"河塘市{_LOCAL}", False),
+        (f"东{_CITY}{_LOCAL}", False),
+        (f"根据《{_CITY}{_LOCAL}》", False),
+        (f"依据{_CITY}{_LOCAL}", False),
+        (f"拟对《{_CITY}{_LOCAL}》", False),
+        (f"现将{_CITY}{_LOCAL}", True),
+        (f"《{_CITY} {_LOCAL}》", True),
+        (f"本市{_LOCAL}", True),
+        (f"经研究决定将{_CITY}{_LOCAL}", True),
+        (f"经研究决定将河塘市{_LOCAL}", False),
+        (f"依据{_CITY} {_LOCAL}", False),
+        (f"《{_CITY}{_LOCAL}实施细则》", False),
+    ],
+)
+def test_city_in_a_notice_is_part_of_the_instrument_identity(prefix, expected):
+    fact = RetrievalHit(
+        "a",
+        "a",
+        _LOCAL_BODY,
+        _LOCAL,
+        "",
+        1.0,
+        metadata={"city": _CITY, "document_number": _LOCAL_DOC},
+    )
+    for field, amendment in [(_LOCAL_FIELD, _LOCAL_CHANGE), ("申请什么时候截止", _END)]:
+        notice = RetrievalHit("b", "b", prefix + amendment, "调整通知", "", 1.0)
+        for subject in (_CITY + _LOCAL, f"《{_LOCAL}》", _LOCAL_DOC):
+            assert revised_fact(subject + field, [fact], [fact, notice]) is expected
+
+
+@pytest.mark.parametrize(
+    "name,veto",
+    [
+        (f"《{_LOCAL}》（{_OTHER_DOC}）", True),
+        (f"{_LOCAL}（{_OTHER_DOC}）", True),
+        (f"{_OTHER_DOC} 《{_LOCAL}》", True),
+        (f"《{_LOCAL}》（兰农规【２０２２】８号）", False),
+        (f"《{_LOCAL}》", False),
+    ],
+)
+def test_conflicting_heading_cannot_become_direct_evidence(name, veto):
+    fact = RetrievalHit(
+        "a", "a", _LOCAL_BODY, name, "", 1.0, metadata={"document_number": _LOCAL_DOC}
+    )
+    for subject in (_LOCAL, f"《{_LOCAL}》", _LOCAL_DOC):
+        assert revised_fact(subject + _LOCAL_FIELD, [fact], [fact]) is veto

@@ -14,6 +14,7 @@ from app.policy_intelligence.identity import (
     document_number_key,
     document_number_mentions,
 )
+from app.policy_intelligence.issued_identity import conflicting_heading_number
 from app.rag.policy_names import mentions
 from app.rag.timing import Timing, TimingKind, policy_timing, timing_conflict
 from app.retrieval.models import RetrievalHit
@@ -201,14 +202,54 @@ def _owners(text: str, title: str, key: str | None) -> str:
     return "".join(parts)
 
 
-def _sections(hit: RetrievalHit, title: str, key: str | None) -> Iterator[list[str]]:
+_CITY = re.compile(r"[一-鿿]{1,12}[市区县]")
+_INTRO = re.compile(
+    r"^(?:经研究|经审议|关于|决定|现|将|对|修改|调整|修订|更正|依据|根据|按照|参照|依照|拟)+"
+)
+_BOUNDARY = re.compile(r"[。；;！？：:，,、\n《》]")
+
+
+def _regional_view(text: str, title: str, city: object) -> str:
+    """Bind a city-qualified notice without treating a shared suffix as a subject."""
+    if not isinstance(city, str) or not _CITY.fullmatch(city) or title.startswith(city):
+        return text
+    # Keep the issuer and the action outside the title. In particular, a
+    # different city ending with the requested city's name is not an alias.
+    text = _TITLES.sub(
+        lambda m: f"《{title}》" if "".join(m[1].split()) == city + title else m[0], text
+    )
+    if title not in text:
+        return text
+    parts: list[str] = []
+    start = 0
+    for match in re.finditer(re.escape(title), text):
+        prefix = text[start : match.start()].rstrip()
+        start = match.end()
+        if not prefix.endswith(("市", "区", "县")) or text.startswith("》", start):
+            parts.extend((prefix, title))
+            continue
+        area = _INTRO.sub("", _BOUNDARY.split(prefix)[-1])
+        if not _CITY.fullmatch(area):
+            parts.extend((prefix, title))
+            continue
+        # Unresolved local references cannot establish another jurisdiction.
+        local = area == city or area in {"本市", "本区", "本县", "我市", "我区", "我县"}
+        named = title if local else area + title
+        parts.extend((prefix[: -len(area)], f"《{named}》"))
+    return "".join(parts) + text[start:]
+
+
+def _sections(hit: RetrievalHit, title: str, fact: RetrievalHit) -> Iterator[list[str]]:
     """Inherit a revision heading, never a passing reference across sentences."""
-    heading = "".join(_owners(hit.title, title, key).split())
+    key = document_number_key(fact.metadata.get("document_number"))
+    city = fact.metadata.get("city")
+    heading = "".join(_owners(_regional_view(hit.title, title, city), title, key).split())
     if _DRAFT.search(heading.replace(title, "")):
         return
     owner = hit.metadata.get("attachment_id") is None and _owns_heading(heading, title)
     carry = False
-    for sentence in _sentences(_owners(hit.content, title, key)):
+    view = _regional_view(hit.content, title, city)
+    for sentence in _sentences(_owners(view, title, key)):
         active = owner or carry
         carry = False
         section: list[str] = []
@@ -336,11 +377,10 @@ def _contradicts(
     ]
     if not originals:
         return False
-    key = document_number_key(fact.metadata.get("document_number"))
     return any(
         update.conflicts(original, title)
         for notice in _notices(fact, context)
-        for section in _sections(notice, title, key)
+        for section in _sections(notice, title, fact)
         for update in _claims(section, money)
         for original in originals
     )
@@ -392,11 +432,10 @@ def _date_correction(
     articles = _ARTICLE.findall(prefix)
     if not quote or not articles:
         return False
-    key = document_number_key(fact.metadata.get("document_number"))
     return any(
         _replaces_date(parts, articles[-1], timing.values[0])
         for notice in _notices(fact, context)
-        for parts in _sections(notice, title, key)
+        for parts in _sections(notice, title, fact)
     )
 
 
@@ -557,6 +596,10 @@ def revised_fact(
             continue
         if not hits and name == title:
             continue
+        # The catalogue number cannot override a different number printed
+        # on the instrument itself. Never infer a missing key from its title.
+        if conflicting_heading_number(hit.title, hit.metadata.get("document_number")):
+            return True
         question = text.replace(f"《{name}》", "").replace(name, "").strip("，,")
         if _veto(question, title, hit, context):
             return True
