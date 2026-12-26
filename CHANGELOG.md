@@ -24,6 +24,10 @@ implementation entries remain under `Unreleased`.
 
 - NEW-18 recognizes an explicit confirmation of the original commencement schedule.
 
+### Research
+
+- Added an offline [selective risk simulation](docs/research/RESEARCH_TRACK.md) with an explicit distribution shift.
+
 ### Added
 
 - WP-AP separates citation checks, output safety and answer verification into a request-local pipeline.
