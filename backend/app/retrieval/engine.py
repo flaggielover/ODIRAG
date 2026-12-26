@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from math import isfinite
 from time import perf_counter
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from app.bm25 import BM25Index
 from app.corpus import IndexConsistencyMonitor
@@ -18,6 +18,9 @@ from app.retrieval.analysis import RetrievalQueryAnalysis, RetrievalQueryAnalyze
 from app.retrieval.models import RetrievalHit
 from app.retrieval.rrf import reciprocal_rank_fusion
 from app.vector_store import VectorStore
+
+if TYPE_CHECKING:
+    from app.repositories.attachment_evidence import AttachmentEvidence
 
 
 class RetrievalMode(StrEnum):
@@ -91,6 +94,7 @@ class RetrievalEngine:
         analyzer: RetrievalQueryAnalyzer | None = None,
         recorder: MetricsRecorder | None = None,
         consistency_monitor: IndexConsistencyMonitor | None = None,
+        attachment_evidence: AttachmentEvidence | None = None,
     ) -> None:
         self.bm25_index = bm25_index
         self.embedding_provider = embedding_provider
@@ -100,6 +104,7 @@ class RetrievalEngine:
         self.analyzer = analyzer or RetrievalQueryAnalyzer()
         self.recorder = recorder
         self.consistency_monitor = consistency_monitor
+        self.attachment_evidence = attachment_evidence
 
     async def search(
         self,
@@ -203,6 +208,9 @@ class RetrievalEngine:
             self._check_index_consistency(vector_hits, warnings)
         stage_started = perf_counter()
         try:
+            bm25_hits, vector_hits = await self._screen_attachments(
+                bm25_hits, vector_hits, warnings
+            )
             if mode is RetrievalMode.BM25:
                 fused = bm25_hits
             elif mode is RetrievalMode.VECTOR:
@@ -339,6 +347,13 @@ class RetrievalEngine:
             timings_ms=timings,
             warnings=tuple(warnings),
         )
+
+    async def _screen_attachments(
+        self, lexical: list[RetrievalHit], dense: list[RetrievalHit], warnings: list[str]
+    ) -> tuple[list[RetrievalHit], list[RetrievalHit]]:
+        if self.attachment_evidence is None:
+            return lexical, dense
+        return await self.attachment_evidence.screen(lexical, dense, warnings)
 
     def _check_index_consistency(
         self, vector_hits: list[RetrievalHit], warnings: list[str]
