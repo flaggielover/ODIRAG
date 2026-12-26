@@ -29,6 +29,9 @@ _NAMED = re.compile(
     r"发布的(?!各|全省|全市|全国)[一-鿿]{1,6}[省市县区][一-鿿]{2,32}(?:办法|细则|条例|规定)"
 )
 _SPECIFIC_TITLE = re.compile(r"[《》号]|(?<!各)[省市县区]")
+_SERIES = re.compile(
+    r"(.{4,}(?:解读|问答))([（(])第?[0-9０-９一二三四五六七八九十百]{1,4}期?([）)])"
+)
 _ACTION = re.compile(r"(?:现将|决定将|现对|修改|更正|调整)")
 
 
@@ -58,7 +61,8 @@ def _issued_names(title: str, number: str | None) -> tuple[set[str], bool]:
     names.update(_full_names(plain))
     if header.startswith(number + "《") or header.endswith(f"({number})"):
         return names, False
-    if conflicting_heading_number(title, number):
+    contradictory = conflicting_heading_number(title, number)
+    if contradictory and "《" in header:
         return names, True
     # Index the name independently of how the catalogue spells a serial
     # (e.g. 5 vs 05). Never use that heading to assign a catalogue number.
@@ -68,11 +72,27 @@ def _issued_names(title: str, number: str | None) -> tuple[set[str], bool]:
         plain = header.removeprefix(key).removesuffix(f"({key})")
         quoted = _QUOTED.fullmatch(plain)
         names.update(_full_names(quoted[1] if quoted else plain))
-    return names, False
+    # Also reserve a bare title with a contradictory trailing annotation.
+    # Its empty date below prevents fallback without granting ownership.
+    return names, contradictory
 
 
 def _compact(text: str) -> str:
     return "".join(text.split()).casefold()
+
+
+def _topic_request(text: str, name: str) -> bool:
+    # Never replace a named issue or a request about an individual field.
+    prefix, _, tail = text.partition(name)
+    if not _PUBLICATION_PREFIX.fullmatch(prefix.removesuffix("各地")):
+        return False
+    if tail.rstrip("？?") in {"有哪些", "清单", "目录", "有多少份"}:
+        return True
+    return (
+        prefix.endswith("各地")
+        and tail.startswith(("中，", "中,"))
+        and not _SPECIFIC_TITLE.search(tail)
+    )
 
 
 def _full_names(title: str) -> set[str]:
@@ -97,6 +117,13 @@ class PublicationScope:
     originals: frozenset[str]
     references: frozenset[str] = frozenset()
     topic_outside_window: bool = False
+    listed_issues: frozenset[str] = frozenset()
+
+    def for_listing(self) -> PublicationScope | None:
+        """A list never promotes later notices to originals."""
+        if self.topic_outside_window:
+            return None
+        return PublicationScope(self.originals or self.listed_issues)
 
 
 class PublicationIndex:
@@ -105,6 +132,7 @@ class PublicationIndex:
         self._by_number: dict[str, set[str]] = {}
         self._lengths: dict[str, set[int]] = {}
         self._references: dict[str, set[str]] = {}
+        self._series: dict[str, set[str]] = {}
         self._publications: dict[str, tuple[str, set[str]]] = {}
         if documents:
             for document in documents:
@@ -124,6 +152,11 @@ class PublicationIndex:
         names, contradictory = _issued_names(title, number)
         city = _compact(str(document.metadata.get("city") or ""))
         for name in _aliases(names):
+            # Only an actual numbered heading establishes membership. A
+            # passage mentioning the topic cannot supply a series issue.
+            issue = _SERIES.fullmatch(name)
+            if issue and (issue[2], issue[3]) in (("（", "）"), ("(", ")")):
+                self._series.setdefault(issue[1], set()).add(key)
             self._owners(name).add(key)
             if city and name in names and not name.startswith(city):
                 self._owners(city + name).add(key)
@@ -183,6 +216,27 @@ class PublicationIndex:
     def unique(self, query: str) -> bool:
         return len(self._specific(query) or ()) == 1
 
+    def _outside_scope(
+        self, query: str, matches: set[str], numbers: set[str], start: str, end: str
+    ) -> PublicationScope:
+        if not matches or numbers or not all(self._publications[key][0] for key in matches):
+            return PublicationScope(frozenset())
+        text = _compact(query)
+        if not _SPECIFIC_TITLE.search(text):
+            return PublicationScope(frozenset(), topic_outside_window=True)
+        # 市场, 社区 and 账号 contain characters that would normally
+        # prevent generic fallback. Require a catalogue link instead of
+        # relaxing the region or identifier guard for the whole corpus.
+        name = max(self._matching_names(text), key=len)
+        if name not in self._series or not _topic_request(text, name):
+            return PublicationScope(frozenset())
+        issues = frozenset(
+            key
+            for key in self._series[name]
+            if (when := self._publications[key][0]) and start <= when <= end
+        )
+        return PublicationScope(frozenset(), listed_issues=issues)
+
     def scope(self, query: str, bounds: dict[str, str]) -> PublicationScope | None:
         matches = self._specific(query)
         # Keep issuer boundaries when a number follows the publication clause.
@@ -205,13 +259,7 @@ class PublicationIndex:
             # A topic list can accidentally match an older article verbatim.
             # Explicitly named originals and unknown/quarantined dates must
             # still fail closed, even if a regional sibling is in the window.
-            outside = (
-                bool(matches)
-                and not numbers
-                and not _SPECIFIC_TITLE.search(_compact(query))
-                and all(self._publications[key][0] for key in matches)
-            )
-            return PublicationScope(frozenset(), topic_outside_window=outside)
+            return self._outside_scope(query, matches, numbers, start, end)
         references = {
             key for name in names for key in self._references.get(name, ()) if key not in selected
         }

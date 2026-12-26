@@ -327,3 +327,59 @@ def test_heading_conflict_preserves_notice_only_and_never_grants_a_number(revers
     assert index.scope(f"2024年以前发布的现将{own}何时施行？", bounds) == PublicationScope(
         frozenset()
     )
+
+
+@pytest.mark.parametrize("bound", ["2023年以后", "2023之后"])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_numbered_issues_require_a_topic_request_and_matching_article(bound, reverse):
+    name = "社区养老补助政策解读"
+    data = [
+        ("old", name, "2021-01-01"),
+        ("new", f"甲市{name}（三）", "2024-01-01"),
+        ("earlier", f"乙区{name}（二）", "2023-12-31"),
+        ("undated", f"丙县{name}（四）", ""),
+        ("malformed", f"丁区{name}（五)", "2024-02-01"),
+        ("other", "甲市低保补助政策解读（三）", "2024-01-01"),
+        ("reference", "关于学习有关政策的通知", "2024-01-01"),
+    ]
+    docs = [
+        BM25Document(key, key, title, name, "", {"publish_date": when}) for key, title, when in data
+    ]
+    index = BM25Index()
+    index.rebuild(docs[::-1] if reverse else docs)
+    analyzer = RetrievalQueryAnalyzer(index.mentions_title, index.publication_scope)
+    for topic in (name, "各地" + name):
+        applied = analyzer.analyze(f"{bound}发布的{topic}有哪些？").channel_filters()
+        assert applied == {"_publication_ids": {"new"}, "publish_date_gte": "2024-01-01"}
+    for phrase in (
+        f"《{name}》有哪些",
+        f"{name}（七）有哪些",
+        f"{name}第7号有哪些",
+        f"{name}甲农发〔2021〕5号有哪些",
+        f"{name}申请对象是谁",
+        f"{name}有哪些延期通知",
+        f"乙区{name}有哪些",
+        f"乙区{name}（二）有哪些",
+        f"丙县{name}（四）有哪些",
+        f"按乙区列出{name}",
+        f"《{name}》清单",
+    ):
+        applied = analyzer.analyze(f"{bound}发布的{phrase}？").channel_filters()
+        assert applied["_publication_ids"] == set(), phrase
+
+
+@pytest.mark.parametrize("when", ["", "2022-01-01"])
+def test_numbered_issues_do_not_supply_a_missing_or_inconsistent_publication(when):
+    name = "市场摊位补助政策解读"
+    title = f"{name}（甲市规〔2022〕3号）" if when else name
+    metadata = {"publish_date": when, "document_number": "甲市规〔2022〕5号"}
+    idx = BM25Index()
+    idx.rebuild(
+        [
+            BM25Document("a", "a", title, name, "", metadata),
+            BM25Document("b", "b", f"甲市{name}（三）", name, "", {"publish_date": "2024-02-01"}),
+        ]
+    )
+    analyzer = RetrievalQueryAnalyzer(idx.mentions_title, idx.publication_scope)
+    query = f"2023以后发布的{name}有哪些？"
+    assert analyzer.analyze(query).channel_filters()["_publication_ids"] == set()

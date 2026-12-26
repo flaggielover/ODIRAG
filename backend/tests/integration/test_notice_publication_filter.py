@@ -695,3 +695,37 @@ async def test_issued_number_renderings_do_not_hide_same_dated_policy(
             result = await _publication_answer(client, auth_headers, query, {"a"})
             assert not result["refusal"] and value in result["answer"]
             assert {c["document_id"] for c in result["citations"]} == {"a"}
+
+
+@pytest.mark.parametrize(
+    "topic",
+    ["市场摊位补助政策解读", "社区养老补助政策解读", "地区交通补助政策解读", "账号管理政策解读"],
+)
+@pytest.mark.parametrize("first,second", [("（一）", "（二）"), ("(1)", "（第２期）")])
+async def test_regional_issues_of_a_list_topic_keep_non_geographic_words(
+    app, client, auth_headers, topic, first, second
+):
+    old = f"{topic}每户补助5万元。"
+    new = f"各地{topic}中，甲市每户补助8万元。"
+    rows = [
+        ("old", topic, date(2021, 3, 1), old),
+        ("edge", "乙市" + topic + first, date(2023, 12, 31), old),
+        ("new", "甲市" + topic + second, date(2024, 1, 1), new),
+        ("noise", "甲市人事管理通知", date(2024, 1, 2), "其他补助为9万元。"),
+    ]
+    await _index_publications(app, client, auth_headers, rows)
+    for year in ("2023", "2023年"):
+        prefix = year + "以后发布的"
+        for question in (f"{topic}有哪些？", f"各地{topic}中，每户补助多少万元？"):
+            answer = await _publication_answer(client, auth_headers, prefix + question, {"new"})
+            assert not answer["refusal"]
+            assert {c["document_id"] for c in answer["citations"]} == {"new"}
+            if "多少" in question:
+                assert "8万元" in answer["answer"]
+        for question in (
+            f"《{topic}》有哪些？",
+            f"乙市{topic}有哪些？",
+            f"{topic}每户补助多少万元？",
+        ):
+            answer = await _publication_answer(client, auth_headers, prefix + question, set())
+            assert answer["refusal"] and not answer["citations"]

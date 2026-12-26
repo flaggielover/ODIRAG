@@ -119,9 +119,9 @@ class RetrievalQueryAnalyzer:
             effective = {key: str(supplied.get(key, value)) for key, value in bounds.items()}
             scope = self._publication_scope(query, effective)
             if scope is not None:
-                if listing and scope.topic_outside_window:
-                    return bounds, None
-                if listing or len(bounds) == 2:
+                if listing:
+                    return bounds, scope.for_listing()
+                if len(bounds) == 2:
                     return bounds, PublicationScope(scope.originals)
                 return {}, scope
         if listing:
