@@ -47,6 +47,7 @@ docs/research/phase3/VERIFICATION_RESEARCH.md.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 from functools import lru_cache
 
@@ -607,9 +608,11 @@ def polarity(clause: str) -> int:
     return count % 2
 
 
+_TRAILING_EXCLUSION = re.compile(r"(?P<rest>[^。；;]*?)[，,]\s*但(?P<x>[^，,。；;]{2,24}?)除外")
+_EXCLUSION_BOUNDARY = re.compile(r"[。；;]")
 _EXCEPT_PATTERNS = (
     re.compile(r"除(?:了)?(?P<x>[^，,。；;]{2,24}?)(?:以|之)?外[，,]?(?P<rest>[^。；;]*)"),
-    re.compile(r"(?P<rest>[^。；;]*?)[，,]\s*但(?P<x>[^，,。；;]{2,24}?)除外"),
+    _TRAILING_EXCLUSION,
     # X 不适用 / 不在此列: the rule it is excluded from is the text before it.
     re.compile(
         r"(?P<x>[^，,。；;]{2,24}?)(?:则|均|也)?不(?:适用|在此列|包括在内)(?![于])(?P<rest>)"
@@ -626,6 +629,39 @@ class Exclusion:
     predicate: str
 
 
+def _candidate_exclusions(text: str) -> Iterator[re.Pattern[str]]:
+    # Each guard is necessary, never sufficient. Preserve pattern order and
+    # scan the whole input so predicates can still start before the marker.
+    leading, trailing, subject, object_rule = _EXCEPT_PATTERNS
+    if "除" in text and "外" in text:
+        yield leading
+        if "但" in text and "除外" in text:
+            yield trailing
+    if "不" in text:
+        if any(word in text for word in ("不适用", "不在此列", "不包括在内")):
+            yield subject
+        if any(word in text for word in ("不适用于", "不包括", "不含")):
+            yield object_rule
+
+
+def _exclusion_matches(pattern: re.Pattern[str], text: str) -> Iterator[re.Match[str]]:
+    if pattern is not _TRAILING_EXCLUSION:
+        yield from pattern.finditer(text)
+        return
+    # The leading predicate accepts *any* prefix up to the separator. If a
+    # match fails here, no later suffix of this sentence can succeed either.
+    # After a match, resume at its exact end, including for chained exceptions.
+    start = 0
+    while start < len(text):
+        if match := pattern.match(text, start):
+            yield match
+            start = match.end()
+        elif boundary := _EXCLUSION_BOUNDARY.search(text, start):
+            start = boundary.end()
+        else:
+            break
+
+
 @lru_cache(maxsize=_CACHE)
 def exceptions(text: str) -> tuple[Exclusion, ...]:
     """Exclusions with the general rule they are excluded from.
@@ -637,8 +673,8 @@ def exceptions(text: str) -> tuple[Exclusion, ...]:
     """
 
     found = []
-    for pattern in _EXCEPT_PATTERNS:
-        for match in pattern.finditer(text):
+    for pattern in _candidate_exclusions(text):
+        for match in _exclusion_matches(pattern, text):
             excluded = re.sub(r"^(?:涉及|对|被)", "", match.group("x").strip())
             excluded = re.sub(r"(?:则|均|也)$", "", excluded)
             rule = match.group("rest").strip(" ，,")
@@ -812,11 +848,10 @@ _ACTOR = (
     r"(?:委员会|厅|局|委|部门|部|办|署|中心|政府|机构|单位|学会|协会))"
 )
 _ADVERB = r"(?:统一|具体|共同|分别|按规定|依法|直接|负责)?"
+_ROLE_VERB = re.compile("|".join(_ROLE_VERBS))
 _ROLE_PATTERNS = (
-    re.compile(rf"由{_ACTOR}{_ADVERB}(?P<verb>{'|'.join(_ROLE_VERBS)})"),
-    re.compile(
-        rf"{_ACTOR}{_ADVERB}(?P<verb>{'|'.join(_ROLE_VERBS)})(?P<object>[^，,。；;、]{{0,6}})"
-    ),
+    re.compile(rf"由{_ACTOR}{_ADVERB}(?P<verb>{_ROLE_VERB.pattern})"),
+    re.compile(rf"{_ACTOR}{_ADVERB}(?P<verb>{_ROLE_VERB.pattern})(?P<object>[^，,。；;、]{{0,6}})"),
 )
 _ACTOR_PREFIX = re.compile(r"^(?:由|经|对|是|为|并|且|和|与|及|各地|各级|本办法|本细则|本规定)+")
 # 须经 X 审核 / 应当经 X 审核: X is the actor (经济 / 经信 are part of a name).
@@ -847,6 +882,8 @@ def same_duty(left: str, right: str) -> bool:
 
 @lru_cache(maxsize=_CACHE)
 def role_bindings(text: str) -> tuple[RoleBinding, ...]:
+    if not _ROLE_VERB.search(text):
+        return ()
     found: list[RoleBinding] = []
     seen: set[tuple[str, str]] = set()
     for pattern in _ROLE_PATTERNS:
@@ -898,6 +935,9 @@ def directed_relations(text: str) -> tuple[DirectedRelation, ...]:
 
     found: list[DirectedRelation] = []
     for clause in re.split(r"[，,。；;]", text):
+        # Both transfer directions require an explicit directional marker.
+        if not any(marker in clause for marker in "向至给到"):
+            continue
         for pattern in _RELATION_PATTERNS:
             for match in pattern.finditer(clause):
                 agent = re.split(r"将|把", _PARTY_PREFIX.sub("", match.group("a")))[0]
