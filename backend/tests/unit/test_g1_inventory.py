@@ -171,6 +171,10 @@ def _run(directory, source, *extra):
         "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
         "PYTEST_PLUGINS": "",
     }
+    # pytest-cov uses os.pathsep for auto-discovery. In the temporary
+    # directory this would silently switch from branch to line coverage.
+    if env.get("COV_CORE_CONFIG") == os.pathsep:
+        env["COV_CORE_CONFIG"] = str(Path(__file__).resolve().parents[2] / "pyproject.toml")
     run = subprocess.run(cmd, cwd=directory, env=env, capture_output=True, text=True, timeout=30)
     return run.returncode, path
 
