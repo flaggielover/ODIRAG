@@ -11,6 +11,7 @@ import pytest
 from certificate import verify
 from incremental import Indexed
 from model import Log
+from ordered import Ordered
 from reference import batch
 from replay import DATES, export, pilot, question
 from test_differential import QUERIES, SIGNS
@@ -117,10 +118,11 @@ def test_retroactive_shrink_requires_explicit_withdrawal():
 
 
 @pytest.mark.parametrize("seed", [7, 20261226, 9803])
-def test_permutations_multiple_writes_rebuild_and_historical_prefixes(seed):
+@pytest.mark.parametrize("engine", [Indexed, Ordered])
+def test_permutations_multiple_writes_rebuild_and_historical_prefixes(seed, engine):
     rng = random.Random(seed)
     queries = (*QUERIES, Q, replace(Q, complete=False), replace(Q, region="other"))
-    panel = Indexed(queries, fanout_limit=24)
+    panel = engine(queries, fanout_limit=24)
     history = []
     rebuilds = 0
     for t in range(1, 51):
@@ -158,7 +160,7 @@ def test_permutations_multiple_writes_rebuild_and_historical_prefixes(seed):
     assert 0 < rebuilds < len(history)
     events = list(panel.log.events)
     rng.shuffle(events)
-    replayed = Indexed.replay(queries, Log(tuple(events)))
+    replayed = engine.replay(queries, Log(tuple(events)))
     for tick, frozen in enumerate(history, 1):
         assert tuple(replayed.proof(i, 3 * tick) for i in range(len(queries))) == frozen
         check(panel, queries, 3 * tick)
@@ -212,3 +214,25 @@ def test_core_does_not_import_other_evaluators():
         "operator",
     }
     assert not any(isinstance(node, ast.Import) for node in ast.walk(tree))
+
+
+@pytest.mark.parametrize("rebuild", [False, True])
+def test_order_cache_new_slots_interleaved_with_replacements(rebuild):
+    queries = (Q, replace(Q, valid=DAY - timedelta(days=1)))
+    panel = Ordered(queries)
+    panel.update(event("z"), event("b"))
+    first = panel.proofs
+    panel.update(
+        event("z", 2, "oppose"),
+        replace(event("a", 2), start=DAY),
+        event("b", 2, "withdraw"),
+        event("m", 2, unless=("ban",)),
+        rebuild=rebuild,
+    )
+    second = panel.proofs
+    panel.update(event("z", 4, "withdraw"), event("b", 4))
+    assert [p.status for p in second] == ["conflict", "unknown"]
+    assert tuple(panel.proof(i, 1) for i in range(2)) == first
+    assert tuple(panel.proof(i, 2) for i in range(2)) == second
+    for k in range(5):
+        check(panel, queries, k)

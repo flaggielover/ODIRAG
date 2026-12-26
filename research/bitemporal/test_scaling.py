@@ -73,8 +73,12 @@ def test_original_workload_fingerprints():
             assert sha256(repr(source).encode()).hexdigest() == data["input_sha256"]
 
 
-def test_scaling_archive():
-    with (RESULTS / "20261226-scaling.jsonl").open() as f:
+@pytest.mark.parametrize(
+    "suffix,methods",
+    [("scaling", METHODS), ("freeze", ("splice", "indexed", "ordered"))],
+)
+def test_scaling_archive(suffix, methods):
+    with (RESULTS / f"20261226-{suffix}.jsonl").open() as f:
         header = json.loads(next(f))
         assert sorted(map(tuple, header["cells"])) == sorted(
             product(SEEDS, WIDTHS, FANOUTS)
@@ -86,7 +90,11 @@ def test_scaling_archive():
                 sha256(repr(paired(*cell)).encode()).hexdigest() == row["input_sha256"]
             )
             assert row["audit"]["history"] == row["audit"]["certificates"] == SIZE * 61
-            for name in METHODS:
+            assert set(row["samples"]) == set(methods)
+            assert row["audit"]["indexed"] == row["audit"]["splice"] == cell[2] * 60
+            if "ordered" in methods:
+                assert row["audit"]["ordered"] == cell[2] * 60
+            for name in methods:
                 runs = row["samples"][name]
                 assert len(runs) == 3
                 summary = row["summary"][name]
