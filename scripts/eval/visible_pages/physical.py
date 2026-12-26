@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 from math import ceil
 
+import canonical_print as ink
 import ocr_excerpt_trial as contract
 import pymupdf as pdf
 from app.ocr.tesseract_worker import MAX_PIXELS, _check_pdf
@@ -61,7 +62,7 @@ def _check_warnings(doc):
         raise ValueError("decoder")
 
 
-def _layout(page, text, trace):
+def _layout(page, text, trace, faces=FONTS):
     lines = [
         line
         for block in page.get_text("dict", flags=pdf.TEXTFLAGS_TEXT)["blocks"]
@@ -75,7 +76,7 @@ def _layout(page, text, trace):
         if line["dir"] != (1.0, 0.0) or line["wmode"] or len(line["spans"]) != 1:
             return None
         span = line["spans"][0]
-        face = FONTS.get(span["font"])
+        face = faces.get(span["font"])
         box = pdf.Rect(span["bbox"])
         if (
             not face
@@ -87,7 +88,7 @@ def _layout(page, text, trace):
         previous = box.y1
         if not ALLOWED.fullmatch(span["text"]) or span["text"] != span["text"].strip():
             return None
-        if face == "helv" and not span["text"].isascii():
+        if face in ("helv", "cour") and not span["text"].isascii():
             return None
         font = pdf.Font(face)
         if any(
@@ -102,18 +103,24 @@ def _layout(page, text, trace):
     return result
 
 
-def _reconstruct(page, lines, original):
+def _reconstruct(page, lines, original, mark=None):
     with pdf.open() as doc:
         out = doc.new_page(width=page.mediabox.width, height=page.mediabox.height)
+        color = mark["color"] if mark and any(mark["color"]) else None
         for pt, content, face, sz in lines:
-            if out.insert_text(pt, content, fontname=face, fontsize=sz) != 1:
+            if (
+                out.insert_text(pt, content, fontname=face, fontsize=sz, color=color)
+                != 1
+            ):
                 return False
         out.set_rotation(page.rotation)
+        if mark and not ink.matches(page, out, lines[0][2]):
+            return False
         rebuilt = tuple(snapshot(out, dpi) for dpi in SCALES)
         return original == rebuilt
 
 
-def classify(page, cleaned, original):
+def classify(page, cleaned, original, *, canonical=False):
     marks = page.get_bboxlog()
     traces = page.get_texttrace()
     if page.first_annot or page.first_widget or page.get_links():
@@ -140,6 +147,8 @@ def classify(page, cleaned, original):
         return "unread", "opacity"
     if not cleaned or cleaned != page.get_text().strip():
         return "unread", "cleaning"
+    if canonical and ink.candidate(traces):
+        return _print_line(page, cleaned, traces, original)
     lines = _layout(page, cleaned, traces)
     if not lines:
         return "unread", "layout"
@@ -148,8 +157,20 @@ def classify(page, cleaned, original):
     return "native", "matched"
 
 
-def inspect(raw, independent_count, *, ticket):
+def _print_line(page, cleaned, traces, original):
+    mark = traces[0]
+    lines = _layout(page, cleaned, traces, ink.FACES)
+    if not lines or len(lines) != 1 or lines[0][2] != ink.FACES[mark["font"]]:
+        return "unread", "layout"
+    if not ink.strong_contrast(mark) or not _reconstruct(page, lines, original, mark):
+        return "unread", "pixels"
+    return "native", "canonical"
+
+
+def inspect(raw, independent_count, *, ticket, canonical=False):
     """For these synthetic fixtures only. The caller creates the receipt at dispatch."""
+    if type(canonical) is not bool:
+        raise ValueError("canonical trial flag")
     if len(raw) > 32 * 1024 * 1024:
         raise ValueError("trial bytes")
     pdf.TOOLS.reset_mupdf_warnings()
@@ -169,7 +190,7 @@ def inspect(raw, independent_count, *, ticket):
         reasons = []
         for n, page in enumerate(doc):
             text = parsed.pages[n]
-            state, reason = classify(page, text, original[n])
+            state, reason = classify(page, text, original[n], canonical=canonical)
             slots.append(contract.Page(n + 1, state, text if state == "native" else ""))
             reasons.append(reason)
             _check_warnings(doc)
@@ -180,8 +201,9 @@ def inspect(raw, independent_count, *, ticket):
         ):
             raise ValueError("verified density")
     job = stamp(ticket)
+    protocol = "print-1" if canonical else TRIAL_VERSION
     version = stamp(
-        (TRIAL_VERSION + "-" + pdf.VersionBind + "-" + PdfParser.version).encode()
+        (protocol + "-" + pdf.VersionBind + "-" + PdfParser.version).encode()
     )
     report = contract.Report(stamp(raw), job, version, tuple(slots))
     pin = contract.fingerprint(report)

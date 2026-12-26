@@ -99,7 +99,7 @@ EXTRAS = (
 )
 
 
-def fields(tmp):
+def fields(tmp, *, canonical=False):
     for kind, new, old in FIELDS:
         for mode in FORMATS + EXTRAS:
             label = f"RESEARCH GRANT {kind} "
@@ -114,7 +114,7 @@ def fields(tmp):
             for pos in (1, 2, 3):
                 payload = move(raw, pos)
                 start = perf_counter()
-                record = inspect(payload, 3, ticket=b"fixture-job")
+                record = inspect(payload, 3, ticket=b"fixture-job", canonical=canonical)
                 ms = (perf_counter() - start) * 1000
                 suspect = record.report.pages[pos - 1]
                 surface = not any(signals(payload)) and not record.baseline_ocr
@@ -175,7 +175,7 @@ def fields(tmp):
                 yield row
 
 
-def signatures():
+def signatures(*, canonical=False):
     for rot, (boxes, opt) in product(
         (0, 90, 180, 270),
         [
@@ -190,7 +190,7 @@ def signatures():
             fx.xref_set_key(-1, "ID", "null")
             raw = fx.tobytes(no_new_id=True)
         start = perf_counter()
-        record = inspect(raw, 3, ticket=b"historical")
+        record = inspect(raw, 3, ticket=b"historical", canonical=canonical)
         ms = (perf_counter() - start) * 1000
         first = 2 if opt.get("cover") else 1
         text = "补助金额为5万元"
