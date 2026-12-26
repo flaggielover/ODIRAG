@@ -31,6 +31,7 @@ from app.policy_intelligence.commencement.tokens import (
     ACT_GENRE,
     GENRE,
     Mention,
+    is_derived,
     is_issue_of,
     own_number,
     title_key,
@@ -139,6 +140,10 @@ def speaks_of_itself(record: PolicyRecord) -> bool:
     key = title_key(record.subject)
     if reading.notice or _dates_the_act(record, key):
         return False
+    if record.context is not None and is_derived(title_key(record.context.title), key):
+        return False
+    if not reading.own and any(_meant(name, key) for name in reading.proposed):
+        return False
     said = [item for item in reading.statements if _meant(item.about, key)]
     if not reading.own and not reading.policy and said:
         return False
@@ -235,7 +240,7 @@ def _date_of(record: PolicyRecord) -> date | None:
 
 
 _REGION = re.compile(
-    r"(?!城市(?:管理|综合|建设|规划|更新|运行|公用|发展|执法))(?P<r>(?:[一-鿿]{2,8}?|[^\W\d省市县区州全本各我该])(?:自治区|自治州|特别行政区|省|市|县|区|州|盟|旗))"
+    r"(?!根据|依[据照]|按照?|遵照|参照|由|据|经|城市(?:管理|综合|建设|规划|更新|运行|公用|发展|执法))(?P<r>(?:[一-鿿]{2,8}?|[^\W\d省市县区州全本各我该])(?:自治区|自治州|特别行政区|省|市|县|区|州|盟|旗))"
 )
 
 

@@ -10,19 +10,26 @@ answer (contract 3.6): it is never dropped because no pattern fits it.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import replace
 from datetime import date
 
 from app.policy_intelligence.commencement import wording as w
 from app.policy_intelligence.commencement.plain import D, M
 from app.policy_intelligence.commencement.predicate import last
-from app.policy_intelligence.commencement.sentence import Sentence, is_act, on_another_matter, same
+from app.policy_intelligence.commencement.sentence import (
+    Sentence,
+    decides,
+    is_act,
+    on_another_matter,
+    same,
+)
 from app.policy_intelligence.commencement.statements import Link, Reading, Says, Statement, Tie
 from app.policy_intelligence.commencement.tokens import (
     GENRE,
     Mention,
     Unit,
+    is_derived,
     is_issue_of,
     title_key,
     title_unit,
@@ -72,6 +79,10 @@ def read(ctx: ExtractionContext) -> Reading:
     return _Reader(ctx).reading()
 
 
+# 第一条 …, 本办法自D起施行
+_ITS_TEXT = re.compile(rf"^\s*第[一二三四五六七八九十百]+[章条]|本{GENRE}(?!稿|草案)", re.MULTILINE)
+
+
 class _Reader:
     def __init__(self, ctx: ExtractionContext) -> None:
         self.ctx = ctx
@@ -80,23 +91,32 @@ class _Reader:
         self.links: list[Link] = []
         self.pending: tuple[Statement, ...] = ()  # "下列文件延期施行" awaiting its list
         self.notice, self.titled = _titled(ctx)
-        self.topic = self.titled
+        self.topic = self.titled or _spoken_of(ctx)
         self.reports = any(w.REPORT_TITLE.search(text or "") for text in (ctx.title, ctx.kind))
         proposed = ctx.draft or (w.PLANNED.search(ctx.title) and not w.DECIDED.search(ctx.title))
         self.proposal = bool(proposed) and (self.notice or self.reports)
         self.own = "" if self.notice or self.reports else _policy_of(ctx)
+        if self.own and _only_passes_on(ctx):
+            self.own, self.topic = "", (Mention(self.own),)
+        self.proposal = self.proposal or (not self.own and bool(w.IS_A_DRAFT.search(ctx.text)))
         self.before: Statement | None = None  # the last one of the sentence before
         self.annexed: tuple[Statement, ...] = ()  # 附件所列文件, awaiting the annex
         self.joint: Evidence | None = None  # a list of 同步施行 and the policies below it
         self.members: list[Mention] = []
         self.columns: list[str] = []  # what the dates in the rows of a table are
         self.rows: list[tuple[Mention, Evidence]] = []  # policies on a line of their own
+        self.proposed: dict[Mention, Evidence] = {}  # changes that are only proposed so far
+        self.carried_out: dict[Mention, Evidence] = {}  # and those that were then approved
+        self.consulting = False  # 现公开征求意见: the text goes on about what is proposed
+        self.supplements = _supplemented(ctx)  # what 关于《A》的补充通知 adds to
+        self.latest = 0  # the first of the statements made by the last sentence
 
     def reading(self) -> Reading:
         found = units(self.ctx, is_act)
         for unit in found:
             if unit.shape and not (unit.heading or unit.question or self.proposal):
                 self._unit(unit)
+        self._from_proposals()
         self._from_title()
         self._from_rows()
         self._from_doubts()
@@ -114,6 +134,7 @@ class _Reader:
             signer=signer,
             own=self.own,
             policy=policy,
+            proposed=tuple(self.proposed) if not self.proposal else _policies_named(found),
             issued=bool(_NOTICE.search(title_key(self.ctx.title)[-6:])) and not self.reports,
         )
 
@@ -139,14 +160,71 @@ class _Reader:
         sentence = Sentence(unit, evidence, self.topic, self.own, self.reports, self.before)
         links = sentence.links()
         said = [item for item in sentence.statements() if not _only_tied(item, links, unit)]
+        said = self._weighed(sentence, evidence, said)
         self.links.extend(links)
+        self.latest = len(self.statements) if said else self.latest
         self.statements.extend(item for item in said if item.about.title or item.about.number)
         if w.FORMER_LINE.match(sentence.shape) is None:
             self.before = last(said)
+        if not said and sentence.takes_back:
+            self._take_back()
         if not (said or links) and (doubt := sentence.doubt()) is not None:
             self.doubts.append(doubt)
         self._list_below(sentence, said)
         self.topic = sentence.named or self.topic
+
+    def _take_back(self) -> None:
+        """上述内容系误传: the day that the document gave last is not to be relied on."""
+
+        self.statements[self.latest :] = [
+            replace(said, says=Says.UNREAD, day=None) if said.day is not None else said
+            for said in self.statements[self.latest :]
+        ]
+
+    def _weighed(
+        self, sentence: Sentence, evidence: Evidence, said: list[Statement]
+    ) -> list[Statement]:
+        """What the sentences around it make of what a sentence says."""
+
+        self._note_proposal(sentence, evidence)
+        if sentence.carried and w.OTHER_RULES.search(sentence.shape):
+            return []
+        if not decides(sentence.shape):
+            said = self._decided(sentence, said)
+        if w.OTHERS_APART.search(sentence.shape):
+            return [_unread(item) for item in said]
+        if w.OTHERS_STAY.search(evidence.quote) and not (self.own or self.reports):
+            if not said:  # it is about the sentence before
+                self.statements[self.latest :] = map(_as_change, self.statements[self.latest :])
+            return [_as_change(item) for item in said]
+        said = [_as_change(item) if self._supplemented(item.about) else item for item in said]
+        return [*said, *_parts_apart(sentence, said)]
+
+    def _decided(self, sentence: Sentence, said: list[Statement]) -> list[Statement]:
+        """现公开征求意见。新的施行日期为D: without what is said of a proposal."""
+
+        if sentence.carried and any(map(self._only_proposed, self.topic)):
+            return []
+        if not self.consulting:
+            return said
+        return [item for item in said if not self._only_proposed(item.about)]
+
+    def _note_proposal(self, sentence: Sentence, evidence: Evidence) -> None:
+        """Keep what is proposed so far, and what of it was then approved."""
+
+        shape = sentence.shape
+        if not (sentence.planned or sentence.denied):
+            self.consulting = self.consulting and not decides(shape)
+            self.proposed.update(dict.fromkeys(sentence.asked_for, evidence))
+            if w.CARRIED_OUT.search(shape) or w.GRANTED.search(shape):
+                self.carried_out, self.proposed = {**self.carried_out, **self.proposed}, {}
+            return
+        self.proposed.update(dict.fromkeys(sentence.touched, evidence))
+        if self.proposed and w.CONSULTS.search(shape) and not w.PAST.search(shape):
+            self.consulting = True
+
+    def _supplemented(self, name: Mention) -> bool:
+        return any(same(name, other) for other in self.supplements)
 
     def _list_below(self, sentence: Sentence, said: Sequence[Statement]) -> None:
         """What a heading says holds for the policies on the lines below it, or in the annex."""
@@ -203,12 +281,25 @@ class _Reader:
             if all(said.plain for said in about):
                 self.statements.append(doubt)
 
+    def _only_proposed(self, name: Mention) -> bool:
+        return any(same(name, other) for other in self.proposed)
+
+    def _from_proposals(self) -> None:
+        """拟推迟施行《A》, 市政府已同意: a change, if nothing says more about it."""
+
+        for name, evidence in self.carried_out.items():
+            if not any(same(name, said.about) and not said.plain for said in self.statements):
+                self.statements.append(Statement(name, Says.MOVED, (evidence,)))
+
     def _from_title(self) -> None:
         """A title that announces a change which nothing in the text explains."""
 
         text, title = self.ctx.text, self.ctx.title
         for name in () if self.proposal else self.titled:
-            if any(same(name, said.about) and not said.plain for said in self.statements):
+            about = [said for said in self.statements if same(name, said.about)]
+            if any(not said.plain or said.says is Says.PART for said in about):
+                continue
+            if not about and self._only_proposed(name):
                 continue
             start = max(0, text.find(title))
             stop = start + len(title) if title in text else min(len(text), 40)
@@ -226,6 +317,48 @@ def _only_tied(item: Statement, links: Sequence[Link], unit: Unit) -> bool:
     ):
         return False
     return any(link.tie is Tie.FROM_DAY_OF and same(item.about, link.first) for link in links)
+
+
+_ON_IT = re.compile(rf"(?:有关|相关|贯彻|落实|{w.TAKE})*(?:事项|事宜|问题|工作|情况)?的")
+
+
+def _spoken_of(ctx: ExtractionContext) -> tuple[Mention, ...]:
+    """关于《A》有关事项的通知: what a sentence that names no policy is about."""
+
+    title = title_key(ctx.title)
+    inner = title.find("《")
+    if inner < 0 or is_issue_of(title, inner):
+        return ()
+    if on_another_matter(title) and not _ON_IT.match(title.rpartition("》")[2]):
+        return ()
+    names = tuple(title_unit(ctx, is_act).mentions)
+    return names if len(names) == 1 and not names[0].act else ()
+
+
+def _as_change(item: Statement) -> Statement:
+    return replace(item, plain=False) if item.says is Says.DAY else item
+
+
+def _parts_apart(sentence: Sentence, said: list[Statement]) -> list[Statement]:
+    """除附件外, 《A》自D起施行: something is said of the annex as well."""
+
+    clauses = sentence.shape.split("，")
+    if not any(w.BUT_A_PART.match(x) or (w.PART.match(x) and re.search(D, x)) for x in clauses):
+        return []
+    return [replace(item, says=Says.PART, day=None) for item in said if item.day]
+
+
+def _unread(item: Statement) -> Statement:
+    return replace(item, says=Says.UNREAD, day=None) if item.says is Says.DAY else item
+
+
+def _supplemented(ctx: ExtractionContext) -> tuple[Mention, ...]:
+    """The policies that a 补充通知 or 更正 adds to: a day in it is not the one known before."""
+
+    around = re.sub(r"《[^《》]*》", "", title_key(ctx.title))
+    if not w.SUPPLEMENT.search(around):
+        return ()
+    return tuple(name for name in title_unit(ctx, is_act).mentions if not name.act)
 
 
 def _titled(ctx: ExtractionContext) -> tuple[bool, tuple[Mention, ...]]:
@@ -254,7 +387,22 @@ def _policy_of(ctx: ExtractionContext) -> str:
 
     title, subject = title_key(ctx.title), title_key(ctx.subject)
     inner = title.find(f"《{subject}》")
+    if is_derived(title, subject):
+        return ""
     return subject if title in {"", subject} or is_issue_of(title, max(inner, 0)) else ""
+
+
+def _only_passes_on(ctx: ExtractionContext) -> bool:
+    """关于转发《A》的通知 without the text of 《A》: what it says is about 《A》."""
+
+    title, text = title_key(ctx.title), ctx.text
+    passes_on = title.partition("《")[0].endswith("转发")
+    return passes_on and _ITS_TEXT.search(text) is None
+
+
+def _policies_named(units: Iterable[Unit]) -> tuple[Mention, ...]:
+    names = (name for unit in units for name in unit.mentions if not name.act)
+    return tuple(dict.fromkeys(names))
 
 
 def _sets_own_day(unit: Unit) -> bool:

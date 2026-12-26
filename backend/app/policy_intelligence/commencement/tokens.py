@@ -62,6 +62,7 @@ _BARE_LEAD = re.compile(
 )
 _VAGUE = re.compile(
     rf"^(?:有关|相关|配套|其他|其它|各项|原|新|旧|现行|上级|下列|以下|本|该)*{GENRE}$"
+    r"|.*(?:听取|征求|征询|征集|收集|提出|反馈|发表|采纳|吸收)[^，]{0,6}意见$|^的|(?:初步|调整|上述)方案$"
 )
 
 # 甲市水务局甲水规2024年3号: the name of the body is not part of the 文号
@@ -166,7 +167,7 @@ def units(ctx: ExtractionContext, is_act: Callable[[str], bool]) -> list[Unit]:
     reader = _Names(ctx, is_act)
     heading = title_key(ctx.title)
     found: list[Unit] = []
-    for start, end in _spans(ctx.text):
+    for start, end in _spans(ctx.text, heading):
         start, end = _unframed(ctx.text, start, end, heading)
         unit = reader.read(start, end)
         unit.heading = bool(heading) and title_key(ctx.text[start:end]) == heading
@@ -212,19 +213,39 @@ def is_issue_of(title: str, inner_start: int) -> bool:
     return bool(_ISSUED.search(title[:inner_start]))
 
 
+_ACT_ENDS = re.compile(rf"{ACT_GENRE}$")
+_DERIVED = re.compile(
+    rf"^(?!及|和|与|、|等|的?{ACT_GENRE})(?:[^《》，。（(的]{{1,16}}|的[^《》，。]{{0,12}}{GENRE})(?=的|$)"
+)
+
+
+def is_derived(title: str, name: str) -> bool:
+    """关于印发《A》实施细则的通知 issues the rules made under 《A》, not 《A》."""
+
+    _, found, behind = title.partition(f"《{name}》")
+    return bool(found) and _DERIVED.match(behind) is not None
+
+
 # --- sentences ---------------------------------------------------------------- #
-def _spans(text: str) -> Iterator[tuple[int, int]]:
+def _spans(text: str, heading: str = "") -> Iterator[tuple[int, int]]:
     start = 0
     title = _FRAMED.match(text)
     for match in re.finditer(r"[。；;！!？?\n]", text):
         after_title = title is not None and match.start() == title.end()
-        if match.group() == "\n" and not after_title and _continues(text, start, match.start()):
+        runs_on = match.group() == "\n" and _continues(text, start, match.start())
+        if runs_on and not (after_title or _is_heading(text[start : match.start()], heading)):
             continue
         if text[start : match.end()].strip():
             yield start, match.end()
         start = match.end()
     if text[start:].strip():
         yield start, len(text)
+
+
+def _is_heading(line: str, heading: str) -> bool:
+    """The whole title: however long it is, the text begins on the line below."""
+
+    return heading != "" and title_key(line) == heading
 
 
 _FRAMED = re.compile(r"\s*《.*》[^\S\n]*(?=\n)")  # the title of the document on its first line
@@ -358,8 +379,8 @@ class _Names:
             self.short[title_key(short.group(1))] = name
         shape.append(_mark(unit.mentions, name, FIRST_MENTION))
         end = stop + 1 + (bracket.end() if bracket and (number or short) else 0)
-        attached = _ATTACHED.match(raw, end)
-        return attached.end() if attached else end
+        attached = _ATTACHED.match(raw, end)  # that of 《A》 itself is an annex
+        return attached.end() if attached and _ACT_ENDS.search(raw[at + 1 : stop]) else end
 
     @staticmethod
     def _region(title: str, aside: str, ahead: str) -> str | None:

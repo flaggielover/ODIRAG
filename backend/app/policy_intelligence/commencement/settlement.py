@@ -161,6 +161,7 @@ def _doubt(name: str, said: list[Said]) -> Word:
 
 
 def _changed(name: str, said: list[Said], kept: list[Said], base: date | None) -> Word:
+    told_plainly = all(item.statement.plain for item in said)
     said = _without_history(sorted(said, key=_place))
     said = _confirmed(said, kept)
     giving = _saying(said, _GIVES_DAY)
@@ -179,7 +180,7 @@ def _changed(name: str, said: list[Said], kept: list[Said], base: date | None) -
         days.pop(),
         _quotes(giving),
         former=next((item.former for item in told if item.former), None),
-        plain=not (first.notice or _saying(said, {Says.MOVED})) and all(x.plain for x in told),
+        plain=told_plainly and not first.notice,
         policy=first.policy,
         issued=first.issued,
         bare=all(item.bare for item in told),

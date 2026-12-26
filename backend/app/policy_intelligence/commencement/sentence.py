@@ -70,7 +70,8 @@ class Sentence:
         self.evidence = evidence
         self.topic = topic
         self.own = own  # the policy whose text this is
-        self.planned = _planned(self.shape)
+        self.planned = _planned(self.shape) or self._quotes_a_draft()
+        self.denied = w.DENIED.search(self.shape) is not None
         self.hearsay = reports or w.HEARSAY.search(self.shape) is not None
         self.acts: list[Statement] = []
         self.excepted: list[Mention] = []
@@ -82,6 +83,30 @@ class Sentence:
             self.acts.extend(Statement(name, Says.REPORTED, (evidence,)) for name in names)
         named = (name for item in self.subjects for name in item.names if not self.carried)
         self.named = tuple(name for name in dict.fromkeys(named) if not name.act)
+
+    def _quotes_a_draft(self) -> bool:
+        """《征求意见稿》提出, 《A》推迟至D施行."""
+
+        drafts = any(w.DRAFT.search(name.title) for name in self.unit.mentions)
+        noted = w.NOTED_AS_DRAFT.search(self.evidence.quote) is not None
+        return noted or (drafts and not decides(self.shape))
+
+    @property
+    def asked_for(self) -> list[Mention]:
+        """《关于推迟施行〈A〉的请示》收悉: the policies that a request is about."""
+
+        asked = [x.title for x in self.unit.mentions if w.ASKED_FOR.search(x.title)]
+        return [name for title in asked for name in policies_in(title)]
+
+    @property
+    def touched(self) -> list[Mention]:
+        """The policies whose commencement it, or a notice that it names, is to change."""
+
+        titles = [name.title for name in self.unit.mentions if name.act]
+        found = [name for title in titles for name in policies_in(title)]
+        if w.CHANGE.search(self.shape):
+            found += [name for name in self.unit.mentions if not name.act] or self.topic
+        return found
 
     def _mentions(self, shape: str) -> tuple[Mention, ...]:
         return tuple(self.unit.mention(mark) for mark in re.findall(M, shape))
@@ -278,13 +303,56 @@ class Sentence:
                 now=w.DECIDES_NOW.search(self.shape) is not None,
                 unaffected=w.UNAFFECTED.search(self.shape) is not None,
             )
-            for item in self._predicates()
+            for item in map(self._as_spoken_of, self._predicates())
             if not self._of_its_own(item)
         ]
         found.extend(Statement(name, Says.KEPT, (self.evidence,)) for name in self.excepted)
         decided = {item.about.title for item in found if item.says in {Says.DAY, Says.ORIGINAL}}
         acts = [item for item in self.acts if item.about.title not in decided]
         return [*found, *acts, *self._unexplained(found, acts)]
+
+    @property
+    def takes_back(self) -> bool:
+        """上述内容系误传: whether it may take back what the sentence before it says."""
+
+        text = self.evidence.quote.strip().rstrip("。；")
+        about = w.ABOUT_WHAT_WAS_SAID.match(text)
+        if about is None or any(name.title.endswith(about.group()[-2:]) for name in self.topic):
+            return False  # 该方案 is the policy when that is what its name ends in
+        return not _is_harmless(text[about.end() :])
+
+    def _behind(self) -> list[str]:
+        """The clauses behind the one that gives a new day."""
+
+        clauses = _CLAUSES.split(self.shape)
+        stated = next((i for i, x in enumerate(clauses) if w.ON_A_DAY.search(x)), len(clauses))
+        return clauses[stated + 1 :]
+
+    def _taken_up(self) -> bool:
+        """延期至D施行, 此为…: what is said of the change is not that it is decided."""
+
+        clauses, behind = _CLAUSES.split(self.shape), self._behind()
+        return (
+            any(w.REFERS_BACK.match(x) and not w.SETTLED.search(x) for x in clauses[1:])
+            or any(map(_qualifies, behind[:1]))
+            or not all(map(_is_harmless, behind))
+        )
+
+    def _as_spoken_of(self, item: Statement) -> Statement:
+        """推迟至D施行一事正在走程序: spoken of, and whether it was decided is not said."""
+
+        if item.says not in {Says.DAY, Says.ORIGINAL}:
+            return item
+        if any(map(w.WAITS_FOR.match, self._behind()[:1])):
+            return self._in_doubt(item)
+        goes_on = self._taken_up() or any(
+            self.unit.day(found["day"]) == item.day and w.ENDS_THERE.match(found["rest"]) is None
+            for found in w.ON_A_DAY.finditer(self.shape)
+        )
+        spoken_of = not item.plain and w.SPOKEN_OF.search(self.shape) is not None
+        if not (goes_on or spoken_of) or w.APPROVED.search(self.shape):
+            return item
+        return item if decides(self.shape) else self._in_doubt(item)
 
     def _withdraws_change(self) -> bool:
         """Whether it withdraws a notice, or what a notice says, on a commencement."""
@@ -332,6 +400,8 @@ class Sentence:
 
         names = [name for name in dict.fromkeys(self._mentions(self.shape)) if not name.is_self]
         told = self.hearsay or self.unit.question or w.DENIED.search(self.shape) is not None
+        unsure = any(x.search(self.shape) for x in (w.UNSURE, w.MEANWHILE_NOT, w.IN_DOUBT))
+        told = told or (self.planned and not unsure)
         if told or len(names) != 1 or names[0].act or names[0] in self.basis:
             return None
         shape = re.sub(D, "", self.shape)  # 自D起施行 alone is no change
@@ -370,9 +440,31 @@ class Sentence:
             predicate = Predicate(
                 self.unit, self.evidence, self.carried, last(found) or self.before
             )
-            if (said := predicate.read(subject)) is not None and self._supported(said):
+            clauses = (subject.before, *subject.clauses)
+            said = predicate.read(subject)
+            if said is not None and self._supported(said):
+                said = self._understood(said, *clauses)
+                said = self._in_doubt(said) if said.says is Says.UNREAD else said
                 found.extend(replace(said, about=name) for name in subject.names)
-        return found
+        kept = {item.about for item in found if item.denies}  # 有单位宣称…, 《A》施行日期没有变化
+        return [x for x in found if x.says is not Says.UNREAD or x.about not in kept]
+
+    def _understood(self, said: Statement, lead: str, *clauses: str) -> Statement:
+        """A new day counts only when the rules know every word that leads to it."""
+
+        if said.day is None or said.plain or w.APPROVED.search(self.shape):
+            return said
+        unknown = (mark for clause in clauses if (mark := w.moved_by_unknown(clause)))
+        if w.leads_in(lead) and all(self.unit.day(mark) != said.day for mark in unknown):
+            return said
+        return self._in_doubt(said)
+
+    def _in_doubt(self, item: Statement) -> Statement:
+        """What it says is not known, unless it adds that the day is still the first."""
+
+        if w.STILL.search(self.shape):
+            return replace(item, says=Says.KEPT, day=None, denies=True)
+        return replace(item, says=Says.UNREAD, day=None)
 
     def _supported(self, item: Statement) -> bool:
         """A sentence without a name counts for the policy named before it only when it
@@ -546,18 +638,87 @@ def _about_the_act(predicate: str) -> str:
 def _planned(shape: str) -> bool:
     """Whether the sentence only proposes; a decision that follows makes it one."""
 
-    stated = False  # a change was stated in a clause before
+    stated = dated = False  # a change, and its day, were stated in a clause before
     for clause in _CLAUSES.split(shape):
-        found = (w.PROPOSED_BEHIND if stated else w.PLANNED).search(clause)
-        if found and w.APPROVED.search(clause[: found.start()]):  # 已同意…的请示
-            found = None
-        stated = stated or w.CHANGE.search(clause) is not None
+        if stated and w.GROUNDS.search(clause):
+            return False
+        found = _left_unsettled(clause, stated, dated)
+        if _states_a_change(clause):
+            stated, dated = True, dated or re.search(D, clause) is not None
         if found is None or w.CONSULTED.match(clause):
             continue
-        after = shape[shape.index(clause) + found.end() :]
-        if w.DECIDED.search(after) is None or "征求意见" in after:
+        behind = shape.index(clause) + found.end()
+        if not decides(shape, behind) or _asks_opinions(shape[behind:]):
             return True
     return False
+
+
+def _is_harmless(clause: str) -> bool:
+    """推迟至D施行, 请做好宣传: whether a clause behind the change surely leaves it as it is."""
+
+    if clause == "" or w.NOT_THE_CHANGE.search(clause):
+        return w.REJECTS.search(clause) is None
+    known = w.FOLLOWS.search(clause) or w.SETTLED.search(clause)
+    return known is not None and not (w.REJECTS.search(clause) or w.LEAVES_OPEN.search(clause))
+
+
+def _left_unsettled(clause: str, stated: bool, dated: bool) -> re.Match[str] | None:
+    """The words that make a change one that is only proposed, or not yet certain."""
+
+    if w.OF_THE_DAY.search(clause) is None:
+        return _proposes(clause, stated) or (w.UNCERTAIN.search(clause) if dated else None)
+    if stated and not dated:
+        return None  # 推迟施行, 待批准新的日期后公布: only the new day is still open
+    return _proposes(clause, stated)
+
+
+def _qualifies(clause: str) -> bool:
+    """推迟至D施行, 系误传: whether a clause says what the change is."""
+
+    return w.SAYS_OF_IT.match(clause) is not None and w.APPROVED.search(clause) is None
+
+
+def _states_a_change(clause: str) -> bool:
+    if w.OUTLINE.search(clause) or w.IN_ORDER_TO.match(clause):
+        return False
+    return w.CHANGE.search(clause) is not None
+
+
+def _proposes(clause: str, stated: bool) -> re.Match[str] | None:
+    """The words by which a clause proposes, or says that something stated is proposed."""
+
+    if stated and w.NOT_ABOUT_IT.search(clause):
+        return None
+    found = (w.PROPOSED_BEHIND if stated else w.PLANNED).search(clause)
+    if found is None or w.AWAITS.search(clause):
+        return found
+    return None if w.APPROVED.search(clause[: found.start()]) else found  # 已同意…的请示
+
+
+def _asks_opinions(text: str) -> bool:
+    clauses = _CLAUSES.split(text)
+    return any("征求意见" in x and w.CONSULTED.match(x) is None for x in clauses)
+
+
+def decides(text: str, start: int = 0) -> bool:
+    """Whether a decision is made behind ``start``, and not only awaited or asked for."""
+
+    return any(
+        (
+            w.YET_TO_DECIDE.search(text[: found.start()]) is None
+            or w.DECIDED_BY.search(text[: found.start()]) is not None
+        )
+        and w.NOT_DECIDED.match(text[found.end() :]) is None
+        and not _left_to(text, found)
+        for found in w.DECIDED.finditer(text, start)
+    )
+
+
+def _left_to(text: str, found: re.Match[str]) -> bool:
+    """是否延至D, 由市政府决定."""
+
+    ends = text[found.end() : found.end() + 1] in {"", "，", "。", "；"}
+    return ends and w.LEFT_TO.search(text[: found.start()]) is not None
 
 
 def on_another_matter(title: str) -> bool:

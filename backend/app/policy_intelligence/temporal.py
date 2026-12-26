@@ -440,7 +440,7 @@ class PolicyKnowledgeBase:
         if commencement.changed:
             record = _with_commencement(record, commencement)
             notes.extend(commencement.notes)
-            incoming = _without_suspensions(incoming, commencement)
+        incoming = _without_suspensions(incoming, commencement)
         if stub and not incoming and not commencement.evidence:
             return StatusAssessment(
                 title,
@@ -647,8 +647,22 @@ def _without_suspensions(
     return [
         (source, relation)
         for source, relation in incoming
-        if not only_commencement(source, relation, settled=True)
+        if not (
+            (found.changed or _is_quoted(relation.evidence, found))
+            and only_commencement(source, relation, settled=True)
+        )
     ]
+
+
+def _is_quoted(evidence: Evidence, found: Commencement) -> bool:
+    """曾考虑暂缓, 现决定仍按原日期施行: the sentence itself settles that the day stays."""
+
+    return any(
+        quote.document_id == evidence.document_id
+        and quote.start < evidence.end
+        and evidence.start < quote.end
+        for quote in found.evidence
+    )
 
 
 def _merged(identity: Identity) -> PolicyRecord:

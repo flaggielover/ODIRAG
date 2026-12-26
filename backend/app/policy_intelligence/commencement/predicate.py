@@ -65,6 +65,10 @@ class Predicate:
     known: str = ""  # 此前延期的, before the name: a change told of, not made here
 
     def read(self, subject: Subject) -> Statement | None:
+        if w.TENTATIVE.search(subject.before):
+            subject.clauses = _from_now(subject.clauses)
+            self.moved = bool(subject.clauses)
+            subject.before = "" if subject.clauses else subject.before
         if w.IF.match(subject.before) or w.TENTATIVE.search(subject.before):
             return None
         if w.PLAN_DROPPED.match("".join(subject.clauses[:1])):  # D施行《A》的安排取消
@@ -103,9 +107,13 @@ class Predicate:
             if found and not (text in subject.ahead and changes(text[: found.start()])):
                 self._day_ahead(found, text[: found.start()], subject.before, rest)
         self.moved = self.moved or any(
-            w.MISTAKE.search(text) or w.CORRECTS.match(text) for text in subject.ahead
+            w.MISTAKE.search(text) or w.CORRECTS.match(text) or _approved(text)
+            for text in subject.ahead
         )
-        scoped = any(w.SCOPE.match(text) and not re.search(D, text) for text in subject.ahead)
+        scoped = any(
+            w.SCOPE.match(text) and not (re.search(D, text) or w.BUT_A_PART.match(text))
+            for text in subject.ahead
+        )
         self.scoped = scoped and not subject.before.startswith(("现", "决定"))
 
     def _day_ahead(self, day: re.Match[str], left: str, before: str, rest: str) -> None:
@@ -113,6 +121,8 @@ class Predicate:
             self.open = self.open or _LOCAL.search(left) is not None
         if w.TAKES.search(day.group() + before + rest) is None:
             return
+        if w.PART.match(rest) and not w.OWN_CLAUSE.match(rest):
+            return  # 自D起, 《A》第三条施行
         if w.NOT_THEN.match(rest):  # D《A》暂不施行
             self.former, self.moved = self.unit.day(re.findall(D, day.group())[0]), True
         elif not re.search(D, rest):
@@ -199,7 +209,7 @@ class Predicate:
             and re.search(D, clause)
         ):
             self.unread = True  # 附件作了修订, 施行日期推迟至D: of the annex or of the whole
-        self.part = self.part or touches
+        self.part = self.part or touches or w.GRACE.search(clause) is not None
         self.only_part = True
 
     def _about_it(self, clause: str, touches: bool, *, sure: bool) -> None:
@@ -218,7 +228,8 @@ class Predicate:
             self.unread = self.unread or touches
             return True
         if w.TENTATIVE.search(clause):
-            self.open = self.open or (self.moved and dated)
+            settled = bool(self.days) and not touches  # 推迟至D施行, 拟于8月培训
+            self.open = self.open or (self.moved and dated and not settled)
             return True
         if w.IN_CASE.search(clause):
             self.supposed = True
@@ -285,7 +296,9 @@ class Predicate:
         """Notes that the day stays; returns the clause without what is denied."""
 
         refused = w.NOT_MOVED.search(clause)
-        body = clause[: refused.start()] + clause[refused.end() :] if refused else clause
+        body = clause
+        if refused:  # 并未推迟至D施行: the day is denied with the change
+            body = clause[: refused.start()] + w.TO_A_DAY.sub("", clause[refused.end() :])
         self.stays = self.stays or w.UNMOVED_BY.search(body) is not None
         body = w.UNMOVED_BY.sub("", body)
         stays = w.STAYS.search(body) is not None and not w.NOT_IN_TIME.search(body)
@@ -412,6 +425,19 @@ _MOVES = (
 
 
 _DAY_SET = re.compile(rf"条的?{w.FIELD}(?:{w.MOVE})[为至到]*{D}")
+
+
+def _approved(clause: str) -> bool:
+    """审议通过了延期建议, 《A》自D起施行."""
+
+    return w.APPROVED.search(clause) is not None and changes(clause)
+
+
+def _from_now(clauses: list[str]) -> list[str]:
+    """What is decided after 此前拟推迟《A》: 现确定自D起施行."""
+
+    at = next((i for i, clause in enumerate(clauses) if w.FROM_NOW.match(clause)), len(clauses))
+    return clauses[at:]
 
 
 def _touches(clause: str) -> bool:

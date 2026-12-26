@@ -4,8 +4,10 @@ The author's own checks are in ``pol2_author_checks_v1.json``. Each of the batch
 written before the rules were changed for it; 30 to 33 are samples of the generated matrices
 (titles with a wrong character, what follows another policy, wordings, layouts). 34 to 43 were
 added after the first sealed set was opened: 34 varies its three causes, 35 and 36 are about
-policies that are themselves called 关于…的通知, 37 to 43 are wordings and layouts. They are
-development data, not an independent set. A case with a ``limit`` is one that still fails.
+policies that are themselves called 关于…的通知, 37 to 43 are wordings and layouts. 44 to 72
+followed the review of f95bae2: changes that are only proposed, denied or spoken of, changes of
+a part, and plain changes, each sentence under four titles. They are development data, not an
+independent set. A case with a ``limit`` is one that still fails.
 """
 
 from __future__ import annotations
@@ -825,3 +827,65 @@ def test_a_number_cited_on_a_line_of_the_text_is_not_that_of_the_document() -> N
     cites = (title, text.replace("第十条", "第二条 下列文件继续有效。\n青水发〔2023〕9号\n第十条"))
     moved = notice(f"青水发〔2023〕9号文件延期至{TO_JULY}起施行。", title="关于有关工作的通知")
     assert base_of([cites, moved]).commencement_of(A).effective_on == OWN
+
+
+# --- a new day counts only when every word around it is understood ------------------------- #
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        # behind the change: only what is known to be harmless leaves it as it is
+        (f"《{A}》推迟至{TO_JULY}起施行，请做好宣传工作。", LATE),
+        (f"《{A}》推迟至{TO_JULY}起施行，有效期五年。", LATE),
+        (f"《{A}》推迟至{TO_JULY}起施行，坊间对此津津乐道。", None),
+        (f"《{A}》推迟至{TO_JULY}起施行，司法局提出反对。", None),
+        (f"《{A}》推迟至{TO_JULY}起施行，等县政府批复后再正式公布。", None),
+        (f"《{A}》推迟至{TO_JULY}起施行，须取得县政府同意。", None),
+        # in front of it, and between the name and the change
+        (f"坊间津津乐道《{A}》推迟至{TO_JULY}起施行。", None),
+        (f"《{A}》貌似推迟至{TO_JULY}起施行。", None),
+        # in the next sentence
+        (f"《{A}》推迟至{TO_JULY}起施行。上述内容系误传。", None),
+        (f"《{A}》推迟至{TO_JULY}起施行。该方案最终落选。", None),
+        (f"《{A}》推迟至{TO_JULY}起施行。上述安排请遵照执行。", LATE),
+        # it stays as it was
+        (f"曾考虑将《{A}》推迟至{TO_JULY}起施行，现决定仍按原日期施行。", OWN),
+        (f"《{A}》推迟至{TO_JULY}起施行，仅为初步设想。", OWN),
+        # only the new day is still to be approved
+        (f"《{A}》推迟施行，待县政府批准新的日期后公布。", None),
+    ],
+)
+def test_a_new_day_needs_every_word_to_be_understood(body: str, expected: date | None) -> None:
+    for title in ("关于有关工作的通知", f"关于推迟施行《{A}》的通知"):
+        base = base_of([policy(A), notice(body, title=title)])
+        assert base.commencement_of(A).effective_on == expected, title
+
+
+def test_a_policy_called_a_scheme_is_not_what_was_said_before() -> None:
+    title, text = "青禾灌溉方案", policy(A)[1].replace(A, "青禾灌溉方案")
+    said = notice(f"《{title}》推迟至{TO_JULY}起施行。该方案适用于全市灌区。")
+    assert base_of([(title, text), said]).commencement_of(title).effective_on == LATE
+
+
+@pytest.mark.parametrize("word", ["根据", "依据", "按照", "经"])
+def test_the_authority_that_is_cited_is_not_the_issuer(word: str) -> None:
+    """根据县政府D的批复 was read as an issuer of another region, and the notice was dropped."""
+
+    body = f"{word}县政府2023年12月5日的批复，《{A}》推迟至{TO_JULY}起施行。"
+    assert base_of([policy(A), notice(body)]).commencement_of(A).effective_on == LATE
+
+
+def test_a_suspension_that_was_only_considered_leaves_the_status_alone() -> None:
+    said = notice(f"原来考虑将《{A}》暂缓至{TO_JULY}实施，现决定仍按原日期实施。")
+    base = base_of([policy(A), said])
+    assert base.commencement_of(A).effective_on == OWN
+    assert base.status_as_of(A, LATE).status in IN_FORCE
+
+
+def test_no_word_list_replaces_another_one() -> None:
+    """A second constant of the same name would silently take the place of the first."""
+
+    folder = Path(network.__file__).parent
+    for path in sorted(folder.glob("*.py")):
+        names = re.findall(r"^(?:def |class )?(\w+)(?: = |\(|:)", path.read_text("utf-8"), re.M)
+        twice = {name for name in names if names.count(name) > 1}
+        assert twice == set(), path.name
