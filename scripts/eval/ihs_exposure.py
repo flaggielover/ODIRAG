@@ -58,7 +58,7 @@ def trace_documents(manifest: Path, traces: Path) -> set[str]:
         for stage in STAGES:
             hits = row[stage]
             if not isinstance(hits, list):
-                raise ValueError("invalid hits")
+                raise TypeError("invalid hits")
             for hit in hits:
                 if not isinstance(hit, dict) or hit.keys() != {"document_id"}:
                     raise ValueError("invalid projection")
@@ -88,15 +88,19 @@ def main() -> int:
     try:
         seen = trace_documents(args.manifest, args.traces)
         for path in args.development:
-            seen.update(identifier(r["document_id"]) for r in rows(path, {"document_id"}))
+            seen.update(
+                identifier(r["document_id"]) for r in rows(path, {"document_id"})
+            )
         docs, families = expand(args.registry, seen)
         outputs = [
             (args.out / name, "\n".join(sorted(values)) + "\n", ihs.PRIVATE_MODE)
             for name, values in (("documents.txt", docs), ("families.txt", families))
         ]
         ihs.write_outputs(outputs)
-    except (ValueError, OSError, KeyError, RecursionError):
-        print("EV-1 failed: check ID exports, registry and output paths", file=sys.stderr)
+    except (ValueError, TypeError, OSError, KeyError, RecursionError):
+        print(
+            "EV-1 failed: check ID exports, registry and output paths", file=sys.stderr
+        )
         return 2
     print(f"direct={len(seen)} expanded={len(docs)} families={len(families)}")
     return 0
