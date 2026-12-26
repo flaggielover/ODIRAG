@@ -45,7 +45,7 @@ _APPLICATION_END = re.compile(
     r"截止|补报|(?:停止|终止|暂停|不再)受理|受理申请[^，。]{0,48}结束|(?:申请|申报|受理)(?:时间|日期)?"
     r"(?:截至|期限|时限|受理时间|时间延|至|延长至)|受理申请至|(?:申请|申报)时间另见"
 )
-_OTHER_DATE = re.compile(r"培训|交付|说明会|审核|下载|拨付|验收|公示|评审|施工|项目完成")
+_OTHER_DATE = re.compile(r"培训|交付|宣讲会|说明会|审核|下载|拨付|验收|公示|评审|施工|项目完成")
 _CHANGE = re.compile(
     r"调[整高低]|改按|变更|更正|修[订改]|提高|上调|下调|降低|改为|延[长期至后]|提前|顺延|推迟|另行"
 )
@@ -158,7 +158,7 @@ def _bind(clause: str, title: str, owner: bool) -> tuple[bool, str]:
         return False, ""
     # An operation applied to the named object is outside the title. Discarding
     # it would turn a withdrawal of an old amount into a restatement.
-    action = _WITHDRAW.search(before)
+    action = _SUSPEND.search(before) or _WITHDRAW.search(before) or _LATE_APPLICANT.search(before)
     return True, (action[0] if action else "") + body
 
 
@@ -341,7 +341,7 @@ def _sections(hit: RetrievalHit, title: str, fact: RetrievalHit) -> Iterator[lis
                 yield section
                 section = []
                 owner &= active
-                carry = active and _introductory(body)
+                carry = active and (_introductory(body) or bool(_DENIAL_END.search(body)))
             if active:
                 section.append(body)
             if "《" in body or clause.count("《") > 1:
@@ -350,9 +350,11 @@ def _sections(hit: RetrievalHit, title: str, fact: RetrievalHit) -> Iterator[lis
 
 
 def _continuation(clause: str) -> bool:
-    if clause.startswith(("现为", "继续按", "仍按", "按", "详见", "另见")):
+    if clause.startswith(
+        ("应为", "实为", "实际为", "现为", "继续按", "仍按", "按", "详见", "另见")
+    ):
         return True
-    if not (change := _CHANGE.search(clause)):
+    if not (change := _CHANGE.search(clause) or _VALUE_TRANSITION.search(clause)):
         return False
     prefix = _DATE.sub("", _APPLIES_FROM.sub("", clause[: change.start()]), count=1)
     return bool(_ADVERBIAL.fullmatch(prefix))
@@ -423,6 +425,10 @@ def _field(clause: str, money: bool) -> _Subject | None:
         match = _APPLICATION_END.search(clause)
     if match is None:
         return None
+    return _subject(clause, money)
+
+
+def _subject(clause: str, money: bool) -> _Subject:
     unit = _rate_unit(clause) if money else ""
     program = _PROGRAM.search(clause) if money else None
     period, name = _field_scope(clause)
@@ -485,7 +491,7 @@ _INCIDENTAL = re.compile(r"解读|宣传|培训|说明会|咨询|下载|印制|�
 # A reference to the prior standard is not enough. It may be the base of
 # a multiplier or a percentage change. Require a complete preservation clause.
 _UNCHANGED = re.compile(
-    r"(?:照旧|维持现状|不作改变|(?:保持|维持|沿用|按照?)"
+    r"(?:没有变化|未变动|未发生变化|照旧|维持现状|不作改变|(?:保持|维持|沿用|按照?)"
     r"(?:原有?|现行)(?:补助|补贴)?(?:标准|数额|规定|水平|安排|日期|期限|时间|金额)(?:执行|发放)?)$"
 )
 # A per-unit noun identifies the subject, not the predicate. Require
@@ -585,6 +591,54 @@ def _denied_subject(parts: list[str], i: int, money: bool, revision: bool) -> _S
     return _field(part, money)
 
 
+# Only the revision side may use implicit evidence. Missing information
+# can block citing an old fact, but cannot establish a replacement answer.
+_DENIAL_END = re.compile(r"不属实|不实|误传|失实|谣言|未获批准")
+_VALUE_TRANSITION = re.compile(r"(?:升|降|增|减|改|变)(?:为|至|到)")
+_SUSPEND = re.compile(r"(?:暂停|停止|终止|不再)(?:按|发放|支付|补助|接受|受理)")
+_INTAKE = re.compile(r"(?:申请|申报|受理)(?:时间|窗口|期|日期|工作)?")
+_INTAKE_BOUND = re.compile(r"延长|延后|推后|顺延|结束|补交|补报|补办|关闭|提前")
+_NON_DEADLINE = re.compile(r"开始|启动|开放|材料|条件|资格|部门|地点|流程")
+_LATE_APPLICANT = re.compile(r"逾期未(?:申请|申报)|未在[^，,。；;]{0,24}前(?:申请|申报)")
+_EXTRA_INTAKE = re.compile(r"补交|补报|补办")
+
+
+def _implicit_revision(part: str, money: bool) -> _Subject | None:
+    if _INCIDENTAL.search(part):
+        return None
+    if money:
+        if _OTHER_ACCOUNT.search(part) or _OTHER_TERM.search(part):
+            return None
+        # A unit rate can be operative without an explicit word for subsidy.
+        if (_rate_units(part) and _MONEY.search(part)) or (
+            _SUSPEND.search(part) and _BENEFIT.search(part)
+        ):
+            return _subject(part, True)
+    elif not (_OTHER_DATE.search(part) or _NON_DEADLINE.search(part)):
+        if _INTAKE.search(part) and (_INTAKE_BOUND.search(part) or _SUSPEND.search(part)):
+            return _subject(part, False)
+    return None
+
+
+def _revision_claim(part: str, previous: str, money: bool, claim: _Claim | None) -> _Claim | None:
+    # Typed evidence already knows about withdrawals and changes of rate
+    # basis. Implicit evidence must never reinstate a vetoed original.
+    if claim is not None and not _SUSPEND.search(part):
+        return claim
+    subject = _implicit_revision(part, money)
+    if (
+        not money
+        and _EXTRA_INTAKE.search(part)
+        and _DAY.search(part)
+        and _LATE_APPLICANT.search(previous)
+    ):
+        subject = _subject(part, False)
+    if not subject:
+        return claim
+    values = () if _SUSPEND.search(part) else _values(part, money)
+    return _Claim(values, "", subject)
+
+
 def _claims(parts: list[str], money: bool, *, revision: bool = False) -> Iterator[_Claim]:
     """A bare predicate may inherit a field but never the preceding value."""
     field: _Subject | None = None
@@ -602,7 +656,10 @@ def _claims(parts: list[str], money: bool, *, revision: bool = False) -> Iterato
             continue
         explicit = _field(part, money)
         field = explicit or _inherited(part, money, field)
-        if claim := _extract(part, money, field):
+        claim = _extract(part, money, field)
+        if revision:
+            claim = _revision_claim(part, parts[i - 1] if i else "", money, claim)
+        if claim:
             yield claim
 
 
