@@ -170,6 +170,19 @@ def _flat_titles(text: str) -> bool:
     return not opened
 
 
+def _sentence_name(sentence: str) -> str | None:
+    match = _SHORT_REFERENCE.match(sentence)
+    if not match or match.end() == len(sentence):
+        return None
+    if _QUALIFIER.match(sentence, match.end()) or _EXPLICIT_EDITION.match(
+        sentence, match.end() - 1
+    ):
+        return None
+    if _BRACKET.search(sentence, match.end()) or _numbers(sentence):
+        return None
+    return match[1]
+
+
 def _local_subject(text: str) -> str | None:
     """A correction can repeat the subject after denying a different date.
 
@@ -388,6 +401,49 @@ class PublicationIndex:
             if name in self._publications[key][1] and _same_origin(owners[key], notice, match[1]):
                 self._references.setdefault(name, set()).add(notice.document_id)
 
+    def _catalogued_owner(
+        self,
+        title: str,
+        city: str,
+        notice: BM25Document,
+        owners: dict[str, BM25Document],
+        blocked: set[str],
+    ) -> str | None:
+        local = title.removeprefix(city)
+        ids = self._by_name.get(local)
+        if not ids or len(ids) != 1 or local in blocked:
+            return None
+        key = next(iter(ids))
+        if key == notice.document_id or key not in owners:
+            return None
+        owner = owners[key]
+        if owner.metadata.get("city") != city or not _same_origin(owner, notice, city):
+            return None
+        # No inferred edition or wrapper. Require the literal registered heading.
+        name = city + local
+        if _compact(owner.title or "") != name or name not in self._publications[key][1]:
+            return None
+        return name
+
+    def _link_joint(
+        self, notice: BM25Document, text: str, owners: dict[str, BM25Document], blocked: set[str]
+    ) -> None:
+        # An unresolved co-subject blocks the entire inference. Never partly
+        # accept the first reference before checking the rest of the notice.
+        city = notice.metadata.get("city")
+        if not isinstance(city, str) or not _JURISDICTION.fullmatch(city):
+            return
+        resolved = set()
+        for part in text.removesuffix("。").split("。"):
+            if not (title := _sentence_name(part)):
+                return
+            if not (name := self._catalogued_owner(title, city, notice, owners, blocked)):
+                return
+            resolved.add(name)
+        if len(resolved) > 1:
+            for name in resolved:
+                self._references.setdefault(name, set()).add(notice.document_id)
+
     def _link_local(
         self, notice: BM25Document, owners: dict[str, BM25Document], blocked: set[str]
     ) -> None:
@@ -399,6 +455,8 @@ class PublicationIndex:
         self._link_regional(notice, text, owners, blocked)
         local = _local_subject(text)
         if not local:
+            if text.count("《") > 1:
+                self._link_joint(notice, text, owners, blocked)
             return
         candidates = self._by_name.get(local)
         if not candidates or len(candidates) != 1 or notice.document_id in candidates:
