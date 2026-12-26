@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import date
 from typing import TYPE_CHECKING
 
+from app.notice_structure import challenge_sections
 from app.policy_intelligence.identity import (
     document_number_key,
     document_number_mentions,
@@ -378,7 +379,6 @@ def _bound_city_notice(owner: BM25Document, notice: BM25Document, city: str) -> 
 
 _DECISION_LEAD = re.compile(r"^经(?:研究|审议)决定[，,](?=(?:现将|决定将|现对|将|对)?《)")
 _FORM = re.compile(r"(?:办法|细则|条例|规定|方案)$")
-_SECTION = re.compile(r"[。；;]")
 
 
 def _bare_city_notice(text: str, local: str) -> bool:
@@ -389,7 +389,7 @@ def _bare_city_notice(text: str, local: str) -> bool:
         return False
     form = _FORM.search(local)
     previous_explicit = False
-    for part in _SECTION.split(text.removesuffix("。")):
+    for part in challenge_sections(text.removesuffix("。")):
         if previous_explicit and form and part.startswith("本" + form[0]):
             # Apply the same edition, serial and bracket checks to the tail.
             part = f"《{local}》" + part[len(form[0]) + 1 :]
