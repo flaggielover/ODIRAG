@@ -712,3 +712,65 @@ else:
         check=True,
         timeout=5,
     )
+
+
+@pytest.mark.parametrize(
+    "line,allowed",
+    [
+        ("海政办 (2026) 175", False),
+        ("甲发〔2023〕第２９８", False),
+        ("乙函【２０２２】 12 3号", False),
+        ("甲办〔2020〕12号、乙发〔2023〕10。", False),
+        ("依据丙发〔2026〕第17，另行办理", False),
+        ("甲发 [2019] 1 7", False),
+        ("海政办 (2026) 17号", True),
+        ("海政办〔2026〕第017号", True),
+        ("甲发【２０２２】 １２３ 号", True),
+        ("预算（2026）15000元", True),
+        ("截止日期 2026年12月23日", True),
+        ("统计表（2026）", True),
+        ("REPORT (2026) 175", True),
+    ],
+)
+async def test_ocr_reference_never_guesses_serial(monkeypatch, tmp_path, line, allowed):
+    from types import SimpleNamespace
+
+    from app.ocr import tesseract_worker as worker
+
+    provider = local(monkeypatch, tmp_path)
+    monkeypatch.setattr(worker, "_images", lambda *_: [b"png"])
+    sample = tsv([(line, 99)])
+    monkeypatch.setattr(worker.subprocess, "run", lambda *a, **kw: SimpleNamespace(stdout=sample))
+    payload = worker.read_document("fake", "png", OcrSettings().model_dump(), b"img")
+    assert payload["pages"] == ([line] if allowed else [""])
+    monkeypatch.setattr(provider, "_run", AsyncMock(return_value=json.dumps(payload).encode()))
+    result = await provider.recognize(b"img", file_type="png", filename="")
+    assert result.text == (line if allowed else "")
+    assert result.status == ("success" if allowed else "failed")
+    assert result.error_code == (None if allowed else "OCR_AMBIGUOUS_REFERENCE")
+    assert not result.retryable
+
+
+async def test_ocr_reference_isolates_whole_page_not_only_bad_line(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from app.ocr import tesseract_worker as worker
+
+    provider = local(monkeypatch, tmp_path)
+    scans = iter(
+        [
+            tsv([("前页", 99)]),
+            tsv([("有效期五年", 99)], [("函〔2026〕175", 99)]),
+            tsv([("后页", 99)]),
+        ]
+    )
+    monkeypatch.setattr(worker, "_images", lambda *_: [b"a", b"b", b"c"])
+    monkeypatch.setattr(
+        worker.subprocess, "run", lambda *a, **kw: SimpleNamespace(stdout=next(scans))
+    )
+    payload = worker.read_document("fake", "pdf", OcrSettings().model_dump(), b"img")
+    assert payload["pages"] == ["前页", "", "后页"]
+    monkeypatch.setattr(provider, "_run", AsyncMock(return_value=json.dumps(payload).encode()))
+    result = await provider.recognize(b"img", file_type="pdf", filename="")
+    assert result.status == "partial" and result.text == "前页\f\f后页"
+    assert result.error_code == "OCR_AMBIGUOUS_REFERENCE" and not result.retryable

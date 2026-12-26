@@ -298,6 +298,18 @@ def _ambiguous_amount(text: str) -> bool:
     return False
 
 
+# A terminal 号 can be read as another digit even above the confidence
+# threshold. Quarantine a dangling or split serial. Never guess its value.
+_REFERENCE = re.compile(
+    r"[㐀-鿿][^\S\n]*[〔﹝\[【（(［][^\S\n]*\d{4}[^\S\n]*[〕﹞\]】）)］][^\S\n]*(?:第[^\S\n]*)?\d+"
+)
+_SERIAL_BREAK = re.compile(r"[^\S\n]*(?:$|[\d,，。；;、：:）)》])", re.MULTILINE)
+
+
+def _ambiguous_reference(text: str) -> bool:
+    return any(_SERIAL_BREAK.match(text, m.end()) for m in _REFERENCE.finditer(text))
+
+
 def read_document(
     executable: str, kind: str, settings: dict[str, Any], content: bytes
 ) -> dict[str, Any]:
@@ -305,6 +317,7 @@ def read_document(
     scores = []
     empty_pages = 0
     ambiguous = False
+    ambiguous_reference = False
     for image in _images(kind, content, settings["max_pages"]):
         output = subprocess.run(
             [
@@ -330,6 +343,9 @@ def read_document(
         if accepted and _ambiguous_amount(text):
             ambiguous = True
             accepted = False
+        if accepted and _ambiguous_reference(text):
+            ambiguous_reference = True
+            accepted = False
         pages.append(text if accepted else "")
         scores.append(confidence)
     return {
@@ -337,6 +353,7 @@ def read_document(
         "confidence": scores,
         "empty_pages": empty_pages,
         "ambiguous": ambiguous,
+        "ambiguous_reference": ambiguous_reference,
     }
 
 
