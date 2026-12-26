@@ -2044,17 +2044,22 @@ def _amount_identities(name: str, hit: RetrievalHit) -> set[str]:
     return {name}
 
 
-def _amount_parts(text: str, names: set[str]) -> Iterator[str]:
+def _amount_parts(text: str, names: set[str], owner: bool) -> Iterator[str]:
     """A named clause may own one typed continuation, not an interpolated title."""
     prior = ""
     for sentence in re.split("[。；;！？]", text):
         match = _TITLES.search(sentence)
         if match:
+            # A new subject ends the heading's default scope, even if the
+            # mention is malformed or cannot itself authorize a field.
+            owner = False
             prior = ""
             if match[1] not in names or not _independent_subject(sentence):
                 continue
             prior = match[1]
             yield sentence[match.end() :]
+        elif owner:
+            yield sentence
         elif prior:
             continuation = _local_field_clause(prior, sentence)
             prior = ""
@@ -2119,7 +2124,7 @@ def _affirmed_amount(hit: RetrievalHit, names: set[str], request: str) -> bool:
 def _sole_amount(hit: RetrievalHit, names: set[str], request: str, text: str) -> bool:
     valid = 0
     covered = 0
-    for body in _amount_parts(text, names):
+    for body in _amount_parts(text, names, _amount_owner(hit, names)):
         if not _MONEY.search(body):
             continue
         covered += len(_values(body, True))
@@ -2151,7 +2156,7 @@ def _named_amount_sources(
         names = _amount_identities(name, hit)
         if not names:
             continue
-        if _amount_owner(hit, names) or _affirmed_amount(hit, names, request):
+        if _affirmed_amount(hit, names, request):
             sources.append(hit)
     return sources if len({h.document_id for h in sources}) == 1 else ()
 
