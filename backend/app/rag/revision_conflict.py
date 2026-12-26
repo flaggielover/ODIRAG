@@ -1440,9 +1440,12 @@ def _local_event(
     if not split or not _compatible_origin(target, notice, split[1]):
         return False
     body = _local_transition(notice, split[2])
-    return bool(
-        body and not _another_copy(split[2], target, context) and _changes_event(body, timing)
-    )
+    if not body or not _changes_event(body, timing):
+        return False
+    # Apply the same view to *all* candidate policies. An issuing wrapper
+    # or a separate edition mark cannot make a competing title disappear.
+    policies = tuple(replace(h, title=_timing_titles(h)[-1]) for h in context)
+    return not _another_copy(split[2], target, policies)
 
 
 def _bound_event(

@@ -120,3 +120,22 @@ def test_scope_and_version(body, meta, expected):
     for suffix in _QUESTIONS:
         for pool in [(fact, notice), (notice, fact)]:
             assert revised_fact(_TITLE + suffix, [fact], pool) is expected
+
+
+@pytest.mark.parametrize(
+    "sibling",
+    [
+        "河屿市" + _LOCAL,
+        f"关于印发《河屿市{_LOCAL}》的通知",
+        f"《河屿市{_LOCAL}》（试行）",
+        _TITLE + "（2023年修订）",
+    ],
+)
+def test_omitted_city_does_not_select_between_policies(sibling):
+    meta = {"source_id": 1}
+    fact = RetrievalHit("a", "a", f"本办法自{_OLD}起施行。", _ISSUED, "", 1.0, metadata=meta)
+    other = RetrievalHit("c", "c", fact.content, sibling, "", 1.0, metadata=meta)
+    notice = RetrievalHit("b", "b", f"《{_LOCAL}》" + _EVENT, "情况说明", "", 1.0, metadata=meta)
+    for suffix in _QUESTIONS:
+        for pool in [(fact, notice, other), (other, notice, fact)]:
+            assert not revised_fact(_TITLE + suffix, [fact], pool)
