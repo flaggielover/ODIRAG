@@ -11,9 +11,23 @@ from app.policy_intelligence.identity import document_number_key, document_numbe
 from app.rag.revision_conflict import _display_name
 
 _BOUND = re.compile(r"^(20[0-9]{2})年?(以前|之前|之后|以后)发布的")
-_FACT = re.compile(
-    r"(?:[^，,。？?《》]{0,10}(?:补贴标准|补助金额|补助标准)(?:是多少|为多少元)|申请(?:什么时候截止|截止日期是哪天)|何时(?:实施|施行|生效))[?？]?$"
+_DATE_FIELD = re.compile(r"申请(?:什么时候截止|截止日期是哪天)|何时(?:实施|施行|生效)")
+# Only support the closed fixture vocabulary. No free-form subject slot.
+_ALLOWANCE = re.compile(
+    r"(?P<field>(?:每户|每人|每艘)?(?P<program>创业场租|交通|培训|住房)?"
+    r"(?:补贴标准|补助金额|补助标准))(?:是多少|为多少元)"
 )
+
+
+def _single_field(suffix, title, content):
+    question = suffix.removesuffix("？").removesuffix("?")
+    if _DATE_FIELD.fullmatch(question):
+        return True
+    amount = _ALLOWANCE.fullmatch(question)
+    if not amount or amount["field"] not in content:
+        return False
+    # Do not substitute another program merely because a word occurs in a notice.
+    return not amount["program"] or amount["program"] in title
 
 
 def instrument(h):
@@ -54,7 +68,11 @@ def qualified(query, hits):
             number = mentions[0].raw
             names = [number, f"文件（{number}）", f"《{title}》（{number}）"]
         suffix = next(
-            (raw[len(n) :] for n in names if raw.startswith(n) and _FACT.fullmatch(raw[len(n) :])),
+            (
+                raw[len(n) :]
+                for n in names
+                if raw.startswith(n) and _single_field(raw[len(n) :], title, h.content)
+            ),
             None,
         )
         if suffix:

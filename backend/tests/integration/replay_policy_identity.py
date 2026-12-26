@@ -182,3 +182,71 @@ def test_guards():
     ):
         assert not qualified(name + ask, [doc]), name
     print("negative owner/date/attachment controls passed")
+
+
+@pytest.mark.parametrize(
+    "subject",
+    [
+        "与别市办法的",
+        "所引用文件的",
+        "以外其他政策的",
+        "和乙市创业办法",
+        "制定的其他办法",
+        "废止前的",
+        "调整前的",
+        "除外",
+        "的配套通知",
+        "每户交通",
+        "每艘创业场租",
+        "每户创业场租及其他",
+    ],
+)
+def test_single_instrument_cannot_answer_a_second_subject(subject):
+    doc = RetrievalHit(
+        "c",
+        "d",
+        FIELDS["amount"][0],
+        TITLE,
+        "",
+        1.0,
+        metadata={
+            "official_status": "official",
+            "document_number": NUMBER,
+            "publish_date": "2021-05-01",
+        },
+    )
+    for prefix in ("", "2024年以前发布的"):
+        for name in (NUMBER, TITLE, f"《{TITLE}》（{NUMBER}）"):
+            stem = prefix + name
+            assert qualified(stem + FIELDS["amount"][2], [doc])
+            assert not qualified(stem + subject + "补贴标准是多少？", [doc])
+
+
+async def test_second_subject_does_not_gain_support_in_shadow(
+    app, client, auth_headers, monkeypatch
+):
+    await _index(app, client, auth_headers, "plain", "amount", "none")
+    seen = {}
+    monkeypatch.setattr(EvidenceSufficiencyGate, "assess", _observer(seen))
+    errors = []
+    for fragment in (
+        "与别市办法的",
+        "所引用文件的",
+        "以外其他政策的",
+        "和乙市创业办法",
+        "制定的其他办法",
+        "废止前的",
+        "每户创业场租",
+    ):
+        query = f"2024年以前发布的{NUMBER}{fragment}补贴标准是多少？"
+        response = await client.post("/api/chat", headers=auth_headers, json={"query": query})
+        response.raise_for_status()
+        active, shadow = seen[query]
+        if fragment == "每户创业场租":
+            assert active.sufficient and not response.json()["refusal"]
+            assert shadow and shadow.sufficient
+        else:
+            assert not active.sufficient and response.json()["refusal"]
+            if shadow is not None:
+                errors.append((fragment, shadow.sufficient))
+    assert not errors, errors
