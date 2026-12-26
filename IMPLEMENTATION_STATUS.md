@@ -1,5 +1,11 @@
 # ODIRAG Implementation Status
 
+## Phase 6 independent evaluation
+
+[EV-1](docs/v2/WP_IHS_EXPOSURE.md) passed 23 synthetic tests with
+`cd backend && python -m pytest -q tests/unit/test_ihs_exposure.py`.
+Authorized trace coverage and independent human evaluation remain unverified.
+
 ## Phase 6 answer processing
 
 WP-AP stages citation coverage, output safety, primary verification and shadow
