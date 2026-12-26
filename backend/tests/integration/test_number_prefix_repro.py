@@ -91,3 +91,45 @@ async def test_file_provision_does_not_authorize_a_different_issuer(app, client,
             assert not answer["refusal"] and "3600元" in answer["answer"]
             assert {c["document_id"] for c in answer["citations"]} == {"rent-0"}
         assert "9600元" not in answer["answer"]
+
+
+@pytest.mark.parametrize("ref", [_NUMBER, "金人社〔2021〕36号"])
+@pytest.mark.parametrize("article", ["", "第三条 ", "第五条 "])
+async def test_provision_owner_and_location_precede_field_scoring(
+    app, client, auth_headers, ref, article
+):
+    await _index_rent(
+        app,
+        client,
+        auth_headers,
+        [
+            (
+                _RENT_TITLE,
+                _NUMBER,
+                date(2021, 5, 1),
+                article + "每户创业场租补贴标准为3600元。申请截止日期为2024年3月31日。",
+            ),
+            (
+                "关于修订创业场租补贴的通知",
+                None,
+                date(2025, 1, 1),
+                ref + _PRICE_CHANGE + "，" + _DEADLINE_CHANGE + "。",
+            ),
+        ],
+    )
+    frames = ("文件所规定的", "文件中规定的", "文件要求的", "文件所载的", "文件 第三条 规定的")
+    fields = [("每户创业场租补贴标准是多少", "3600元"), ("申请什么时候截止", "2024年3月31日")]
+    errors = []
+    for frame, (field, expected) in product(frames, fields):
+        query = _NUMBER + frame + field + "？"
+        response = await client.post("/api/chat", headers=auth_headers, json={"query": query})
+        response.raise_for_status()
+        answer = response.json()
+        ids = {c["document_id"] for c in answer["citations"]}
+        if ref == _NUMBER or ("第三条" in frame and article != "第三条 "):
+            good = answer["refusal"] and not ids and expected not in answer["answer"]
+        else:
+            good = not answer["refusal"] and ids == {"rent-0"} and expected in answer["answer"]
+        if not good or "9600元" in answer["answer"] or "2024年9月1日" in answer["answer"]:
+            errors.append((query, answer["refusal_reasons"], sorted(ids)))
+    assert not errors, errors

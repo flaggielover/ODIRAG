@@ -634,3 +634,22 @@ def test_numbered_file_article_requires_a_single_explicit_heading(body, located)
     assert direct_sources(q, (fact, notice)) == ((fact,) if located else ())
     if located:
         assert revised_fact(q, [fact], [fact, notice])
+
+
+@pytest.mark.parametrize("frame", ["文件中规定的", "文件所规定的", "文件 第三条 规定的"])
+def test_provision_terms_never_remove_another_policy_or_field_constraints(frame):
+    from app.rag.revision_conflict import provision_terms
+
+    field = "申请什么时候截止"
+    for prefix in ("依据其他办法", "经批准", ""):
+        for secondary in ("配套实施细则的", "《其他办法》的", "所引用文件的"):
+            q = prefix + _IDENT + frame + secondary + field
+            assert provision_terms(q) == q
+    q = _IDENT + frame + field
+    assert provision_terms(q).split() == [_IDENT, *(["第三条"] if "第三条" in frame else []), field]
+    for q in (
+        frame + field,
+        _IDENT + frame + "申请对象有哪些",
+        _IDENT + frame + _OTHER_DOC + field,
+    ):
+        assert provision_terms(q) == q

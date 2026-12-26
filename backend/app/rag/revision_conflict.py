@@ -803,7 +803,10 @@ def _display_name(hit: RetrievalHit) -> str:
 
 _REQUEST = re.compile(r"^(?:请问|请告知|请说明|请告诉我)\s*[,，:：]?\s*")
 _AUTHORITY = re.compile(r"^(?:根据|依据|按照|依照)\s*")
-_FILE_RULE = re.compile(rf"文件(?P<article>{_ARTICLE.pattern})?(?:中|的)?规定(?:的|[,，:：])")
+_FILE_RULE = re.compile(
+    rf"文件(?:\s*(?P<article>{_ARTICLE.pattern}))?\s*"
+    r"(?:(?:中|的)?(?:所?(?:规定|要求)|所载)(?:的|[,，:：])|中的)"
+)
 _PROVISION = re.compile(r"^(?:的)?(?:第[一二三四五六七八九十百零0-9]+条)?(?:的?规定)?[,，:：]?")
 
 
@@ -839,6 +842,17 @@ def _number_subject(aspect: str) -> NumberMention | None:
         return None
     ref = refs[0]
     return ref if _subject_frame(text, ref) else None
+
+
+def provision_terms(aspect: str) -> str:
+    """Remove only grammatical scaffolding after enforcing owner and article."""
+    if not (_AMOUNT.search(aspect) or _LIMIT.search(aspect)):
+        return aspect
+    frame = _FILE_RULE.search(aspect)
+    if not frame or not _number_subject(aspect):
+        return aspect
+    # Keep the full identifier, article, and all qualifiers of the field.
+    return aspect[: frame.start()] + " " + (frame["article"] or "") + " " + aspect[frame.end() :]
 
 
 def _numbered_sources(
