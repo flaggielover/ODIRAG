@@ -615,3 +615,83 @@ async def test_dynamic_notice_keeps_issuer_boundary(app, client, auth_headers, l
             )
             assert all(c["document_id"] == "a" for c in result["citations"])
         await _publication_answer(client, auth_headers, bound + YUN + "有哪些？", {"a"})
+
+
+@pytest.mark.parametrize(
+    "year,region",
+    [
+        ("2023", ""),
+        ("2023", "各地渔船补助政策解读：甲市"),
+        ("2023年", "各地渔船补助政策解读：甲市"),
+    ],
+)
+async def test_list_topic_can_also_be_an_older_documents_full_name(
+    app, client, auth_headers, year, region
+):
+    topic = "渔船补助政策解读"
+    records = [
+        ("a", topic, date(2021, 2, 1), "每艘渔船补助5万元。补助对象为甲类。"),
+        (
+            "b",
+            f"甲市{topic}（三）",
+            date(2024, 1, 1),
+            f"{region}每艘渔船补助8万元。补助对象为乙类。",
+        ),
+    ]
+    await _index_publications(app, client, auth_headers, records)
+    for question in (f"{topic}有哪些？", f"各地{topic}中，每艘补助多少万元？"):
+        result = await _publication_answer(
+            client, auth_headers, f"{year}以后发布的{question}", {"b"}
+        )
+        assert not result["refusal"] and "5万元" not in result["answer"], (
+            question,
+            result["refusal_reasons"],
+            result["answer"],
+        )
+        assert {c["document_id"] for c in result["citations"]} == {"b"}
+        if "补助多少" in question:
+            assert "8万元" in result["answer"]
+    for question in (f"《{topic}》有哪些？", f"{topic}每艘补助多少万元？"):
+        result = await _publication_answer(
+            client, auth_headers, f"{year}以后发布的{question}", set()
+        )
+        assert result["refusal"] and not result["citations"]
+
+
+@pytest.mark.parametrize(
+    "heading,metadata",
+    [
+        ("甲农规〔2023〕5号", "甲农规〔2023〕05号"),
+        ("甲农规〔2023〕5号", "甲农规〔2023〕第5号"),
+        ("甲农规〔2023〕5号", "甲农规〔2023〕5号、甲财规〔2023〕3号"),
+        ("甲农规〔2023〕5号", "文号：甲农规〔2023〕5号"),
+        ("甲农规〔2023〕5号", "甲农规〔2023〕5号文"),
+        ("政府令第12号", "甲市人民政府令第12号"),
+    ],
+)
+async def test_issued_number_renderings_do_not_hide_same_dated_policy(
+    app, client, auth_headers, heading, metadata
+):
+    rows = [
+        (
+            "a",
+            f"{TITLE}（{heading}）",
+            date(2023, 5, 1),
+            "每艘补助标准为5万元。补助对象为本市渔民。",
+        ),
+        (
+            "b",
+            TITLE.replace("甲市", "乙市"),
+            date(2023, 2, 1),
+            "每艘补助标准为9万元。补助对象为企业。",
+        ),
+    ]
+    await _index_publications(
+        app, client, auth_headers, rows, metadata={"a": {"document_number": metadata}}
+    )
+    for year in ("2024", "2024年"):
+        for question, value in [("每艘补助标准是多少", "5万元"), ("补助对象是谁", "本市渔民")]:
+            query = f"{year}以前发布的{TITLE}{question}？"
+            result = await _publication_answer(client, auth_headers, query, {"a"})
+            assert not result["refusal"] and value in result["answer"]
+            assert {c["document_id"] for c in result["citations"]} == {"a"}

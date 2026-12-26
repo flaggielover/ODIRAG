@@ -114,11 +114,13 @@ class RetrievalQueryAnalyzer:
         bounds = self._window(unquoted)
         if not bounds:
             return {}, None
-        listing = self._listing.search(unquoted) and not self._temporal.search(unquoted)
+        listing = self._is_listing(unquoted)
         if self._publication_scope:
             effective = {key: str(supplied.get(key, value)) for key, value in bounds.items()}
             scope = self._publication_scope(query, effective)
             if scope is not None:
+                if listing and scope.topic_outside_window:
+                    return bounds, None
                 if listing or len(bounds) == 2:
                     return bounds, PublicationScope(scope.originals)
                 return {}, scope
@@ -129,6 +131,9 @@ class RetrievalQueryAnalyzer:
         if len(bounds) == 1 and self._mentions_title and self._mentions_title(query):
             return {}, None
         return bounds, None
+
+    def _is_listing(self, unquoted: str) -> bool:
+        return bool(self._listing.search(unquoted)) and not self._temporal.search(unquoted)
 
     def _window(self, query: str) -> dict[str, str]:
         if self._unsafe_window.search(query) or self._nonpublication.search(query):

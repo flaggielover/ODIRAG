@@ -28,6 +28,7 @@ _PUBLICATION_PREFIX = re.compile(r"20\d{2}\s*年?\s*(?:之前|以前|之后|以�
 _NAMED = re.compile(
     r"发布的(?!各|全省|全市|全国)[一-鿿]{1,6}[省市县区][一-鿿]{2,32}(?:办法|细则|条例|规定)"
 )
+_SPECIFIC_TITLE = re.compile(r"[《》号]|(?<!各)[省市县区]")
 _ACTION = re.compile(r"(?:现将|决定将|现对|修改|更正|调整)")
 
 
@@ -57,6 +58,12 @@ def _issued_names(title: str, number: str | None) -> tuple[set[str], bool]:
     names.update(_full_names(plain))
     if header.startswith(number + "《") or header.endswith(f"({number})"):
         return names, False
+    # Index the name independently of how the catalogue spells a serial
+    # (e.g. 5 vs 05). Never use that heading to assign a catalogue number.
+    mentions = document_number_mentions(header)
+    if len(mentions) == 1 and mentions[0].key:
+        key = mentions[0].key
+        names.update(_full_names(header.removeprefix(key).removesuffix(f"({key})")))
     return names, conflicting_heading_number(title, number)
 
 
@@ -85,6 +92,7 @@ class PublicationScope:
     # An empty set of originals is a real constraint, distinct from no scope.
     originals: frozenset[str]
     references: frozenset[str] = frozenset()
+    topic_outside_window: bool = False
 
 
 class PublicationIndex:
@@ -189,6 +197,17 @@ class PublicationIndex:
             if when and start <= when <= end:
                 selected.add(key)
                 names.update(owned)
+        if not selected:
+            # A topic list can accidentally match an older article verbatim.
+            # Explicitly named originals and unknown/quarantined dates must
+            # still fail closed, even if a regional sibling is in the window.
+            outside = (
+                bool(matches)
+                and not numbers
+                and not _SPECIFIC_TITLE.search(_compact(query))
+                and all(self._publications[key][0] for key in matches)
+            )
+            return PublicationScope(frozenset(), topic_outside_window=outside)
         references = {
             key for name in names for key in self._references.get(name, ()) if key not in selected
         }
