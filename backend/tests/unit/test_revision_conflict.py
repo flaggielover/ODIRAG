@@ -507,6 +507,12 @@ def test_numbered_direct_sources_are_subsets_and_do_not_choose_a_display_variant
         ("请问, 2024年以前发布的{}", True),
         ("请问，根据文件（{}），", True),
         ("依据{}第三条，", True),
+        ("{}文件中规定的", True),
+        ("{}文件规定的", True),
+        ("{}文件规定的所引用文件的", False),
+        ("{}文件中规定的与其他机关比较的", False),
+        ("{}文件中规定的其他办法", False),
+        ("{}文件规定的配套实施细则", False),
         ("根据（{}）规定，", True),
         ("依照{}，", True),
         ("按照{}的规定，", True),
@@ -606,3 +612,25 @@ def test_conflicting_heading_cannot_become_direct_evidence(name, veto):
     )
     for subject in (_LOCAL, f"《{_LOCAL}》", _LOCAL_DOC):
         assert revised_fact(subject + _LOCAL_FIELD, [fact], [fact]) is veto
+
+
+@pytest.mark.parametrize(
+    "body,located",
+    [
+        ("第三条 每户创业场租补贴标准为3600元。", True),
+        ("每户创业场租补贴标准为3600元。", False),
+        ("第四条 每户创业场租补贴标准为3600元。", False),
+        ("第三条之一 每户创业场租补贴标准为3600元。", False),
+        ("参见第三条 每户创业场租补贴标准为3600元。", False),
+        ("第三条 适用范围。第四条 每户创业场租补贴标准为3600元。", False),
+    ],
+)
+def test_numbered_file_article_requires_a_single_explicit_heading(body, located):
+    from app.rag.revision_conflict import direct_sources
+
+    fact = RetrievalHit("c", "a", body, _RENT, "", 1.0, metadata={"document_number": _IDENT})
+    notice = RetrievalHit("n", "b", _IDENT + _COST, "修订通知", "", 1.0)
+    q = _IDENT + "文件第三条规定的每户创业场租补贴标准是多少"
+    assert direct_sources(q, (fact, notice)) == ((fact,) if located else ())
+    if located:
+        assert revised_fact(q, [fact], [fact, notice])

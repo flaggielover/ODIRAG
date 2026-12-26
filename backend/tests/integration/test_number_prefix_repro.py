@@ -62,3 +62,32 @@ async def test_numbered_notice_prefix_does_not_change_authority(app, client, aut
         if not correct:
             errors.append((query, answer["refusal"], sorted(cited)))
     assert not errors, (ref, len(errors), errors)
+
+
+@pytest.mark.parametrize("ref", [_NUMBER, "金人社〔2021〕36号"])
+async def test_file_provision_does_not_authorize_a_different_issuer(app, client, auth_headers, ref):
+    await _index_rent(
+        app,
+        client,
+        auth_headers,
+        [
+            (_RENT_TITLE, _NUMBER, date(2021, 5, 1), "每户创业场租补贴标准为3600元。"),
+            ("关于修订创业场租补贴的通知", None, date(2025, 1, 1), ref + _PRICE_CHANGE + "。"),
+        ],
+    )
+    for frame in ("文件中规定的", "文件规定的", "文件第三条规定的"):
+        query = _NUMBER + frame + "每户创业场租补贴标准是多少？"
+        response = await client.post("/api/chat", headers=auth_headers, json={"query": query})
+        response.raise_for_status()
+        answer = response.json()
+        trace = await client.get("/api/chat/traces/" + answer["trace_id"], headers=auth_headers)
+        trace.raise_for_status()
+        for key in ("bm25_results_json", "vector_results_json"):
+            assert {h["document_id"] for h in trace.json()[key]} == {"rent-0", "rent-1"}
+        if ref == _NUMBER or "第三条" in frame:
+            # Neither superseded facts nor an unlocated article can support this answer.
+            assert answer["refusal"] and not answer["citations"]
+        else:
+            assert not answer["refusal"] and "3600元" in answer["answer"]
+            assert {c["document_id"] for c in answer["citations"]} == {"rent-0"}
+        assert "9600元" not in answer["answer"]
