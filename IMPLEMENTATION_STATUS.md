@@ -1,5 +1,12 @@
 # ODIRAG Implementation Status
 
+## Phase 6 demo snapshot
+
+Run `python -m pytest -q tests/integration/test_demo_seed.py` from backend.
+The demo checks restart metadata with local providers. Rebuild old demo snapshots
+with `--index` and restart the demo worker before checking hybrid retrieval.
+An existing worker in another process can still have an older in-memory index.
+
 ## Phase 6 answer processing
 
 WP-AP stages citation coverage, output safety, primary verification and shadow

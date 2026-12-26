@@ -5,8 +5,10 @@ import uuid
 from pathlib import Path
 from types import ModuleType
 
+import pytest
 from sqlalchemy import func, select
 
+from app.bm25 import BM25Index
 from app.config import Settings
 from app.database.session import DatabaseManager
 from app.models import (
@@ -20,6 +22,7 @@ from app.models import (
     Source,
     UserFeedback,
 )
+from app.runtime import build_application_runtime
 
 
 def _load_seed_module() -> ModuleType:
@@ -74,3 +77,27 @@ async def test_demo_seed_is_idempotent_and_does_not_fabricate_results() -> None:
         database_path.unlink(missing_ok=True)
         database_path.parent.rmdir()
         database_path.parent.parent.rmdir()
+
+
+async def test_demo_snapshot_identifies_runtime_after_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    database_url = f"sqlite+aiosqlite:///{(tmp_path / 'demo.db').as_posix()}"
+    path = tmp_path / "indexes" / "demo.json"
+    monkeypatch.setenv("ODIRAG_BM25_SNAPSHOT_PATH", str(path))
+    monkeypatch.setenv("ODIRAG_VECTOR_STORE_PROVIDER", "memory")
+    monkeypatch.setenv("ODIRAG_EMBEDDING_PROVIDER", "deterministic")
+    monkeypatch.setenv("ODIRAG_EMBEDDING_DIMENSIONS", "64")
+    monkeypatch.setenv("ODIRAG_EMBEDDING_VERSION", "demo-index-test")
+    monkeypatch.setenv("ODIRAG_EMBEDDING_CACHE_PROVIDER", "memory")
+    monkeypatch.setenv("ODIRAG_ANSWER_PROVIDER", "extractive")
+    await _load_seed_module()._seed(database_url, index=True)
+    runtime = build_application_runtime(Settings(database_url=database_url, bootstrap_admin=False))
+    try:
+        saved = BM25Index.load(path)
+        assert saved.document_count > 0
+        assert saved.embedding == runtime.embedding_spec is not None
+        assert saved.chunking_signature == runtime.chunking_signature is not None
+        assert runtime.bm25_index.manifest() == saved.manifest()
+    finally:
+        await runtime.close()

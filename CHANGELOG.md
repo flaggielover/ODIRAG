@@ -6,6 +6,11 @@ implementation entries remain under `Unreleased`.
 
 ## Unreleased
 
+### Demo indexing
+
+- `scripts/seed_demo.py --index` now saves the embedding identity and chunking
+  signature through the same BM25 rebuild path as document indexing.
+
 ### Policy title handling
 
 - NEW-17 separates a matched subsidy fund title from the requested effective date.

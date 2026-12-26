@@ -7,6 +7,7 @@ import asyncio
 import hashlib
 import sys
 import uuid
+from contextlib import AsyncExitStack
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -308,13 +309,15 @@ async def _run_demo_pipeline(
     from app.router import QueryRouter
     from app.runtime import build_application_runtime, resolve_runtime_path
     from app.schemas.evaluation import EvaluationRunRequest
-    from app.services.bm25 import BM25RebuildService
     from app.services.chat import ChatService
+    from app.services.document_index import rebuild_runtime_bm25
     from app.services.evaluation import EvaluationApplicationService
     from app.services.indexing import IndexingService
 
-    runtime = build_application_runtime(settings)
-    async with database.session_factory() as session:
+    async with AsyncExitStack() as stack:
+        runtime = build_application_runtime(settings)
+        stack.push_async_callback(runtime.close)
+        session = await stack.enter_async_context(database.session_factory())
         index_repository = IndexRepository(session)
         indexing_service = IndexingService(
             index_repository,
@@ -330,9 +333,7 @@ async def _run_demo_pipeline(
                 f"Indexed demo document {document_id}: "
                 f"{result.chunk_count} chunks, {result.embedded_count} embeddings."
             )
-        runtime.bm25_index = await BM25RebuildService(index_repository).build_index()
-        runtime.bm25_snapshot_path.parent.mkdir(parents=True, exist_ok=True)
-        runtime.bm25_index.save(runtime.bm25_snapshot_path)
+        await rebuild_runtime_bm25(index_repository, runtime)
         print(
             f"Rebuilt BM25 snapshot with {runtime.bm25_index.document_count} documents."
         )
