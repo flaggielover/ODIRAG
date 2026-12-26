@@ -301,13 +301,33 @@ def _ambiguous_amount(text: str) -> bool:
 # A terminal 号 can be read as another digit even above the confidence
 # threshold. Quarantine a dangling or split serial. Never guess its value.
 _REFERENCE = re.compile(
-    r"[㐀-鿿][^\S\n]*[〔﹝\[【（(［][^\S\n]*\d{4}[^\S\n]*[〕﹞\]】）)］][^\S\n]*(?:第[^\S\n]*)?\d+"
+    r"[㐀-鿿][^\S\n]*([〔﹝\[【（(［])[^\S\n]*\d{4}[^\S\n]*([〕﹞\]】）)］])"
+    r"[^\S\n]*(?:第[^\S\n]*)?\d+"
 )
 _SERIAL_BREAK = re.compile(r"[^\S\n]*(?:$|[\d,，。；;、：:）)》])", re.MULTILINE)
 
 
+# Keep the original glyphs. Accept width variants of the same pair.
+_CLOSERS = {
+    "〔": "〕﹞",
+    "﹝": "〕﹞",
+    "[": "]］",
+    "［": "]］",
+    "【": "】",
+    "（": "）)",
+    "(": "）)",
+}
+_SERIAL_SUFFIX = re.compile(r"[^\S\n]*号")
+
+
 def _ambiguous_reference(text: str) -> bool:
-    return any(_SERIAL_BREAK.match(text, m.end()) for m in _REFERENCE.finditer(text))
+    for match in _REFERENCE.finditer(text):
+        if _SERIAL_BREAK.match(text, match.end()):
+            return True
+        # A year followed by a number can also be a budget or statistic.
+        if _SERIAL_SUFFIX.match(text, match.end()) and match[2] not in _CLOSERS[match[1]]:
+            return True
+    return False
 
 
 def read_document(

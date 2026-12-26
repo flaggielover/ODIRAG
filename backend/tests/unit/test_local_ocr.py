@@ -774,3 +774,39 @@ async def test_ocr_reference_isolates_whole_page_not_only_bad_line(monkeypatch, 
     result = await provider.recognize(b"img", file_type="pdf", filename="")
     assert result.status == "partial" and result.text == "前页\f\f后页"
     assert result.error_code == "OCR_AMBIGUOUS_REFERENCE" and not result.retryable
+
+
+@pytest.mark.parametrize(
+    "opening,matched", [("〔﹝", "〕﹞"), ("[［", "]］"), ("【", "】"), ("（(", "）)")]
+)
+def test_reference_bracket_families(opening, matched):
+    from app.ocr.tesseract_worker import _ambiguous_reference
+
+    for left in opening:
+        for right in "〕﹞]］】）)":
+            reference = f"甲发 {left} ２０２６ {right} 第 １７"
+            assert _ambiguous_reference(reference)
+            assert _ambiguous_reference(reference + " 号") == (right not in matched)
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["海政办【2026] 17号", "依据甲发〔2025〕12号、乙发（2026】第７号执行。"],
+)
+async def test_mismatched_reference_quarantines_its_page(monkeypatch, tmp_path, line):
+    from types import SimpleNamespace
+
+    from app.ocr import tesseract_worker as worker
+
+    provider = local(monkeypatch, tmp_path)
+    scans = iter([tsv([("预算（2026】15000元", 99)]), tsv([("收费标准", 99)], [(line, 99)])])
+    monkeypatch.setattr(worker, "_images", lambda *_: [b"a", b"b"])
+    monkeypatch.setattr(
+        worker.subprocess, "run", lambda *a, **kw: SimpleNamespace(stdout=next(scans))
+    )
+    payload = worker.read_document("fake", "pdf", OcrSettings().model_dump(), b"img")
+    assert payload["pages"] == ["预算（2026】15000元", ""]
+    monkeypatch.setattr(provider, "_run", AsyncMock(return_value=json.dumps(payload).encode()))
+    result = await provider.recognize(b"img", file_type="pdf", filename="")
+    assert result.status == "partial" and result.pages == ("预算（2026】15000元", "")
+    assert result.error_code == "OCR_AMBIGUOUS_REFERENCE" and not result.retryable
