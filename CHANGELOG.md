@@ -6,6 +6,8 @@ implementation entries remain under `Unreleased`.
 
 ## Unreleased
 
+- EV-1 adds private, ID-only [development exposure export](docs/v2/WP_IHS_EXPOSURE.md) for independent evaluation.
+
 ### Policy title handling
 
 - NEW-17 separates a matched subsidy fund title from the requested effective date.
