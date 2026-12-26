@@ -19,6 +19,7 @@ from date_filter import date_filter
 from incremental import Indexed
 from model import Event, Log, Query
 from naive import Panel
+from ordered import Ordered
 from reference import batch
 from replay import export
 from splice import Splice
@@ -86,6 +87,8 @@ class Trial:
             self.snapshots = {}
         elif method == "counting":
             self.engine = Counting(queries)
+        elif method == "ordered":
+            self.engine = Ordered(queries, fanout_limit=LIMIT)
         elif method in ("indexed", "no_guard"):
             self.engine = Indexed(
                 queries, fanout_limit=LIMIT if method == "indexed" else SIZE * SLOTS

@@ -95,12 +95,14 @@ def _edge(index, key, slot, insert):
 class Indexed:
     """Append one whole batch at a time. Query positions, not values, identify rows."""
 
+    _row_type = _Row
+
     def __init__(self, queries: tuple[Query, ...], *, fanout_limit: int = 4096):
         if type(fanout_limit) is not int or fanout_limit < 0:
             raise ValueError("invalid pair budget")
         self._limit = fanout_limit
         self._queries = tuple(queries)
-        self._rows = [_Row(q) for q in self._queries]
+        self._rows = [self._row_type(q) for q in self._queries]
         self._history = [[Proof(q, 0, "unknown", ())] for q in self._queries]
         self._log = Log()
         self._head = 0
@@ -170,7 +172,7 @@ class Indexed:
     def _rebuild(self, log: Log):
         # Ignore all old edges and date indexes. Log was built by strict append.
         for i, q in enumerate(self._queries):
-            row = _Row(q)
+            row = self._row_type(q)
             for e in reversed(log.events):
                 if (
                     e.slot not in row.slots

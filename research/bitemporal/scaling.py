@@ -1,5 +1,6 @@
 """Paired full-proof comparison. Single-process synthetic inputs only."""
 
+import argparse
 import json
 import platform
 from collections import Counter
@@ -39,9 +40,9 @@ def paired(seed, slots, fanout, rounds=60):
     return queries, tuple(stream)
 
 
-def audit(queries, stream):
+def audit(queries, stream, methods=METHODS):
     frozen = Log(tuple(e for delta in stream for e in delta))
-    runs = {m: Trial(m, queries) for m in (*METHODS, "batch")}
+    runs = {m: Trial(m, queries) for m in (*methods, "batch")}
     counts = Counter()
     for events in stream:
         k = events[0].recorded
@@ -50,10 +51,12 @@ def audit(queries, stream):
             if k > 1:
                 counts[name] += steps
         expected = runs["batch"].output
-        for name in METHODS:
+        for name in methods:
             if runs[name].output != expected:
                 raise AssertionError(("proof", name, k))
         report = runs["indexed"].info
+        if "ordered" in runs and runs["ordered"].info != report:
+            raise AssertionError(("impact", k))
         if k > 1:
             if report.rebuilt:
                 raise AssertionError("unexpected recovery")
@@ -67,7 +70,7 @@ def audit(queries, stream):
     for k in range(1, len(stream) + 1):
         for i in range(len(queries)):
             historical = runs["batch"].history(i, k)
-            if any(runs[name].history(i, k) != historical for name in METHODS):
+            if any(runs[name].history(i, k) != historical for name in methods):
                 raise AssertionError(("history", k, i))
             counts["history"] += 1
     return dict(counts)
@@ -110,12 +113,12 @@ def diagnose(queries, stream):
     return dict(elapsed)
 
 
-def experiment(seed, slots, fanout, rounds=60):
+def experiment(seed, slots, fanout, rounds=60, methods=METHODS):
     queries, stream = paired(seed, slots, fanout, rounds)
-    evidence = audit(queries, stream)
-    samples = {m: [] for m in METHODS}
-    for i in range(len(METHODS)):
-        for name in METHODS[i:] + METHODS[:i]:
+    evidence = audit(queries, stream, methods)
+    samples = {m: [] for m in methods}
+    for i in range(len(methods)):
+        for name in methods[i:] + methods[:i]:
             samples[name].append(sample(name, queries, stream))
     summary = {}
     for name, runs in samples.items():
@@ -139,6 +142,10 @@ def experiment(seed, slots, fanout, rounds=60):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--freeze", action="store_true")
+    args = parser.parse_args()
+    selected = ("splice", "indexed", "ordered") if args.freeze else METHODS
     cells = list(product(SEEDS, WIDTHS, FANOUTS))
     Random(20261226).shuffle(cells)
     print(
@@ -147,10 +154,13 @@ if __name__ == "__main__":
                 "python": platform.python_version(),
                 "machine": platform.machine(),
                 "queries": SIZE,
+                "methods": selected,
                 "cells": cells,
             }
         ),
         flush=True,
     )
     for cell in cells:
-        print(json.dumps(experiment(*cell), sort_keys=True), flush=True)
+        print(
+            json.dumps(experiment(*cell, methods=selected), sort_keys=True), flush=True
+        )
