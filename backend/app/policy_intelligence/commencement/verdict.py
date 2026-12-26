@@ -66,7 +66,7 @@ def _left_over(text: str) -> str:
 
 # --- what it says -------------------------------------------------------------------- #
 _OUTCOME = (
-    r"批准|批复同意|同意|通过|采纳|采用|形成|作出|做出|达成|决定|定论|决议|确定|敲定|生效|成立|核准|认可|支持"
+    r"批准|获批|批复同意|同意|通过|采纳|采用|形成|作出|做出|达成|决定|定论|决议|确定|敲定|生效|成立|核准|认可|支持"
     r"|定稿|定案|审定|付诸|被?接受|被?接纳|拍板|定$|(?<!解)决$|过半|赞成|实现|成行|落地|办成|做成|授权|写进|列入|纳入|吸收|吸纳|证实|结论|定论|下文|签发|印发|发布|公布|下发|出台|表决|定下"
 )
 _NOT = re.compile(
@@ -91,7 +91,7 @@ _AS_BEFORE = re.compile(
 )
 _FIRST_DAY = re.compile(rf"(?:原|过去|旧|此?前|先前)[^，]{{0,8}}(?:{_DAY})")
 _UNDONE = re.compile(
-    r"撤回|撤销|撤下|否决|否定|驳回|退回|退件|否认|抵触|搁置|作罢|取消|终止|放弃|落选|作废|中止|收回|婉拒|拒绝|反对|失效|无效"
+    r"撤回|撤销|撤下|否决|否定|驳回|退回|退件|否认|抵触|搁置|作罢|取消|终止|放弃|落选|作废|中止|收回|婉拒|拒绝|反对|废止|失效|无效"
     r"|流产|夭折|不了了之|(?:此事|事项|议|案|求)[^，]{0,4}暂缓$|缓议|落空|告吹|叫停|推翻|暂停|停止推进|不再(?:推进|考虑|研究|执行|实施|提)|删除|打消"
 )
 _FALSE = re.compile(
@@ -108,6 +108,7 @@ _STILL_OPEN = re.compile(
 _OVER = re.compile(r"不再|结束|完成|期满|届满|完毕|无需|无须|不需|不必")
 _MADE = re.compile(
     r"(?:已|业|均|现|获|经|予以|一致|正式|表决|审议|讨论|研究)[^，不未没无待]{0,14}?(?:批准|同意|通过|审定|核准|生效|决定|确定|印发|公布|发布|公开|采纳|敲定)"
+    r"|^[^，不未没无]*(?:批准|同意|通过|采纳|审定)了|^(?:上述|该|这一|此)[^，原]{0,4}(?:日期|时间)[^，]{0,3}不变"
     r"|属实|无误|无异议|遵照|照此|按此|依此|按照?(?:上述|以上|此)|执行|落实|贯彻|(?:立即|即日起?|正式)(?:生效|施行|实施)"
 )
 # 决定不作这一变更; not 不再调整
@@ -123,6 +124,7 @@ _ASKS_FOR_IT = re.compile(
     r"[妥当可]否|请(?:予以?|领导|县政府|市政府)*(?:批示|批复|审批|批准|审议|审定|指示|核准|定夺|裁夺|决定|考虑)|特此请示|特此申请"
 )
 _INTRO = re.compile(
+    r"^[^，]{0,16}(?:回应|声明|表示|指出|通报|说明|澄清|提醒|答复|回复|辟谣)[称说道]?$|"
     r"^经[^，]{0,14}(?:核实|查|了解|确认|复核|求证|查实|核对|询问|研究|讨论|审议)$|^据(?:了解|悉|查)$"
 )
 _ASKS = re.compile(r"^(?:请|望|敬请|各|凡|对违反|如|若|逾期)")
@@ -166,6 +168,9 @@ def judge(text: str, between: Sequence[str] = (), before: str = "") -> Verdict |
     if _ASKS_FOR_IT.search(text):
         return Verdict.NOT_MADE
     clauses = [part for part in re.split("[，,：:]", text) if part]
+    if len(clauses) > 1 and _on_the_change(clauses[0]):  # 关于改期的建议, 县政府认为没有必要
+        unread = Verdict.UNCLEAR if _DOUBT.search("，".join(clauses[1:])) else None
+        return judge("，".join(clauses[1:]), between, before) or unread
     for at, clause in enumerate(clauses):
         if match := _REFERS.search(clause):
             behind = clauses[at + 1 :]
@@ -174,6 +179,16 @@ def judge(text: str, between: Sequence[str] = (), before: str = "") -> Verdict |
                 break
             return None if told.is_new([*between, *clauses[:at]]) else told.verdict()
     return _unnamed(clauses, between)
+
+
+def _on_the_change(clause: str) -> bool:
+    """有关延期的请示, 县政府批复不同意; not 关于培训补贴申报延期的提议."""
+
+    topic = _TOPIC.match(clause)
+    return topic is not None and len(_left_over(topic[1])) <= _OTHER_CONTENT
+
+
+_TOPIC = re.compile(rf"^(?:关于|有关|对于|就|对)(?=[^，]*(?:{_CHANGE}))([^，]*)的?(?:{_NOUN})?$")
 
 
 @dataclass(frozen=True)
@@ -206,6 +221,14 @@ class _Told:
         only_some = self.clause.endswith("的") and not re.search(r"[是系为属]", self.clause)
         return only_some or any(_introduces(item, self.noun) for item in ahead)
 
+    def _on_it(self) -> list[str]:
+        """该日期已经批准, 配套办法尚在起草: the clauses that go on about the change."""
+
+        behind = [part for part in self.behind if not _has_its_own(part)]
+        if _says(self.clause) is Verdict.MADE:
+            behind = [part for part in behind if _REFERS.search(part) or not _names_a_matter(part)]
+        return [self.clause, *behind]
+
     def verdict(self) -> Verdict | None:
         if _NOT_DONE.search(self.clause):
             return Verdict.NOT_MADE if self.known else Verdict.UNCLEAR
@@ -213,11 +236,17 @@ class _Told:
             return None  # 上述推迟不等于放松监管
         if _IS_THE_DECISION.search(self.after):  # 这是县政府综合考虑实际作出的决定
             return Verdict.MADE
-        said = [item for item in map(_says, [self.clause, *self.behind]) if item is not None]
+        if re.search(_DAY, self.noun) and _NOT_DECIDED.search(self.after):
+            return Verdict.NOT_MADE  # 上述日期尚待审定; 具体日期另行确定 is another thing
+        return self._by_what_is_decided()
+
+    def _by_what_is_decided(self) -> Verdict | None:
+        about = self._on_it()
+        said = [item for item in map(_says, about) if item is not None]
         if Verdict.NOT_MADE in said:  # 该说法系误传, 日期没有变化
             said = [item for item in said if item is not Verdict.UNCLEAR]
         if not said:
-            return _undecided(self.noun, self.after)
+            return _undecided(self.noun, "，".join([self.clause[self.match.end() :], *about[1:]]))
         if self.known:
             return _of(self.noun, "，".join([self.clause, *self.behind]), said[-1])
         # 该X尚未批准: a word that no rule knows may stand for the change
@@ -290,6 +319,8 @@ def _bare(clause: str, match: re.Match[str]) -> bool:
     """以上为…, 对此…: no noun follows, and it is not 该县 or 该收费标准."""
 
     ahead, after = clause[max(0, match.start() - 1) : match.start()], clause[match.end() :]
+    if match.group() in {"此", "这"} and ahead in set("对就"):  # 对此县政府没有松口
+        return True
     if _OF_OTHERS.match(after):
         return False
     return ahead in set("对就因") or re.match(_PREDICATE, after) is not None
@@ -335,6 +366,8 @@ def _by_whom(clauses: list[str]) -> Verdict | None:
     if not said:
         return None
     ahead = [part for part in clauses[: said[0][0]] if not _INTRO.match(part)]
+    if any(map(_has_its_own, ahead)):  # 夜市方案获得通过, 延期方案未获通过
+        return said[-1][1] if re.search(_CHANGE, clauses[said[-1][0]]) else None
     if all(len(_left_over(part)) <= _OTHER_CONTENT for part in ahead):
         return said[-1][1]
     if any(map(_OF_A_MATTER.search, ahead)) or not all(map(_DELIBERATES.search, ahead)):
@@ -342,14 +375,50 @@ def _by_whom(clauses: list[str]) -> Verdict | None:
     return said[-1][1]
 
 
+def _has_its_own(clause: str) -> bool:
+    """该日期已经批准, 原定培训方案已经撤销: what is done to is named, and is not the change."""
+
+    if _REFERS.search(clause):
+        return False
+    things = map(_matter_of, _things(clause))
+    return _FORMER.match(clause) is not None or any(len(x) > _OTHER_CONTENT for x in things)
+
+
+def _names_a_matter(clause: str) -> bool:
+    for pattern in (_UNDONE, _FALSE, _PENDING):
+        clause = pattern.sub("", clause)
+    return len(_matter_of(clause)) > _OTHER_CONTENT
+
+
+def _things(clause: str) -> list[str]:
+    """What something was decided on, before or behind the words that say so."""
+
+    return [match[1] for pattern in (_DONE_TO, _DID_TO) if (match := pattern.search(clause))]
+
+
+def _matter_of(thing: str) -> str:
+    """What it is about: 夜市 is a matter, and 县政府 a body."""
+
+    rest = re.sub(_OUTCOME, "", _NOT.sub("", re.sub(r"^原[定有]?|不予", "", thing)))
+    parts = _NEUTRAL.sub(" ", rest).split()
+    return "".join(x for x in parts if not (_A_BODY.search(x) and w.names_bodies(x)))
+
+
+_A_BODY = re.compile(r"^[省市县区镇乡]|[局委办厅院]|(?:委员|常委|常务|办公)会")
+_FORMER = re.compile(r"^(?:此前|之前|先前|前期|原先|旧)的?[^，]*(?:稿|标准|规定|通知|草案)")
+_MATTER = (
+    rf"(?:{_NOUN}|活动|工作|项目|工程|培训|检查|标准|补贴|许可证?|合同|大会|会议|费用?|租金|资格)"
+)
+# a thing, and what was decided on it; what a body decided, and the thing
+_DONE_TO = re.compile(
+    rf"^([^，]*?{_MATTER})(?=[^，]*(?:{_OUTCOME}|撤|取消|暂缓|作废|不再|搁置|否决|终止))"
+)
+_DID_TO = re.compile(rf"(?:{_OUTCOME}|撤销|取消|否决|暂缓|终止)[了过]?([^，]{{2,}}{_MATTER})$")
+_NOT_DECIDED = re.compile(
+    rf"[待未][^，]*(?:审[定议批核]|批准|核准|同意|获批|通过)|^[是系为属][^，]*(?:{_ASKED}|意见)"
+)
 _OF_A_MATTER = re.compile(r"(?:讨论|审议|研究|审查|听取|通报|部署)了?[^，]{3}|^(?:对|凡|未|无)|的$")
 _DELIBERATES = re.compile(r"认为|表决|票|审议|讨论|异议|分歧|理由|条件|会议|时机|意见不")
-
-
-# 没有采纳增设夜市的建议: a proposal that is told in the same words
-_OF_ITS_OWN = re.compile(
-    rf"(?:{_OUTCOME})[了过]?(?![该此这上以前])(?:(?!{_CHANGE})[^，]){{2,}}的(?:{_NOUN})$"
-)
 
 
 def _tells(clause: str) -> bool:
@@ -358,7 +427,7 @@ def _tells(clause: str) -> bool:
     told = (_NO_OUTCOME, _UNDONE, _FALSE, _STILL_OPEN, _MADE)
     if not any(pattern.search(clause) for pattern in told):
         return False
-    if _OF_ITS_OWN.search(clause):
+    if _has_its_own(clause):
         return False
     rest = _NOT.sub("", clause)
     for pattern in (_UNDONE, _FALSE, _PENDING):

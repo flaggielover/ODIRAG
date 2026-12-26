@@ -43,6 +43,9 @@ OPENED_DIGEST = "0b168034375c2c464d57cacd8ebe53633ec986b255494f8713d00ffba9fc3e3
 # written by the reviewer against 7e045b9, which answered 32 of the 74
 OPEN_WORDS = DATA / "pol2_codex_open_v1.jsonl"
 OPEN_WORDS_DIGEST = "764b89deb2d13d0753830cbd8dcdcd2eb0bebc4e625faab98f7172a3314c6c2f"
+# and against f39d1c7, which answered 62 of the 80
+SCOPES = DATA / "pol2_codex_open_v2.jsonl"
+SCOPES_DIGEST = "4590b72e3a7d19e0991054f9cfa8f11a408bd782fbf73f8a7f0ee3b8d94a3619"
 CHECKS = json.loads((DATA / "pol2_author_checks_v1.json").read_text("utf-8"))
 IN_FORCE = {TemporalStatus.EFFECTIVE_NO_END_STATED, TemporalStatus.WITHIN_STATED_VALIDITY}
 NEVER_SAID = ("未改期", "没有改期", "未曾改期", "未延期", "没有延期")
@@ -119,7 +122,9 @@ def status_faults(case: dict[str, Any], base: PolicyKnowledgeBase, day: str | No
 
 
 # --- the frozen public set and the author's checks ------------------------------------ #
-@pytest.mark.parametrize(("path", "size"), [(DEV_SET, 145), (OPENED, 128), (OPEN_WORDS, 74)])
+@pytest.mark.parametrize(
+    ("path", "size"), [(DEV_SET, 145), (OPENED, 128), (OPEN_WORDS, 74), (SCOPES, 80)]
+)
 def test_the_public_sets_have_no_error_of_any_kind(path: Path, size: int) -> None:
     results = _scored(path)
     assert [item for item in results if not item["pass"]] == []
@@ -127,7 +132,8 @@ def test_the_public_sets_have_no_error_of_any_kind(path: Path, size: int) -> Non
 
 
 @pytest.mark.parametrize(
-    ("path", "digest"), [(OPENED, OPENED_DIGEST), (OPEN_WORDS, OPEN_WORDS_DIGEST)]
+    ("path", "digest"),
+    [(OPENED, OPENED_DIGEST), (OPEN_WORDS, OPEN_WORDS_DIGEST), (SCOPES, SCOPES_DIGEST)],
 )
 def test_the_sets_of_the_reviewer_are_as_they_were_written(path: Path, digest: str) -> None:
     raw = path.read_bytes().replace(b"\r\n", b"\n")
@@ -907,7 +913,13 @@ CHANGED = f"《{A}》推迟至{TO_JULY}施行。"
         ("最终县政府维持了原来的安排。", OWN),
         ("妥否，请批示。", OWN),
         ("该提案已撤回，新的日期尚未确定。", OWN),
+        ("市水务局声明：上述调整并未获批。", OWN),
+        ("上述日期是座谈会提出的意见，尚待县政府审定。", OWN),
+        ("有关推迟施行的请示，县政府批复不同意。", OWN),
+        ("改造方案获得通过，推迟施行的方案未获通过。", OWN),
         # it is taken up in words that no rule can read
+        ("对此县政府没有松口。", None),
+        ("关于推迟施行的建议，县政府认为没有必要。", None),
         ("该段文字摘自企业来信。", None),
         ("这个主意大家觉得不妥。", None),
         ("上述决定已被县政府撤销。", None),
@@ -917,7 +929,20 @@ CHANGED = f"《{A}》推迟至{TO_JULY}施行。"
         ("该方案一度被搁置，后经县政府批准实施。", LATE),
         ("这是县政府综合考虑实际作出的决定。", LATE),
         ("上述推迟不等于放松监管。", LATE),
+        ("该日期已经批准，原定培训方案已经撤销。", LATE),
+        ("该日期已经县政府审定，配套办法尚在起草。", LATE),
+        ("该日期不变，冷库项目暂缓。", LATE),
+        ("县政府批准了上述调整，但没有批准摊位费调整方案。", LATE),
+        ("该施行日期已获批准，此前的征求意见稿作废。", LATE),
+        ("这是县政府听取各方意见后的决定。", LATE),
+        ("夜市方案获得通过，其余未获通过。", LATE),
+        ("对该标准尚未批准。", LATE),
+        ("会议讨论了停车收费问题。该问题未形成决议。", LATE),
+        ("各市场要加强防火安排。该安排未获批准。", LATE),
+        ("各市场上报了改造方案。该方案未获批准。", LATE),
+        ("市场收费情况已经公布。该情况不属实。", LATE),
         # it is on another matter
+        ("关于减免租金的申请，县政府作出不予同意的批复。", LATE),
         ("该县未就收费标准形成决议。", LATE),
         ("会议没有采纳增设夜市的建议。", LATE),
         ("有代表建议修改第五条。该建议未被采纳。", LATE),
