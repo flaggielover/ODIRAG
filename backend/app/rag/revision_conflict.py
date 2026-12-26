@@ -36,17 +36,17 @@ _OTHER_ACCOUNT = re.compile(
 _OTHER_TERM = re.compile(r"申请|申报|受理|材料|资格|范围|条件|对象|期限|日期|时间")
 _DRAFT = re.compile(r"草案|征求意见稿|建议稿|拟稿|拟修改|拟调整")
 _APPLICATION_END = re.compile(
-    r"截止|(?:申请|申报|受理)(?:时间|日期)?"
+    r"截止|补报|(?:停止|终止|暂停)受理|受理申请[^，。]{0,48}结束|(?:申请|申报|受理)(?:时间|日期)?"
     r"(?:截至|期限|时限|受理时间|时间延|至|延长至)|受理申请至"
 )
 _OTHER_DATE = re.compile(r"培训|交付|说明会|审核|下载|拨付|验收|公示|评审|施工|项目完成")
 _CHANGE = re.compile(
-    r"调[整高低]|变更|更正|修[订改]|提高|上调|下调|降低|改为|延[长期至后]|提前|顺延|推迟|另行"
+    r"调[整高低]|改按|变更|更正|修[订改]|提高|上调|下调|降低|改为|延[长期至后]|提前|顺延|推迟|另行"
 )
 _BASIS = re.compile(r"(?:根据|依据|参照|按照|依照)$")
 _UNASSERTED = re.compile(
     r"拟|建议|草案|征求意见|不属实|不实|谣言|误传|失实|不变|并非|并未|不予|暂不|"
-    r"是否|未获(?:批准|通过)|尚无定论|没有定论|(?:未|不)(?:作|予以)?(?:调整|变更|修改|提高|延长)"
+    r"是否|未获(?:批准|通过)|尚无定论|没有定论|(?:未|不)(?:作|予以)?(?:调整|变更|修改|提高|延长|取消|删除|删去)"
 )
 _RETRACTION = re.compile(
     r"(?:(?:该|此|这一|上述|以上)?(?:说法|消息|传言|表述|信息))?(?:并)?"
@@ -57,6 +57,11 @@ _ADVERBIAL = re.compile(r"(?:现|后|再|已|将|决定|统一|一律|现决定|
 _TITLES = re.compile(r"《([^《》]+)》")
 _CLAUSE = re.compile(r"[，,（()）]|并且|且|但是|但|同时|并(?=保持|维持)")
 _HEADING = re.compile(r"(?:修订|修改|调整|变更)(?:如下|情况)?[：:]?$")
+_INTRODUCTION = re.compile(r"(?:印发|施行|实施)以来$|(?:通知|明确|规定)如下[：:]")
+_WITHDRAW = re.compile(r"取消|不再(?:执行|设)|废止|停止执行|撤销")
+_APPLIES_FROM = re.compile(rf"(?:自|从){_DATE.pattern}起")
+_DELETE = re.compile(r"删去|删除|废止|取消")
+_SHORT_DATE = re.compile(r"(?<![年0-9])([0-9]{1,2})月([0-9]{1,2})日")
 
 
 def _published(hit: RetrievalHit) -> date | None:
@@ -131,7 +136,10 @@ def _bind(clause: str, title: str, owner: bool) -> tuple[bool, str]:
     body = rest.removeprefix("》").partition("《")[0]
     if _BASIS.search(before.removesuffix("《")) and not _HEADING.fullmatch(body):
         return False, ""
-    return True, body
+    # An operation applied to the named object is outside the title. Discarding
+    # it would turn a withdrawal of an old amount into a restatement.
+    action = _WITHDRAW.search(before)
+    return True, (action[0] if action else "") + body
 
 
 def _parts(sentence: str) -> Iterator[str]:
@@ -239,11 +247,23 @@ def _regional_view(text: str, title: str, city: object) -> str:
     return "".join(parts) + text[start:]
 
 
+def _heading(hit: RetrievalHit, title: str, fact: RetrievalHit) -> str:
+    key = document_number_key(fact.metadata.get("document_number"))
+    view = _regional_view(hit.title, title, fact.metadata.get("city"))
+    return "".join(_owners(view, title, key).split())
+
+
+def _introductory(body: str) -> bool:
+    if _UNASSERTED.search(body):
+        return False
+    return bool(_HEADING.search(body) or _INTRODUCTION.search(body) or _LATE.search(body))
+
+
 def _sections(hit: RetrievalHit, title: str, fact: RetrievalHit) -> Iterator[list[str]]:
     """Inherit a revision heading, never a passing reference across sentences."""
     key = document_number_key(fact.metadata.get("document_number"))
     city = fact.metadata.get("city")
-    heading = "".join(_owners(_regional_view(hit.title, title, city), title, key).split())
+    heading = _heading(hit, title, fact)
     if _DRAFT.search(heading.replace(title, "")):
         return
     owner = hit.metadata.get("attachment_id") is None and _owns_heading(heading, title)
@@ -259,7 +279,7 @@ def _sections(hit: RetrievalHit, title: str, fact: RetrievalHit) -> Iterator[lis
                 yield section
                 section = []
                 owner &= active
-                carry = active and bool(_HEADING.search(body)) and not _UNASSERTED.search(body)
+                carry = active and _introductory(body)
             if active:
                 section.append(body)
             if "《" in body or clause.count("《") > 1:
@@ -268,11 +288,11 @@ def _sections(hit: RetrievalHit, title: str, fact: RetrievalHit) -> Iterator[lis
 
 
 def _continuation(clause: str) -> bool:
-    if clause.startswith("现为"):
+    if clause.startswith(("现为", "继续按", "仍按", "按", "详见", "另见")):
         return True
     if not (change := _CHANGE.search(clause)):
         return False
-    prefix = _DATE.sub("", clause[: change.start()], count=1)
+    prefix = _DATE.sub("", _APPLIES_FROM.sub("", clause[: change.start()]), count=1)
     return bool(_ADVERBIAL.fullmatch(prefix))
 
 
@@ -297,7 +317,7 @@ def _field(clause: str, money: bool) -> _Subject | None:
     else:
         if _OTHER_DATE.search(clause):
             return None
-        match = _APPLICATION_END.search(clause)
+        match = _APPLICATION_END.search(clause) or re.search(r"(?:申请|申报)时间另见", clause)
     if match is None:
         return None
     unit = _UNIT.search(clause) if money else None
@@ -329,12 +349,39 @@ class _Claim:
         return not self.values or set(original.values) != {self.values[-1]}
 
 
-def _extract(clause: str, money: bool, field: _Subject | None) -> _Claim | None:
-    values: tuple[Decimal | tuple[int, int, int], ...]
+_SPECIFIC = re.compile(
+    r"补[助贴]标准|补[助贴]金额|奖补标准|资助标准|申请期限|申报期限|截止(?:日期|时间|日)?"
+)
+_INCIDENTAL = re.compile(r"解读|宣传|培训|说明会|咨询|下载|印制|公示|问答|审核")
+_UNCHANGED = re.compile(r"不变|保持原|维持原|沿用原|按原")
+_LATE = re.compile(r"逾期(?:申报|申请)的$")
+_DEDUCTION = re.compile(r"(?:扣减|扣除|减发)")
+
+
+def _unresolved(clause: str, money: bool) -> bool:
+    """A named fact with an unparsed predicate cannot certify the old value.
+
+    A label alone carries its subject to a following predicate. Incidental
+    activities about the field do not determine the field itself.
+    """
+    if _INCIDENTAL.search(clause) or _UNCHANGED.search(clause):
+        return False
+    if _WITHDRAW.search(clause) or clause.startswith(("按", "另见", "详见")):
+        return True
+    topic = _SPECIFIC.search(clause)
+    if topic:
+        return bool(clause[topic.end() :].strip("：:的"))
+    return not money and bool(re.search(r"停止受理|另见|补报", clause))
+
+
+def _values(clause: str, money: bool) -> tuple[Decimal | tuple[int, int, int], ...]:
     if money:
-        values = tuple(Decimal(m[1]) * _SCALE[m[2]] for m in _MONEY.finditer(clause))
-    else:
-        values = tuple((int(m[1]), int(m[2]), int(m[3])) for m in _DATE.finditer(clause))
+        return tuple(Decimal(m[1]) * _SCALE[m[2]] for m in _MONEY.finditer(clause))
+    return tuple((int(m[1]), int(m[2]), int(m[3])) for m in _DATE.finditer(clause))
+
+
+def _extract(clause: str, money: bool, field: _Subject | None) -> _Claim | None:
+    values = _values(clause, money)
     article = _ARTICLE.search(clause)
     replacement = (
         article
@@ -342,27 +389,130 @@ def _extract(clause: str, money: bool, field: _Subject | None) -> _Claim | None:
         and _CHANGE.search(clause)
         and not (_OTHER_ACCOUNT if money else _OTHER_DATE).search(clause)
     )
-    if not (field or replacement) or not (values or _CHANGE.search(clause)):
+    if not (field or replacement):
         return None
+    if not (values or _CHANGE.search(clause) or _unresolved(clause, money)):
+        return None
+    if field and _WITHDRAW.search(clause):
+        values = ()
     return _Claim(values, article[0] if article else "", field)
+
+
+def _late_deduction(parts: list[str], i: int) -> bool:
+    """A penalty conditional on lateness is not the general rate."""
+    return bool(
+        i
+        and _LATE.search(parts[i - 1])
+        and _DEDUCTION.search(parts[i])
+        and not _CHANGE.search(parts[i])
+    )
+
+
+def _inherited(part: str, money: bool, subject: _Subject | None) -> _Subject | None:
+    """Only inherit a missing subject. An explicit unit or other field takes priority."""
+    if not subject or not _continuation(part):
+        return None
+    if not money:
+        return None if _OTHER_DATE.search(part) else subject
+    if _OTHER_ACCOUNT.search(part) or _PROGRAM.search(part) or _OTHER_TERM.search(part):
+        return None
+    unit = _UNIT.search(part)
+    if unit and subject.unit and subject.unit != unit[0]:
+        return None
+    return subject
 
 
 def _claims(parts: list[str], money: bool) -> Iterator[_Claim]:
     """A bare predicate may inherit a field but never the preceding value."""
     field: _Subject | None = None
     for i, part in enumerate(parts):
+        if money and _late_deduction(parts, i):
+            field = None
+            continue
         following = parts[i + 1] if i + 1 < len(parts) else ""
         if _UNASSERTED.search(part) or _RETRACTION.fullmatch(following):
             # A denial may be followed by a correction. Retain only the named
             # field for a new affirmative predicate, never its denied value.
             field = _field(part, money) if "不变" in part else None
             continue
-        if _CONNECTIVE.fullmatch(part):
+        if _CONNECTIVE.fullmatch(part) or _APPLIES_FROM.fullmatch(part):
             continue
         explicit = _field(part, money)
-        field = explicit or (field if _continuation(part) else None)
+        field = explicit or _inherited(part, money, field)
         if claim := _extract(part, money, field):
             yield claim
+
+
+def _article_change(part: str, original: _Claim, money: bool) -> bool:
+    """A textual edit can identify its field by article and the value it replaces."""
+    if not original.article or original.article not in part or _UNASSERTED.search(part):
+        return False
+    if _DELETE.search(part):
+        return not (_OTHER_ACCOUNT.search(part) or _OTHER_DATE.search(part))
+    if not _CHANGE.search(part):
+        return False
+    if "附件" in part and not (_STANDARD.search(part) or _APPLICATION_END.search(part)):
+        return True
+    if money or _OTHER_DATE.search(part):
+        return False
+    return _short_date_replaced(part, original)
+
+
+def _short_date_replaced(part: str, original: _Claim) -> bool:
+    days = [(int(m[1]), int(m[2])) for m in _SHORT_DATE.finditer(part)]
+    return (
+        len(days) == 2
+        and days[0] != days[1]
+        and any(isinstance(value, tuple) and value[1:] == days[0] for value in original.values)
+    )
+
+
+def _unresolved_heading(notice: RetrievalHit, title: str, fact: RetrievalHit, money: bool) -> bool:
+    """Do not infer that a missing operative clause leaves the original intact."""
+    if notice.metadata.get("attachment_id") is not None:
+        return False
+    heading = _heading(notice, title, fact)
+    frame = heading.replace(title, "")
+    if _DRAFT.search(frame) or not _owns_heading(heading, title):
+        return False
+    # A field-qualified notice can only challenge the indicated topic.
+    if _field(frame, money) is None and (
+        _field(frame, not money) or _OTHER_TOPIC.search(frame) or re.search(_EVENT_FIELD, frame)
+    ):
+        return False
+    text = "".join(notice.content.split()).removeprefix(heading)
+    # A stand-alone commencement provision governs the amending instrument.
+    # With no operative content visible, its date says nothing about the edit.
+    return not any(_scope_visible(part) for part in re.split(r"[。；;！？]", text) if part)
+
+
+def _scope_visible(part: str) -> bool:
+    if _UNASSERTED.search(part) or "《" in part or _ARTICLE.search(part):
+        return True
+    return bool(
+        _STANDARD.search(part)
+        or _OTHER_TOPIC.search(part)
+        or _APPLICATION_END.search(part)
+        or _OTHER_ACCOUNT.search(part)
+        or _OTHER_DATE.search(part)
+        or _MONEY.search(part)
+    )
+
+
+def _conflict_in_notice(
+    notice: RetrievalHit, fact: RetrievalHit, title: str, money: bool, originals: list[_Claim]
+) -> bool:
+    if _unresolved_heading(notice, title, fact, money):
+        return True
+    for section in _sections(notice, title, fact):
+        if any(
+            _article_change(part, original, money) for part in section for original in originals
+        ):
+            return True
+        for update in _claims(section, money):
+            if any(update.conflicts(original, title) for original in originals):
+                return True
+    return False
 
 
 def _contradicts(
@@ -378,11 +528,8 @@ def _contradicts(
     if not originals:
         return False
     return any(
-        update.conflicts(original, title)
+        _conflict_in_notice(notice, fact, title, money, originals)
         for notice in _notices(fact, context)
-        for section in _sections(notice, title, fact)
-        for update in _claims(section, money)
-        for original in originals
     )
 
 
@@ -581,6 +728,27 @@ def _subject_name(
     return None
 
 
+_EDITION = re.compile(r"[（(](?:试行|暂行|(?:20[0-9]{2}年)?修订(?:版)?)[）)]$")
+_ISSUE = re.compile(r"(?:关于)?印发《([^《》]+)》的通知")
+
+
+def _timing_alias(aspect: str, hit: RetrievalHit, context: Sequence[RetrievalHit]) -> bool:
+    """A shortened heading may veto a date, never supply affirmative support."""
+    if not re.search(r"开始(?:适用|执行)|哪天启用", aspect):
+        return False
+    label = "".join(hit.title.split())
+    issued = _ISSUE.fullmatch(label)
+    if issued:
+        label = issued[1]
+    title = _EDITION.sub("", label).strip("《》")
+    name = _query_name(aspect, title)
+    if title == hit.title or not name or _OTHER_TOPIC.search(aspect.replace(name, "")):
+        return False
+    target = replace(hit, title=title)
+    timing = policy_timing(target)
+    return timing.supported and _commencement_conflict(target, title, timing, context)
+
+
 def revised_fact(
     aspect: str, hits: Sequence[RetrievalHit], context: Sequence[RetrievalHit]
 ) -> bool:
@@ -590,6 +758,8 @@ def revised_fact(
     # a real conflict before returning "missing", without promoting any of
     # those contextual hits into evidence for generation.
     for hit in hits or context:
+        if hits and _timing_alias(text, hit, context):
+            return True
         title = _display_name(hit)
         name = _subject_name(text, title, hit, ref)
         if not name or not title:
