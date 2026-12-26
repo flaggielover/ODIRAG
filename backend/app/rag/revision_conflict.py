@@ -654,16 +654,21 @@ def _short_replacement(
     )
 
 
-def _contradicts(
-    fact: RetrievalHit, title: str, money: bool, context: Sequence[RetrievalHit]
-) -> bool:
+def _assertions(fact: RetrievalHit, money: bool) -> list[_Claim]:
+    """Use the same affirmative field binding for answers and revision checks."""
     source = "".join(fact.content.split())
-    originals = [
+    return [
         claim
         for sentence in re.split(r"[。；;！？]", source)
         for claim in _claims(_CLAUSE.split(sentence), money)
         if claim.subject and claim.values
     ]
+
+
+def _contradicts(
+    fact: RetrievalHit, title: str, money: bool, context: Sequence[RetrievalHit]
+) -> bool:
+    originals = _assertions(fact, money)
     if not originals:
         return False
     return any(
@@ -855,11 +860,33 @@ def provision_terms(aspect: str) -> str:
     return aspect[: frame.start()] + " " + (frame["article"] or "") + " " + aspect[frame.end() :]
 
 
+def _supports_numbered_field(aspect: str, hit: RetrievalHit) -> bool:
+    """An issuer key cannot make an unrelated date, budget or draft authoritative."""
+    money = bool(_AMOUNT.search(aspect))
+    claims = _assertions(hit, money)
+    if not money:
+        return bool(claims)
+    unit = _UNIT.search(aspect)
+    program = _PROGRAM.search(aspect)
+    for claim in claims:
+        field = claim.subject
+        if not field or (unit and field.unit != unit[0]):
+            continue
+        if program and program[0] != field.program and program[0] not in hit.title:
+            continue
+        if not field.program or field.program in aspect or field.program in hit.title:
+            return True
+    return False
+
+
 def _numbered_sources(
     aspect: str, hits: Sequence[RetrievalHit], ref: NumberMention
 ) -> tuple[RetrievalHit, ...]:
     owners = tuple(
-        h for h in hits if document_number_key(h.metadata.get("document_number")) == ref.key
+        h
+        for h in hits
+        if document_number_key(h.metadata.get("document_number")) == ref.key
+        and _supports_numbered_field(aspect, h)
     )
     frame = _FILE_RULE.search(aspect)
     if not frame or not (article := frame["article"]):

@@ -653,3 +653,30 @@ def test_provision_terms_never_remove_another_policy_or_field_constraints(frame)
         _IDENT + frame + _OTHER_DOC + field,
     ):
         assert provision_terms(q) == q
+
+
+@pytest.mark.parametrize(
+    "field,body,supported",
+    [
+        ("申请什么时候截止", "申请截止日期为2024年3月31日。", True),
+        ("申请什么时候截止", "培训截止日期为2024年3月31日。", False),
+        ("申请什么时候截止", "申请材料另见附表。培训截止日期为2024年3月31日。", False),
+        ("申请什么时候截止", "原申请截止日期2024年3月31日已取消。", False),
+        ("申请什么时候截止", "申请截止日期并非2024年3月31日。", False),
+        ("申请什么时候截止", "申请截止日期拟定为2024年3月31日。", False),
+        ("申请什么时候截止", "申请截止日期为2024年3月31日，这一消息不属实。", False),
+        ("每户创业场租补贴标准是多少", "每户创业场租补贴标准为3600元。", True),
+        ("每户创业场租补贴标准是多少", "每人创业场租补贴标准为3600元。", False),
+        ("每户创业场租补贴标准是多少", "创业场租补贴预算金额为3600元。", False),
+        ("每户创业场租补贴标准是多少", "每户交通补贴标准为3600元。", False),
+        ("每户创业场租补贴标准是多少", "每户创业场租补贴标准并非3600元。", False),
+        ("每户创业场租补贴标准是多少", "每户创业场租补贴标准拟定为3600元。", False),
+        ("每户创业场租补贴标准是多少", "每户创业场租补贴标准3600元已取消。", False),
+    ],
+)
+def test_issued_direct_answer_needs_affirmative_matching_field(field, body, supported):
+    from app.rag.revision_conflict import direct_sources
+
+    fact = RetrievalHit("c", "a", body, _RENT, "", 1.0, metadata={"document_number": _IDENT})
+    for frame in ("文件中规定的", "文件所载的", ""):
+        assert bool(direct_sources(_IDENT + frame + field, (fact,))) is supported
