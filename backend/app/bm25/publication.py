@@ -110,6 +110,14 @@ def _topic_request(text: str, name: str) -> bool:
     )
 
 
+# Suppressing a later notice requires a complete catalogue request. Unknown
+# text on either side of the second bound can ask about a substantive fact.
+_CATALOGUE_TAIL = re.compile(
+    r"(?:文件|政策|通知)?(?:有哪些|有多少份|清单|目录|哪几份)?"
+    r"(?:[,，]请?(?:附来源|提供来源|注明文号和来源|按发布时间排序))?[。？?]?"
+)
+
+
 def _full_names(title: str) -> set[str]:
     text = _compact(title)
     # A decision amending 《X》 is not a newly published copy of X.
@@ -292,6 +300,31 @@ class PublicationIndex:
         )
         return PublicationScope(frozenset(), listed_issues=issues)
 
+    def _bounded_heading(self, text: str) -> bool:
+        first = _PUBLICATION_PREFIX.match(text)
+        if not first:
+            return False
+        remainder = text[first.end() :]
+        limit = re.search(r"[,，]限(?=20[0-9]{2})", remainder)
+        if not limit:
+            return False
+        subject = re.sub(r"^各[地市省县]", "", remainder[: limit.start()])
+        if subject.strip("《》") not in self._by_name:
+            return False
+        second = _PUBLICATION_PREFIX.match(remainder, limit.end())
+        return bool(second and _CATALOGUE_TAIL.fullmatch(remainder, second.end()))
+
+    def _catalogue_heading(self, text: str, bounded: bool) -> bool:
+        if bounded:
+            return self._bounded_heading(text)
+        if "各" not in text:
+            return False
+        heading = _PUBLICATION_PREFIX.sub("", text, count=1).rstrip("？?")
+        return (
+            heading.startswith(("各地", "各省", "各市", "各县"))
+            and heading[2:].strip("《》") in self._by_name
+        )
+
     def scope(self, query: str, bounds: dict[str, str]) -> PublicationScope | None:
         # Only the heading is compacted. The number parser needs raw boundaries.
         text = _compact(query)
@@ -317,13 +350,8 @@ class PublicationIndex:
             # Explicitly named originals and unknown/quarantined dates must
             # still fail closed, even if a regional sibling is in the window.
             return self._outside_scope(text, matches, numbers, start, end)
-        # A regional heading by itself asks for a catalogue listing. When
-        # a predicate follows the name, keep challenges to that fact.
-        heading = _PUBLICATION_PREFIX.sub("", text, count=1).rstrip("？?") if "各" in text else ""
-        if (
-            heading.startswith(("各地", "各省", "各市", "各县"))
-            and heading[2:].strip("《》") in self._by_name
-        ):
+        # Only a heading or a pure catalogue request can suppress challenges.
+        if self._catalogue_heading(text, len(bounds) == 2):
             return PublicationScope(frozenset(selected))
         references = {
             key for name in names for key in self._references.get(name, ()) if key not in selected

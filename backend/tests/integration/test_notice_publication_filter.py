@@ -907,3 +907,42 @@ async def test_bounded_publications_keep_later_challenges_only_for_fields(
                 client, auth_headers, prefix + "，" + question, {"a", "n"}
             )
             assert result["refusal"] and OLD not in result["answer"] and not result["citations"]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_two_bounds_default_to_recalling_notices_for_unclassified_requests(
+    app, client, auth_headers, reverse
+):
+    title = "兰津市渔船更新补助办法"
+    rows = [
+        ("o", title, date(2022, 12, 1), "每艘渔船补助3600元，船龄应满十年，申请由县交通局受理。"),
+        ("b", "河屿市渔船更新补助办法", date(2023, 1, 1), "每艘渔船补助1200元。"),
+        (
+            "n",
+            "补助事项调整通知",
+            date(2024, 3, 1),
+            f"《{title}》调整补助金额、比例、上限、申请期限、船龄和受理部门。",
+        ),
+        ("x", "外地调整通知", date(2024, 3, 1), "《河屿市渔船更新补助办法》调整补助标准。"),
+    ]
+    await _index_publications(app, client, auth_headers, rows[::-1] if reverse else rows)
+    left, right = "2021年以后发布的", "2024年以前发布的"
+    if reverse:
+        left, right = right, left
+    for question in (
+        "每艘渔船能补多少？",
+        "每艘渔船可以领取多少资金？",
+        "最晚什么时候申请？",
+        "申请到什么时候为止？",
+        "补助比例是多少？",
+        "按购置费用的百分之多少补助？",
+        "每家企业最高补助多少？",
+        "每家企业补助上限是多少？",
+        "申请补助的渔船船龄应当满多少年？",
+        "渔船船龄有什么要求？",
+        "申请由哪个部门受理？",
+        "向谁提出申请？",
+    ):
+        for name, listing in [(title, ""), (f"《{title}》", ""), (title, "有哪些")]:
+            query = f"{left}{name}，限{right}文件{listing}，{question}"
+            await _publication_answer(client, auth_headers, query, {"o", "n"})
