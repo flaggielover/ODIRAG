@@ -21,11 +21,22 @@ concurrency:
 
 jobs:
   postgres:
-    name: Backend on PostgreSQL 16 (SQLAlchemy ${{ matrix.sqlalchemy }})
+    name: ${{ matrix.check }}
     strategy:
       fail-fast: false
       matrix:
-        sqlalchemy: ["2.0.52", "2.1.10"]
+        # Each full suite has its own runner and the original time limit.
+        # Keep the same Redis service and dependency checks on all three.
+        include:
+          - check: Backend on PostgreSQL 16 (SQLAlchemy 2.0.52)
+            database: postgres
+            sqlalchemy: "2.0.52"
+          - check: PostgreSQL 16 compatibility suite (SQLAlchemy 2.1.10)
+            database: postgres
+            sqlalchemy: "2.1.10"
+          - check: SQLite compatibility suite (SQLAlchemy 2.1.10)
+            database: sqlite
+            sqlalchemy: "2.1.10"
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     services:
@@ -88,11 +99,26 @@ jobs:
           python -m mypy app
           python -c "import sqlalchemy; assert sqlalchemy.__version__ == '${{ matrix.sqlalchemy }}'"
       - name: SQLite compatibility suite (locked line also runs in CI)
-        if: matrix.sqlalchemy == '2.1.10'
+        if: matrix.database == 'sqlite'
         run: env -u ODIRAG_TEST_POSTGRES_URL python -m pytest -q
 
       - name: Migration round trip on PostgreSQL
+        if: matrix.database == 'postgres'
         run: ../scripts/dev/pg_integration.sh migrations
 
       - name: Test suite on PostgreSQL
+        if: matrix.database == 'postgres'
         run: ../scripts/dev/pg_integration.sh tests
+
+  # Preserve the existing check name for branch rules. A skipped, cancelled
+  # or failed matrix must not leave a successful compatibility check.
+  compatibility:
+    name: Backend on PostgreSQL 16 (SQLAlchemy 2.1.10)
+    if: always()
+    needs: postgres
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Require all database checks
+        run: test "${{ needs.postgres.result }}" = success
