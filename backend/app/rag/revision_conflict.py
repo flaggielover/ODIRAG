@@ -456,16 +456,85 @@ def _query_name(text: str, title: str) -> str | None:
     return None
 
 
+_PUBLISHED_BEFORE_OR_AFTER = re.compile(r"^20\d{2}年?(?:以前|之前|以后|之后)发布的")
+
+
+def _display_name(hit: RetrievalHit) -> str:
+    """Read a heading for vetoes only. Never grant evidence or infer an issuer."""
+    raw = hit.title.strip()
+    # An edge annotation can disambiguate the displayed name, but the only
+    # key allowed to bind another notice remains the original metadata key.
+    refs = document_number_mentions(raw) if "号" in raw else []
+    if len(refs) == 1 and refs[0].key:
+        before, after = raw[: refs[0].start].strip(), raw[refs[0].end :].strip()
+        if not before and _TITLES.fullmatch(after):
+            raw = after
+        elif before and (before[-1], after) in (("（", "）"), ("(", ")")):
+            raw = before[:-1]
+    return "".join(raw.split()).strip("《》")
+
+
+def _number_subject(aspect: str) -> NumberMention | None:
+    """Require one full identifier at the subject boundary, before whitespace folding."""
+    if "《" in aspect or "号" not in aspect:
+        return None
+    text = _PUBLISHED_BEFORE_OR_AFTER.sub("", aspect.strip())
+    refs = document_number_mentions(text)
+    if len(refs) != 1 or not refs[0].key:
+        return None
+    ref = refs[0]
+    if text[: ref.start].strip() not in ("", "文件（", "文件(", "（", "("):
+        return None
+    return ref
+
+
+def direct_sources(aspect: str, hits: Sequence[RetrievalHit]) -> Sequence[RetrievalHit]:
+    """A document mentioned in the body cannot supply the numbered instrument's facts."""
+    if not (_AMOUNT.search(aspect) or _LIMIT.search(aspect)):
+        return hits
+    ref = _number_subject(aspect)
+    if ref:
+        return tuple(
+            h for h in hits if document_number_key(h.metadata.get("document_number")) == ref.key
+        )
+    # The normal subject pool may still contain other notices when the
+    # catalogue displays the policy name with its number attached.
+    text = "".join(aspect.split())
+    owners = [
+        h for h in hits if (title := _display_name(h)) and text.startswith((title, f"《{title}》"))
+    ]
+    if len({h.document_id for h in owners}) != 1:
+        return hits
+    first = owners[0]
+    if not document_number_key(first.metadata.get("document_number")):
+        return hits
+    if _display_name(first) == "".join(first.title.split()):
+        return hits
+    return tuple(h for h in hits if h.document_id == first.document_id)
+
+
+def _subject_name(
+    text: str, title: str, hit: RetrievalHit, ref: NumberMention | None
+) -> str | None:
+    if name := _query_name(text, title):
+        return name
+    if ref and ref.key == document_number_key(hit.metadata.get("document_number")):
+        return "".join(ref.raw.split())
+    return None
+
+
 def revised_fact(
     aspect: str, hits: Sequence[RetrievalHit], context: Sequence[RetrievalHit]
 ) -> bool:
     text = "".join(aspect.split())
+    ref = _number_subject(aspect)
     # An unresolved alias can leave the positive evidence pool empty. Diagnose
     # a real conflict before returning "missing", without promoting any of
     # those contextual hits into evidence for generation.
     for hit in hits or context:
-        title = "".join(hit.title.split()).strip("《》")
-        if not (name := _query_name(text, title)):
+        title = _display_name(hit)
+        name = _subject_name(text, title, hit, ref)
+        if not name or not title:
             continue
         if not hits and name == title:
             continue

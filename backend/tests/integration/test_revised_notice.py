@@ -520,6 +520,79 @@ async def test_number_only_notice_is_veto_evidence_only(
         (_RENT_TITLE, _NUMBER, date(2021, 5, 1), original),
         ("关于修订创业场租补贴的通知", None, issued, body),
     ]
+    await _index_rent(app, client, auth_headers, docs)
+    for question, old, veto in [
+        ("每户创业场租补贴标准是多少", "3600元", amount),
+        ("申请截止日期是哪天", "2024年3月31日", deadline),
+    ]:
+        response = await client.post(
+            "/api/chat", headers=auth_headers, json={"query": _RENT_TITLE + question + "？"}
+        )
+        response.raise_for_status()
+        answer = response.json()
+        trace = (
+            await client.get("/api/chat/traces/" + answer["trace_id"], headers=auth_headers)
+        ).json()
+        for key in ("bm25_results_json", "vector_results_json"):
+            assert {hit["document_id"] for hit in trace[key]} == {"rent-0", "rent-1"}
+        assert answer["refusal"] is veto, (question, answer)
+        if veto:
+            assert "conflicting_evidence" in answer["refusal_reasons"]
+            assert not answer["citations"] and old not in answer["answer"]
+        else:
+            assert old in answer["answer"]
+            assert {cite["document_id"] for cite in answer["citations"]} == {"rent-0"}
+
+
+@pytest.mark.parametrize("reference", [_NUMBER, f"《{_RENT_TITLE}》", "金人社〔2021〕36号"])
+@pytest.mark.parametrize(
+    "heading",
+    [
+        _RENT_TITLE,
+        f"《{_RENT_TITLE}》（{_NUMBER}）",
+        f"{_RENT_TITLE}（{_NUMBER}）",
+        f"{_NUMBER} 《{_RENT_TITLE}》",
+    ],
+)
+async def test_amendment_survives_display_and_number_lookup(
+    app, client, auth_headers, reference, heading
+):
+    original = "每户创业场租补贴标准为3600元。申请截止日期为2024年3月31日。"
+    docs = [
+        (heading, _NUMBER, date(2021, 5, 1), original),
+        (
+            "关于修订创业场租补贴的通知",
+            None,
+            date(2025, 1, 1),
+            reference + _PRICE_CHANGE + "，" + _DEADLINE_CHANGE + "。",
+        ),
+    ]
+    await _index_rent(app, client, auth_headers, docs)
+    for name, field, old in [
+        (_RENT_TITLE, "每户创业场租补贴标准是多少", "3600元"),
+        (_NUMBER, "每户创业场租补贴标准是多少", "3600元"),
+        (f"《{_RENT_TITLE}》（{_NUMBER}）", "每户创业场租补贴标准是多少", "3600元"),
+        (f"文件（{_NUMBER}）", "申请什么时候截止", "2024年3月31日"),
+    ]:
+        response = await client.post(
+            "/api/chat", headers=auth_headers, json={"query": name + field + "？"}
+        )
+        response.raise_for_status()
+        answer = response.json()
+        tr = (
+            await client.get("/api/chat/traces/" + answer["trace_id"], headers=auth_headers)
+        ).json()
+        for key in ("bm25_results_json", "vector_results_json"):
+            assert {item["document_id"] for item in tr[key]} == {"rent-0", "rent-1"}
+        if reference.startswith("金"):
+            assert not answer["refusal"] and old in answer["answer"]
+            assert {cite["document_id"] for cite in answer["citations"]} == {"rent-0"}
+        else:
+            assert answer["refusal"] and "conflicting_evidence" in answer["refusal_reasons"]
+            assert not answer["citations"] and old not in answer["answer"]
+
+
+async def _index_rent(app, client, auth_headers, docs):
     async with app.state.database.session_factory() as session:
         source = Source(
             source_key="rent",
@@ -544,24 +617,3 @@ async def test_number_only_notice_is_veto_evidence_only(
             (
                 await client.post(f"/api/documents/{doc.id}/reindex", headers=auth_headers)
             ).raise_for_status()
-    for question, old, veto in [
-        ("每户创业场租补贴标准是多少", "3600元", amount),
-        ("申请截止日期是哪天", "2024年3月31日", deadline),
-    ]:
-        response = await client.post(
-            "/api/chat", headers=auth_headers, json={"query": _RENT_TITLE + question + "？"}
-        )
-        response.raise_for_status()
-        answer = response.json()
-        trace = (
-            await client.get("/api/chat/traces/" + answer["trace_id"], headers=auth_headers)
-        ).json()
-        for key in ("bm25_results_json", "vector_results_json"):
-            assert {hit["document_id"] for hit in trace[key]} == {"rent-0", "rent-1"}
-        assert answer["refusal"] is veto, (question, answer)
-        if veto:
-            assert "conflicting_evidence" in answer["refusal_reasons"]
-            assert not answer["citations"] and old not in answer["answer"]
-        else:
-            assert old in answer["answer"]
-            assert {cite["document_id"] for cite in answer["citations"]} == {"rent-0"}

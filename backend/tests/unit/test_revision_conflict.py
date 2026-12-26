@@ -404,3 +404,96 @@ def test_revision_heading_needs_verified_number_and_respects_publication(metadat
         metadata={"publish_date": when},
     )
     assert revised_fact(_RENT + "每户创业场租补贴标准是多少", [source], [notice]) is expected
+
+
+@pytest.mark.parametrize(
+    "heading",
+    [
+        _RENT,
+        f"《{_RENT}》（{_IDENT}）",
+        f"{_RENT}(云人社【２０２１】３６号)",
+        f"{_IDENT} 《{_RENT}》",
+    ],
+)
+@pytest.mark.parametrize("reference", [_IDENT, f"《{_RENT}》"])
+@pytest.mark.parametrize(
+    "question", [_RENT, _IDENT, f"文件（{_IDENT}）", f"2024年以前发布的{_IDENT}"]
+)
+def test_issued_policy_identity_does_not_depend_on_display_format(heading, reference, question):
+    fact = RetrievalHit(
+        "c",
+        "a",
+        "每户创业场租补贴标准为3600元。申请截止日期为2024年3月31日。",
+        heading,
+        "",
+        1.0,
+        metadata={"document_number": _IDENT},
+    )
+    for change, field, other in [
+        (_COST, "每户创业场租补贴标准是多少", "申请什么时候截止"),
+        (_END, "申请什么时候截止", "每户创业场租补贴标准是多少"),
+    ]:
+        notice = RetrievalHit("n", "b", reference + change + "。", "调整通知", "", 1.0)
+        assert revised_fact(question + field, [fact], [fact, notice])
+        assert not revised_fact(question + other, [fact], [fact, notice])
+        assert not revised_fact(question + "调整前" + field, [fact], [notice])
+    assert fact.title == heading
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "金人社〔2021〕36号",
+        "东云人社〔2021〕36号",
+        "云人社〔2021〕3 6号",
+        "云人社〔2022〕36号",
+        f"《别市办法》（{_IDENT}）",
+        f"依据{_IDENT}制定的其他办法",
+        f"{_IDENT}和金人社〔2021〕36号",
+    ],
+)
+def test_number_alone_never_binds_a_different_subject(query):
+    fact = RetrievalHit(
+        "c",
+        "a",
+        "每户创业场租补贴标准为3600元。",
+        _RENT,
+        "",
+        1.0,
+        metadata={"document_number": _IDENT},
+    )
+    notice = RetrievalHit("n", "b", _IDENT + _COST, "调整通知", "", 1.0)
+    assert not revised_fact(query + "每户创业场租补贴标准是多少", [fact], [notice])
+
+
+def test_numbered_direct_sources_are_subsets_and_do_not_choose_a_display_variant():
+    from app.rag.revision_conflict import direct_sources
+
+    original = RetrievalHit(
+        "a",
+        "x",
+        "每户创业场租补贴标准为3600元。",
+        f"《{_RENT}》（{_IDENT}）",
+        "",
+        1.0,
+        metadata={"document_number": _IDENT},
+    )
+    other = RetrievalHit(
+        "b",
+        "y",
+        "每户创业场租补贴标准为5000元。",
+        _RENT,
+        "",
+        1.0,
+        metadata={"document_number": "云人社〔2022〕36号"},
+    )
+    notice = RetrievalHit("n", "u", _IDENT + _COST, "公告", "", 1.0)
+    pool = (original, other, notice)
+    field = "每户创业场租补贴标准是多少"
+    assert direct_sources(_IDENT + field, pool) == (original,)
+    assert direct_sources("文件（云人社【２０２１】３６号）" + field, pool) == (original,)
+    assert direct_sources(_IDENT + field, (notice,)) == ()
+    assert direct_sources(_RENT + field, pool) == pool
+    assert direct_sources(_RENT + field, (original, notice)) == (original,)
+    assert direct_sources(_IDENT + "涉及哪些文件", pool) == pool
+    assert direct_sources("依据" + _IDENT + "制定的其他办法" + field, pool) == pool
