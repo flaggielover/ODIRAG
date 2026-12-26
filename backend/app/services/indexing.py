@@ -13,6 +13,7 @@ from app.embedding import EmbeddingBatcher
 from app.errors import ConflictError, NotFoundError
 from app.models import Attachment, Chunk, DataLineage, Document
 from app.providers import ProviderResponseError
+from app.repositories.attachment_snapshot import snapshot
 from app.repositories.indexing import IndexRepository
 from app.vector_store import VectorPoint, VectorStore
 
@@ -28,6 +29,7 @@ class _SourceDraft:
     char_count: int
     attachment_id: int | None
     page_number: int | None
+    attachment_snapshot: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -178,19 +180,21 @@ class IndexingService:
 
     def _chunk(self, document: Document, draft: _SourceDraft) -> Chunk:
         digest = hashlib.sha256(draft.content.encode("utf-8")).hexdigest()
+        revision = f":{draft.attachment_snapshot}" if draft.attachment_snapshot else ""
         point_id = str(
             uuid.uuid5(
                 uuid.NAMESPACE_URL,
                 f"odirag:{document.document_id}:{document.version}:{draft.attachment_id}:"
                 f"{draft.page_number}:{draft.index}:{draft.section_path}:{draft.section_title}:"
                 f"{self.embedding_batcher.provider.provider_name}:"
-                f"{self.embedding_batcher.provider.model_name}:{self.embedding_version}:{digest}",
+                f"{self.embedding_batcher.provider.model_name}:{self.embedding_version}:{digest}{revision}",
             )
         )
         return Chunk(
             chunk_id=point_id,
             document_id=document.id,
             attachment_id=draft.attachment_id,
+            attachment_snapshot=draft.attachment_snapshot,
             chunk_index=draft.index,
             section_path=" > ".join(draft.section_path) or None,
             section_title=draft.section_title,
@@ -208,6 +212,7 @@ class IndexingService:
         drafts: list[_SourceDraft] = []
         self._append_drafts(drafts, self.chunker.chunk(document.content), None, None)
         for attachment in attachments:
+            revision = snapshot(attachment)
             pages = (attachment.parsed_text or "").split("\f")
             has_pages = len(pages) > 1 or attachment.page_count is not None
             for page_index, page in enumerate(pages, start=1):
@@ -217,6 +222,7 @@ class IndexingService:
                     page_drafts,
                     attachment,
                     page_index if has_pages else None,
+                    revision,
                 )
         return drafts
 
@@ -226,6 +232,7 @@ class IndexingService:
         drafts: list[ChunkDraft],
         attachment: Attachment | None,
         page_number: int | None,
+        revision: str | None = None,
     ) -> None:
         for draft in drafts:
             path = draft.section_path
@@ -242,6 +249,7 @@ class IndexingService:
                     char_count=draft.char_count,
                     attachment_id=attachment.id if attachment is not None else None,
                     page_number=page_number,
+                    attachment_snapshot=revision,
                 )
             )
 
@@ -250,6 +258,7 @@ class IndexingService:
             return True
         return any(
             existing.chunk_id != desired.chunk_id
+            or existing.attachment_snapshot != desired.attachment_snapshot
             or existing.embedding_model != desired.embedding_model
             or existing.embedding_version != desired.embedding_version
             for existing, desired in zip(existing_chunks, desired_chunks, strict=True)

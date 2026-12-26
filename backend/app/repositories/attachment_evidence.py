@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from app.models import Attachment, Chunk, Document, Source
+from app.repositories.attachment_snapshot import current_snapshots
 from app.retrieval.models import RetrievalHit
 
 
@@ -40,6 +41,7 @@ class AttachmentEvidence:
         }
         if not ids:
             return lexical, dense
+        parses = current_snapshots(ids)
         statement = (
             select(
                 Chunk.chunk_id,
@@ -53,9 +55,11 @@ class AttachmentEvidence:
             .select_from(Chunk)
             .join(Document, Document.id == Chunk.document_id)
             .join(Attachment, Attachment.id == Chunk.attachment_id)
+            .join(parses, parses.c.id == Attachment.id)
             .outerjoin(Source, Source.id == Document.source_id)
             .where(
                 Chunk.chunk_id.in_(ids),
+                Chunk.attachment_snapshot == parses.c.revision,
                 Chunk.vector_status == "indexed",
                 Attachment.document_id == Document.id,
                 Attachment.parse_status.in_(("parsed", "completed")),
