@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 
 from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
+from sqlalchemy.sql import ColumnElement
 
 from app.models import Chunk, Document, Source
 from app.rag.output_safety import inspect_model_output, is_safe_external_url
@@ -50,6 +51,16 @@ class Selection:
     authorized: bool
     same_generation: bool
     evidence_ok: bool
+
+
+@dataclass(frozen=True)
+class Dispatch:
+    """Observed channel arguments, independent citation rights and gate support."""
+
+    lexical_filters: dict[str, object]
+    vector_filters: dict[str, object]
+    citable: frozenset[str]
+    supported: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -186,7 +197,10 @@ def _snapshot(
             _usable(hit, dense=index == 1) for hit in lane
         ):
             return {}
-        if len({h.chunk_id for h in lane}) != len(lane):
+        ids = {h.chunk_id for h in lane}
+        if index == 2 and not ids <= by_chunk.keys():
+            return {}
+        if len(ids) != len(lane):
             return {}
         if {h.document_id for h in lane} != selection.owners | selection.notices:
             return {}
@@ -224,6 +238,37 @@ async def _reader(session: AsyncSession) -> AsyncIterator[AsyncSession]:
             yield reader
     else:
         raise ValueError("an isolated reader is required")
+
+
+def _references(window: Window) -> tuple[str, ...]:
+    names = [window.heading]
+    match = re.match(r"[一-鿿]{1,6}?市", window.heading)
+    if match and len(local := window.heading[match.end() :]) >= 6:
+        names.append(local)
+    return tuple(f"《{name}》" for name in names)
+
+
+def _catalogue(window: Window, selection: Selection) -> ColumnElement[bool]:
+    selected = or_(
+        Document.title == window.heading,
+        Document.document_id.in_(selection.owners | selection.notices),
+    )
+    if not window.first or not window.last:
+        return selected
+    # In this bounded experiment, even simultaneous loss in dispatch and
+    # retrieval must not hide a later explicit challenge. This predicate
+    # can only veto a preview. It never grants citation rights.
+    mentions = [
+        or_(Document.title.contains(name), Document.content.contains(name))
+        for name in _references(window)
+    ]
+    return or_(
+        selected,
+        and_(
+            or_(Document.publish_date > window.last, Document.publish_date.is_(None)),
+            or_(*mentions),
+        ),
+    )
 
 
 async def _read(
@@ -269,12 +314,7 @@ async def _read(
                 Chunk.page_number.is_(None),
             ),
         )
-        .where(
-            or_(
-                Document.title == window.heading,
-                Document.document_id.in_(selection.owners | selection.notices),
-            )
-        )
+        .where(_catalogue(window, selection))
         .limit(361)
     )
     async with _reader(session) as reader:
@@ -329,6 +369,18 @@ def _bound(fields: tuple[object, ...], row: _Current) -> bool:
     )
 
 
+def _notice(window: Window, row: _Current) -> bool:
+    return (
+        window.last is not None
+        and row.publish_date > window.last
+        and row.title != window.heading
+        and _city(window.heading, row.city)
+        and any(
+            token in row.title or token in row.body for token in _references(window)
+        )
+    )
+
+
 def _project(
     window: Window,
     selection: Selection,
@@ -337,6 +389,7 @@ def _project(
 ) -> Trial:
     owners: dict[str, FieldSource] = {}
     seen = set()
+    regions = set()
     if len(rows) > 360:
         return Trial()
     for row in rows:
@@ -351,12 +404,9 @@ def _project(
         ):
             return Trial()
         seen.add(row.chunk_id)
+        regions.add(row.region)
         if row.document_id in selection.notices:
-            if (
-                not window.last
-                or row.publish_date <= window.last
-                or row.title == window.heading
-            ):
+            if not _notice(window, row):
                 return Trial()
             continue
         if row.title != window.heading or not _city(row.title, row.city):
@@ -364,7 +414,7 @@ def _project(
         owners[row.document_id] = FieldSource(
             row.document_id, row.version, row.source_id, row.title, row.publish_date
         )
-    if seen != hits.keys() or owners.keys() != selection.owners:
+    if len(regions) != 1 or seen != hits.keys() or owners.keys() != selection.owners:
         return Trial()
     items = tuple(
         sorted(owners.values(), key=lambda c: (c.publish_date, c.document_id))
@@ -392,7 +442,7 @@ async def observe(
     vector: list[RetrievalHit],
     final: list[RetrievalHit],
 ) -> Trial:
-    """Observe an already screened test request. Read failures propagate."""
+    """Controlled fixtures only. For channel traces use observe_dispatch."""
     if session.dirty or session.deleted or session.new:
         return Trial()
     window = _parse(query)
@@ -402,4 +452,61 @@ async def observe(
     if not hits:
         return Trial()
     rows = await _read(session, window, selection, set(hits))
+    if not _in_scope(window, selection) or hits != _snapshot(
+        (lexical, vector, final), selection
+    ):
+        return Trial()
     return _project(window, selection, hits, rows)
+
+
+def _authorized(
+    selection: Selection, proof: Dispatch, final: list[RetrievalHit]
+) -> bool:
+    if (
+        type(proof) is not Dispatch
+        or type(selection.filters) is not dict
+        or type(selection.owners) is not frozenset
+        or type(selection.notices) is not frozenset
+    ):
+        return False
+    expected = {
+        **selection.filters,
+        "_publication_ids": selection.owners | selection.notices,
+    }
+    for actual in (proof.lexical_filters, proof.vector_filters):
+        if (
+            type(actual) is not dict
+            or type(actual.get("_publication_ids")) is not frozenset
+        ):
+            return False
+        if actual != expected:
+            return False
+    if type(proof.citable) is not frozenset or proof.citable != selection.owners:
+        return False
+    if (
+        type(proof.supported) is not tuple
+        or not 1 <= len(proof.supported) == len(final) <= 120
+    ):
+        return False
+    if not all(type(value) is str for value in proof.supported):
+        return False
+    return set(proof.supported) == {hit.chunk_id for hit in final}
+
+
+async def observe_dispatch(
+    session: AsyncSession,
+    query: str,
+    selection: Selection,
+    proof: Dispatch,
+    *,
+    lexical: list[RetrievalHit],
+    vector: list[RetrievalHit],
+    final: list[RetrievalHit],
+) -> Trial:
+    """Verify actual branch filters and the gate's chunk-level support."""
+    if not _authorized(selection, proof, final):
+        return Trial()
+    result = await observe(
+        session, query, selection, lexical=lexical, vector=vector, final=final
+    )
+    return result if _authorized(selection, proof, final) else Trial()

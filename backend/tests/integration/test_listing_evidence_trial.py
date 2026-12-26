@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
-from sqlalchemy import event, update
+from sqlalchemy import event, select, update
 
 from app.models import Chunk, Document, Source
 from app.retrieval.models import RetrievalHit
@@ -281,4 +281,189 @@ async def test_heading_jurisdiction_and_role_must_agree(tool, evidence):
     assert (
         await run(tool, session, wrong, hit, RANGE, lexical=rows, vector=rows, final=rows)
         == tool.Trial()
+    )
+
+
+async def test_final_chunk_needs_raw_provenance(tool, evidence):
+    session, _selection, hit = evidence
+    doc = await session.scalar(select(Document))
+    chunk = Chunk(
+        document_id=doc.id,
+        chunk_id="c-a-copy",
+        chunk_index=1,
+        content=hit.content,
+        content_hash=sha256(hit.content.encode()).hexdigest(),
+        vector_status="indexed",
+    )
+    session.add(chunk)
+    await session.flush()
+    second = replace(hit, chunk_id=chunk.chunk_id)
+    # A current neighbour with identical content is still not a retrieved chunk.
+    assert await run(tool, *evidence, final=[second]) == tool.Trial()
+    rows = [second, hit]
+    assert len((await run(tool, *evidence, vector=rows, final=rows)).sources) == 1
+    await session.execute(update(Chunk).where(Chunk.id == chunk.id).values(page_number=2))
+    assert await run(tool, *evidence, vector=rows, final=rows) == tool.Trial()
+
+
+@pytest.mark.parametrize("region", [None, "乙省"])
+async def test_one_city_cannot_mix_provinces(tool, evidence, region):
+    session, selection, hit = evidence
+    source = await session.get(Source, hit.metadata["source_id"])
+    await session.execute(update(Document).values(region="甲省"))
+    hit.metadata["region"] = "甲省"
+    doc = record("b", day=date(2023, 12, 31))
+    doc.region = region
+    other = await add(session, source, doc)
+    other.metadata["region"] = region
+    rows = [other, hit]
+    both = replace(selection, owners=frozenset({"a", "b"}))
+    assert (
+        await run(tool, session, both, hit, lexical=rows, vector=rows, final=rows) == tool.Trial()
+    )
+
+
+@pytest.mark.parametrize("kind", ["foreign", "unrelated", "omitted", "omitted-short"])
+async def test_notice_binding_and_omitted_later_records(tool, evidence, kind):
+    session, selection, hit = evidence
+    source = await session.get(Source, hit.metadata["source_id"])
+    heading = {
+        "unrelated": "兰津市引水工程管理办法",
+        "omitted-short": TITLE.removeprefix("兰津市"),
+    }.get(kind, TITLE)
+    doc = record("n", "情况说明", date(2024, 3, 20), f"《{heading}》标准已改为5200元。")
+    if kind == "foreign":
+        doc.city = "异地市"
+    note = await add(session, source, doc)
+    rows = [hit, note]
+    both = replace(selection, notices=frozenset({"n"}), filters={})
+    if kind.startswith("omitted"):
+        complete = await run(tool, session, both, hit, RANGE, lexical=rows, vector=rows, final=rows)
+        assert [s.document_id for s in complete.sources] == ["a"]
+        # Even coordinated omissions in the dispatch and all lanes must fail.
+        rows = [hit]
+        both = replace(selection, filters={**selection.filters, "publish_date_gte": "2022-01-01"})
+    assert (
+        await run(tool, session, both, hit, RANGE, lexical=rows, vector=rows, final=rows)
+        == tool.Trial()
+    )
+
+
+async def test_changed_snapshot_after_read_fails_closed(tool, evidence, monkeypatch):
+    session, selection, _hit = evidence
+    read = tool._read
+
+    async def change(*args):
+        rows = await read(*args)
+        selection.filters.clear()
+        return rows
+
+    monkeypatch.setattr(tool, "_read", change)
+    assert await run(tool, *evidence) == tool.Trial()
+    assert not session.in_transaction()
+
+
+async def test_actual_dispatch_cannot_infer_authority_from_returned_ids(
+    tool, evidence, monkeypatch
+):
+    session, selection, hit = evidence
+    source = await session.get(Source, hit.metadata["source_id"])
+    other = record("b", day=date(2023, 1, 1))
+    other.version = 3
+    additional = await add(session, source, other)
+    both = replace(selection, owners=frozenset({"a", "b"}))
+    filters = {**both.filters, "_publication_ids": both.owners}
+    proof = tool.Dispatch(filters.copy(), filters.copy(), both.owners, ("c-b", "c-a"))
+    lanes = {"lexical": [hit, additional], "vector": [additional, hit], "final": [hit, additional]}
+
+    async def check(receipt):
+        return await tool.observe_dispatch(session, QUERY, both, receipt, **lanes)
+
+    result = await check(proof)
+    assert [(s.document_id, s.version) for s in result.sources] == [("a", 1), ("b", 3)]
+    read = AsyncMock(wraps=tool._read)
+    monkeypatch.setattr(tool, "_read", read)
+    assert await check(None) == tool.Trial()
+    for key in ("lexical_filters", "vector_filters"):
+        for edited in (
+            both.filters,
+            {**filters, "publish_date_lte": "2023-12-30"},
+            {**filters, "_publication_ids": frozenset({"a"})},
+            {**filters, "_publication_ids": set(both.owners)},
+            {**filters, "offset": 1},
+        ):
+            assert await check(replace(proof, **{key: edited})) == tool.Trial()
+    for allowed in ({"a"}, {"a", "b", "n"}, set()):
+        assert await check(replace(proof, citable=frozenset(allowed))) == tool.Trial()
+    for supported in ((), ("c-a",), ("c-a", "c-a"), ("c-b", "c-x"), ("c-a", "c-b", "extra")):
+        assert await check(replace(proof, supported=supported)) == tool.Trial()
+    read.assert_not_awaited()
+    lanes["vector"].pop()
+    assert await check(proof) == tool.Trial()
+    read.assert_not_awaited()
+
+
+async def test_dispatch_notice_is_required_but_never_citable(tool, evidence, monkeypatch):
+    session, selection, hit = evidence
+    source = await session.get(Source, hit.metadata["source_id"])
+    note = await add(
+        session, source, record("n", "通知", date(2024, 1, 1), f"《{TITLE}》调整为5200元。")
+    )
+    both = replace(selection, notices=frozenset({"n"}), filters={})
+    channels = {"_publication_ids": both.owners | both.notices}
+    proof = tool.Dispatch(channels.copy(), channels.copy(), both.owners, ("c-a", "c-n"))
+    rows = [note, hit]
+
+    async def check(receipt):
+        return await tool.observe_dispatch(
+            session, RANGE, both, receipt, lexical=rows, vector=rows[::-1], final=rows
+        )
+
+    assert [s.document_id for s in (await check(proof)).sources] == ["a"]
+    assert await check(replace(proof, citable=both.owners | both.notices)) == tool.Trial()
+    assert await check(replace(proof, supported=("c-a",))) == tool.Trial()
+    read = tool._read
+
+    async def change(*args):
+        result = await read(*args)
+        proof.vector_filters.clear()
+        return result
+
+    monkeypatch.setattr(tool, "_read", change)
+    assert await check(proof) == tool.Trial()
+
+
+async def test_repeated_pages_cannot_cover_another_owner(tool, evidence):
+    session, selection, hit = evidence
+    source = await session.get(Source, hit.metadata["source_id"])
+    other = await add(session, source, record("b", day=date(2023, 1, 1)))
+    doc = await session.scalar(select(Document).where(Document.document_id == "a"))
+    pages = []
+    for number in (1, 2):
+        key = f"page-{number}"
+        session.add(
+            Chunk(
+                document_id=doc.id,
+                chunk_id=key,
+                chunk_index=number,
+                page_number=number,
+                content=hit.content,
+                content_hash=sha256(hit.content.encode()).hexdigest(),
+                vector_status="indexed",
+            )
+        )
+        # Even stripping the page markers from all three copies cannot authorise these.
+        pages.append(replace(hit, chunk_id=key))
+    await session.flush()
+    both = replace(selection, owners=frozenset({"a", "b"}))
+    rows = [hit, other]
+    for final in (pages, pages + rows):
+        raw = pages + rows
+        assert (
+            await run(tool, session, both, hit, lexical=raw, vector=raw[::-1], final=final)
+            == tool.Trial()
+        )
+    assert (
+        len((await run(tool, session, both, hit, lexical=rows, vector=rows, final=rows)).sources)
+        == 2
     )
