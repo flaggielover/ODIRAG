@@ -1284,9 +1284,13 @@ def _distinct_event(event: _NamedEvent, city: str, local: str) -> bool:
             and not _INTRO.match(event.city)
             and not event.city.startswith(("上述", "该", "本", "所在", "我", "全"))
         )
+    return _distinct_policy(event.policy, local)
+
+
+def _distinct_policy(policy: str, local: str) -> bool:
     # Ignore the instrument type, but retain any possible overlap in its
     # subject. Even a shared two-character term leaves the binding unresolved.
-    return set(pairwise(local[:-2])).isdisjoint(pairwise(event.policy[:-2]))
+    return set(pairwise(local[:-2])).isdisjoint(pairwise(policy[:-2]))
 
 
 def _plain_clarification(
@@ -1339,15 +1343,17 @@ _DENIED_SUBSTITUTION = re.compile(rf"{_DIRECT_SUBSTITUTION.pattern}的{_RETRACTI
 
 def _retracted_substitution(fact: RetrievalHit, body: str) -> bool:
     change = _DENIED_SUBSTITUTION.fullmatch(body)
-    if not change:
-        return False
+    return bool(change and _matching_substitution(fact, change))
+
+
+def _matching_substitution(fact: RetrievalHit, change: re.Match[str]) -> bool:
     prior = change["label"] + "为" + change["old"]
     if prior not in re.split(r"[。；;！？]", "".join(fact.content.split())):
         return False
     money = bool(_MONEY.fullmatch(change["old"]))
     if not money and not (_iso(change["old"]) and _iso(change["new"])):
         return False
-    proposal = body[: change.end("new")]
+    proposal = change[0][: change.end("new")]
     return any(
         _replaces_value(update, original, fact.title)
         for update in _claims([proposal], money)
@@ -1451,6 +1457,79 @@ def _inherited_retractions(
     return denied
 
 
+def _paired_field(fact: RetrievalHit, part: str, local: str) -> bool:
+    """The neighboring statement must be a verified non-commencement field."""
+    mention = _TITLES.match(part)
+    if not mention or not re.fullmatch(r"[一-鿿]{4,}(?:办法|规定|细则|条例)", mention[1]):
+        return False
+    body = part[mention.end() :]
+    change = _DIRECT_SUBSTITUTION.fullmatch(body)
+    if not change or _UNASSERTED.search(body) or _OTHER_EVENT.search(body):
+        return False
+    if _AMOUNT.search(change["label"]):
+        if not all(_MONEY.fullmatch(change[key]) for key in ("old", "new")):
+            return False
+    elif not (
+        _APPLICATION_END.search(change["label"]) and _iso(change["old"]) and _iso(change["new"])
+    ):
+        return False
+    if mention[1] == local:
+        return _matching_substitution(fact, change)
+    # Identify the peer's field, never verify its values using this original.
+    return not _CITY.search(mention[1]) and _distinct_policy(mention[1], local)
+
+
+def _paired_start_denial(
+    fact: RetrievalHit, hit: RetrievalHit, context: Sequence[RetrievalHit], city: str, local: str
+) -> bool:
+    """Verify two whole statements, never dismiss an entire multi-field request."""
+    owner = f"《{local}》"
+    if hit.metadata.get("city") != city or not _plain_clarification(fact, hit, context):
+        return False
+    if any(k in hit.metadata for k in ("target_document_number", "target_document_version")):
+        return False
+    if _local_reference(fact, hit, context, denial=True) != owner:
+        return False
+    if any(re.search(r"(?<=\d)\s+(?=\d)", h.content) for h in (fact, hit)):
+        return False
+    parts = re.split("[。；;]", "".join(hit.content.split()).removesuffix("。"))
+    if len(parts) != 2:
+        return False
+    if parts[0].startswith(owner) and (body := _local_field_clause(local, parts[1])) != parts[1]:
+        parts[1] = owner + body
+    for index, part in enumerate(parts):
+        if part.startswith(owner) and (event := _named_event(part)) and event.denied:
+            return _paired_field(fact, parts[1 - index], local)
+    return False
+
+
+def _start_only_context(
+    text: str, hits: Sequence[RetrievalHit], context: Sequence[RetrievalHit]
+) -> Sequence[RetrievalHit]:
+    # Only a single, explicitly named start question can set aside the
+    # pair. The change remains live for every other field and follow-up.
+    if len(hits) != 1 or len(context) < 2:
+        return context
+    fact = hits[0]
+    split = _LOCAL_TITLE.fullmatch(fact.title)
+    if not split or fact.metadata.get("city") != split[1]:
+        return context
+    query = _PUBLISHED_BEFORE_OR_AFTER.sub("", _REQUEST.sub("", text)).rstrip("？?")
+    name = f"《{fact.title}》"
+    if not query.startswith(name) or not _BARE_START.fullmatch(_bare_predicate(query[len(name) :])):
+        return context
+    if not policy_timing(fact).supported:
+        return context
+    counts = Counter(h.document_id for h in context)
+    return [
+        h
+        for h in context
+        if h.document_id == fact.document_id
+        or counts[h.document_id] != 1
+        or not _paired_start_denial(fact, h, context, split[1], split[2])
+    ]
+
+
 def commencement_evidence(
     aspect: str, hits: Sequence[RetrievalHit], context: Sequence[RetrievalHit]
 ) -> tuple[Sequence[RetrievalHit], Sequence[RetrievalHit]]:
@@ -1463,6 +1542,7 @@ def commencement_evidence(
     if not title:
         return hits, context
     text = "".join(aspect.split())
+    context = _start_only_context(text, hits, context)
     if _subject_name(text, title, fact, _number_subject(aspect)):
         denied = _denied_documents(fact, title, context)
     else:
@@ -2133,6 +2213,7 @@ def revised_fact(
     aspect: str, hits: Sequence[RetrievalHit], context: Sequence[RetrievalHit]
 ) -> bool:
     text = "".join(aspect.split())
+    context = _start_only_context(text, hits, context)
     if any(_followup_veto(request, hits, context) for request in _field_requests(text)):
         return True
     ref = _number_subject(aspect)
