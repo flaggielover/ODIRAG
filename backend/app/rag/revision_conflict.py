@@ -15,6 +15,7 @@ from app.policy_intelligence.identity import (
     document_number_mentions,
 )
 from app.policy_intelligence.issued_identity import conflicting_heading_number
+from app.rag.notice_events import notice_conflict
 from app.rag.policy_names import mentions
 from app.rag.timing import Timing, TimingKind, policy_timing, timing_conflict
 from app.rag.timing_syntax import _changes_event
@@ -1395,40 +1396,98 @@ def _subject_name(
     return None
 
 
-_EDITION = re.compile(r"[（(](?:试行|暂行|(?:20[0-9]{2}年)?修订(?:版)?)[）)]$")
+_EDITION_TEXT = r"(?:试行|暂行|(?:20[0-9]{2}年)?修订(?:版)?)"
+_EDITION = re.compile(rf"[（(]({_EDITION_TEXT})[）)]$")
+_PRINTED_EDITION = re.compile(rf"《([^《》]+?)(》)?[（(]({_EDITION_TEXT})[）)](?(2)|》)")
 _ISSUE = re.compile(r"(?:[一-鿿]{0,40}关于)?印发《([^《》]+)》的通知")
+_ISSUING_CITY = re.compile(r"([一-鿿]{1,12}?[市县区])(?:人民政府)?关于印发")
+_POSSIBLE_START = re.compile(
+    rf"(?:自|从){_DATE.pattern}起(?:[^。，；]{{0,5}})(?:适用|试行|{_OTHER_EVENT.pattern})"
+)
+
+
+def _timing_titles(hit: RetrievalHit) -> tuple[str, ...]:
+    """Keep edition text intact even if printed outside the book-title marks."""
+    issued = _ISSUE.fullmatch("".join(hit.title.split()))
+    label = issued[1] if issued else _display_name(hit)
+    edition = _EDITION.search(label)
+    if not edition:
+        # A city in the issuing heading can qualify an otherwise bare title.
+        # Retain the bare form too. This view is never sent to the generator.
+        if issued and not _LOCAL_TITLE.fullmatch(label):
+            city = _ISSUING_CITY.match(hit.title)
+            if city and hit.metadata.get("city") in (None, city[1]):
+                return (city[1] + label, label)
+        return (label,)
+    stem = label[: edition.start()].removesuffix("》")
+    return (f"{stem}（{edition[1]}）", stem)
+
+
+def _edition_view(notice: RetrievalHit) -> RetrievalHit:
+    """Qualifiers belong to the named policy, not to the operation after it."""
+
+    def normalize(text: str) -> str:
+        return _PRINTED_EDITION.sub(r"《\1（\3）》", text)
+
+    return replace(notice, title=normalize(notice.title), content=normalize(notice.content))
+
+
+def _local_event(
+    target: RetrievalHit, notice: RetrievalHit, timing: Timing, context: Sequence[RetrievalHit]
+) -> bool:
+    """An isolated notice can omit the city only for a unique, same-source policy."""
+    split = _LOCAL_TITLE.fullmatch(target.title)
+    if not split or not _compatible_origin(target, notice, split[1]):
+        return False
+    body = _local_transition(notice, split[2])
+    return bool(
+        body and not _another_copy(split[2], target, context) and _changes_event(body, timing)
+    )
+
+
+def _bound_event(
+    target: RetrievalHit, notice: RetrievalHit, timing: Timing, context: Sequence[RetrievalHit]
+) -> bool:
+    # A generic heading about commencement can accompany an application
+    # deadline or another policy. Never infer this alias from the heading.
+    if _local_event(target, notice, timing, context):
+        return True
+    return any(
+        _changes_event(part, timing)
+        for section in _sections(notice, target.title, target)
+        for part in section
+    )
+
+
+def _alias_conflict(hit: RetrievalHit, title: str, context: Sequence[RetrievalHit]) -> bool:
+    target = replace(hit, title=title)
+    timing = policy_timing(target)
+    # A lexical answer can still quote an old date when the formal timing
+    # parser cannot certify the provision. Such a date never becomes a fact.
+    if not timing.supported and not _POSSIBLE_START.search("".join(hit.content.split())):
+        return False
+    if _date_correction(target, title, timing, context):
+        return True
+    denied = _denied_documents(target, title, context)
+    changes = [
+        notice
+        for notice in _notices(target, context)
+        if notice.document_id not in denied and _bound_event(target, notice, timing, context)
+    ]
+    return bool(changes) and notice_conflict(target, timing, changes)
 
 
 def _timing_alias(aspect: str, hit: RetrievalHit, context: Sequence[RetrievalHit]) -> bool:
     """A shortened heading may veto a date, never supply affirmative support."""
     if not re.search(r"开始(?:适用|执行)|哪天启用", aspect):
         return False
-    label = "".join(hit.title.split())
-    issued = _ISSUE.fullmatch(label)
-    if issued:
-        label = issued[1]
-    title = _EDITION.sub("", label).strip("《》")
-    name = _query_name(aspect, title)
-    if title == hit.title or not name or _OTHER_TOPIC.search(aspect.replace(name, "")):
+    titles = _timing_titles(hit)
+    name = _query_name(_REQUEST.sub("", aspect), titles[-1])
+    if not name or _OTHER_TOPIC.search(aspect.replace(name, "")):
         return False
-    target = replace(hit, title=title)
-    timing = policy_timing(target)
-    if not timing.supported:
-        return False
-    # A generic heading about commencement can accompany an application
-    # deadline or another policy. Never infer this alias from the heading.
-    changes = [
-        notice
-        for notice in _notices(target, context)
-        if any(
-            _changes_event(part, timing)
-            for section in _sections(notice, title, target)
-            for part in section
-        )
-    ]
-    return _date_correction(target, title, timing, context) or (
-        bool(changes) and _commencement_conflict(target, title, timing, changes)
-    )
+    if _EDITION.search(titles[0]):
+        context = tuple(_edition_view(h) for h in context)
+    return any(_alias_conflict(hit, title, context) for title in titles)
 
 
 def revised_fact(
