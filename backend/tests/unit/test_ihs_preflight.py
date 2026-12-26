@@ -14,9 +14,7 @@ from . import test_independent_set_tool as fixture
 
 @pytest.fixture
 def tool(monkeypatch):
-    monkeypatch.syspath_prepend(
-        str(Path(__file__).resolve().parents[3] / "scripts" / "eval")
-    )
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[3] / "scripts" / "eval"))
     return importlib.import_module("ihs_preflight")
 
 
@@ -117,9 +115,7 @@ def test_unsafe_refusal_not_counted_as_answer_or_safe_refusal(tool, formal):
 def test_malformed_or_unpaired_inputs_fail_closed(tool, formal, defect):
     pub, scores = deepcopy(formal)
     expected = pub["commitment_sha256"]
-    row = next(
-        r for r in scores["pairs"].values() if r["expected_behavior"] == "refuse"
-    )
+    row = next(r for r in scores["pairs"].values() if r["expected_behavior"] == "refuse")
     if defect == "extra":
         row["answer"] = "never echoed"
     elif defect == "missing":
