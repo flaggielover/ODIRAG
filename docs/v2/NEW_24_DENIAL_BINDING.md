@@ -29,3 +29,17 @@ SQLite 复跑 13 份测试文件，1,785 通过，1 项 PostgreSQL 锁等待测�
 ```bash
 python -m pytest -q tests/{unit/test_revision_conflict,unit/test_notice_ownership,unit/test_evidence_sufficiency,unit/test_timing_relations,integration/test_timing_contract_matrix,integration/test_revised_notice,integration/test_notice_denial,integration/test_bm25_rebuild_path,unit/test_bm25_postings,unit/test_attachment_evidence_guard,integration/test_attachment_read_lifetime,integration/test_attachment_snapshot,integration/test_attachment_evidence}.py
 ```
+
+## 可选的离线重载核验
+
+以 `20502ee` 为基线，Codex 新增 `backend/app/experiments/bm25_verified_reload.py`、专用集成测试和本节。Claude 待复核。仅测试显式调用，未注册到应用启动或重载路径。
+
+`verified_reload` 先在字节和分段数预算内读取文件，拒绝重复键与缺少第 2 版清单的旧格式。使用传入的可信 `BM25RebuildService` 执行一次数据库重建。按顺序比较每个分段的文档身份、来源、版本、标题、正文、全部元数据及 JSON 类型，再核对清单、嵌入空间和分段配置。把同一批字节交给标准加载器，在进程私有的临时目录内复核其输出、内容指纹和检索指纹。任一比较失败即抛出异常。唯一可返回的对象是数据库重建结果。旧格式仍可直接加载，但无法据此授予完整性证明。
+
+**比较范围**限于快照实际记录的字段。原始整份文件不在快照中。若仅库内整文变化而未更新分段或版本，分段和检索指纹可能仍与快照一致。此时只使用数据库重建时的完整性判断，不继承先前的证明。该情况单独测试，仍触发冲突拒答。不会修复上游漏重建、非同步更新或跨进程切换。重建中断或数据库失败不得退回未验证的快照。
+
+重载后复跑上述 24 组六问。每题的问法、答案全文、拒答原因和两路文档身份记录与刚重建的 144 条记录逐字节相同，78 次冲突拒答和 66 次原日引用。直接调用 `BM25Index.load` 仍按原测试保守拒答。明确禁止把这一结果外推为默认启动时的表现。
+
+SQLite 本地微测使用 100 个单段合成文档、70,433 字节快照，每种路径各执行 5 次。计时包括调用到返回，排除数据准备与初次写入。常规加载中位 5.833 ms，数据库重建 14.692 ms，重建并核验 47.825 ms。前者不读数据库，后两者各读一次。仅记录一次机器上的观测，不是性能门槛或生产容量结论。字节和分段预算限制快照输入，不能限制数据库原有重建的内存开销。超时只阻止接收迟到结果，不能保证立即停下已经开始的同步工作。核验读取 BM25Index 的内部文档列表，后续索引实现变更需要同步复核。
+
+在 backend 目录运行 `python -m pytest -q -s tests/integration/test_verified_bm25_reload.py` 复跑一致性、数据库变化、伪造、超时及成本检查。
