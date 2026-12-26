@@ -833,7 +833,11 @@ def _query_name(text: str, title: str) -> str | None:
     if local == title or len(local) < 6:
         return None
     prefix, found, _ = text.partition(local)
-    if found and (not prefix or prefix.endswith(("《", "，", ",", "发布的"))):
+    # A collective scope can name several local policies. It can trigger
+    # a check for each hit, but the notice still has to identify that hit.
+    scope = _PUBLISHED_BEFORE_OR_AFTER.sub("", _REQUEST.sub("", prefix))
+    collective = scope in ("各地", "各市", "各省", "各县")
+    if found and (not prefix or collective or prefix.endswith(("《", "，", ",", "发布的"))):
         return local
     return None
 

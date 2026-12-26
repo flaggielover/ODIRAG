@@ -732,3 +732,31 @@ def test_detached_article_cannot_constrain_a_different_instrument(suffix):
 
     hit = RetrievalHit("c", "a", "每户创业补贴标准为3600元。", "创业办法", "", 1.0)
     assert provision_evidence("依据" + _IDENT + "第三条，" + suffix, (hit,)) == (hit,)
+
+
+@pytest.mark.parametrize("region", ["各地", "各市", "各省", "各县"])
+@pytest.mark.parametrize("boundary", ["", "2024以前发布的", "2024年以前发布的"])
+@pytest.mark.parametrize(
+    "field,change",
+    [
+        ("从什么时候开始适用", "施行日期推迟至2026年9月1日"),
+        ("每艘补助标准是多少", AMOUNT),
+        ("申请截止日期是哪天", DEADLINE),
+    ],
+)
+def test_collective_query_checks_each_local_notice(region, boundary, field, change):
+    local = TITLE.removeprefix("甲市")
+    fact = RetrievalHit(
+        "t",
+        "d",
+        "每艘补助标准为5万元。申请截止日期为2024年3月31日。本办法自2024年1月1日起施行。",
+        TITLE,
+        "",
+        1.0,
+    )
+    notice = RetrievalHit("n", "u", f"《{TITLE}》{change}。", "调整通知", "", 1.0)
+    other = RetrievalHit("x", "v", f"《乙市{local}》{change}。", "调整通知", "", 1.0)
+    query = f"{boundary}{region}{local}{field}？"
+    assert not revised_fact(query, [fact], [fact, other])
+    assert not revised_fact(f"乙市{local}{field}？", [fact], [fact, notice])
+    assert revised_fact(query, [fact], [fact, other, notice])
