@@ -117,27 +117,27 @@ def run(seed, width, incomplete, unit):
         if (result.proven_optimal and not match) or result.cost < target[0]:
             raise AssertionError(("invalid optimum", limit))
         budgets.append(
-            dict(
-                limit=limit,
-                nodes=result.nodes,
-                proven=result.proven_optimal,
-                cost=result.cost,
-                selected=selected,
-            )
+            {
+                "limit": limit,
+                "nodes": result.nodes,
+                "proven": result.proven_optimal,
+                "cost": result.cost,
+                "selected": selected,
+            }
         )
-    return dict(
-        case=[seed, width, incomplete, unit],
-        groups=groups,
-        mandatory=mandatory,
-        prices=prices,
-        optimum=target,
-        budgets=budgets,
-    )
+    return {
+        "case": [seed, width, incomplete, unit],
+        "groups": groups,
+        "mandatory": mandatory,
+        "prices": prices,
+        "optimum": target,
+        "budgets": budgets,
+    }
 
 
 if __name__ == "__main__":
     import z3
 
-    print(json.dumps(dict(z3=z3.get_version_string(), budgets=BUDGETS)))
+    print(json.dumps({"z3": z3.get_version_string(), "budgets": BUDGETS}))
     for case in CASES:
         print(json.dumps(run(*case), sort_keys=True), flush=True)
