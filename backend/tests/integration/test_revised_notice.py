@@ -407,3 +407,86 @@ async def test_multi_field_amendments(app, client, auth_headers, title, change, 
         else:
             assert old in a["answer"]
             assert any(old in cite["quote"] for cite in a["citations"])
+
+
+_DATE_TITLE = "南桥市渔港更新补助办法"
+_NAME = f"《{_DATE_TITLE}》"
+_OLD, _NEW = "2024年1月1日", "2024年7月1日"
+_REPLACE = f"{_NAME}第十条中的“{_OLD}”更正为“{_NEW}”。"
+_DENY = f"{_NAME}施行日期调整为{_NEW}的说法不属实。"
+_IMPLICIT = ("从什么时候开始适用", "哪天启用", "现在开始执行了吗")
+_ALL_DATES = ("何时实施", "什么时候生效", "施行日期是哪天", *_IMPLICIT)
+
+
+@pytest.mark.parametrize(
+    "event,notices,veto,questions",
+    [
+        ("施行", [_REPLACE], True, _ALL_DATES),
+        ("实施", [_REPLACE, f"{_NAME}申请截止日期延期至2024年9月1日。"], True, _ALL_DATES),
+        ("执行", [_REPLACE, _DENY], True, _ALL_DATES),
+        ("生效", [_DENY, _REPLACE], True, _ALL_DATES),
+        ("施行", [_REPLACE.replace("第十条", "第九条")], False, _ALL_DATES),
+        ("施行", [_REPLACE.replace(_OLD, "2024年2月1日")], False, _ALL_DATES),
+        ("实施", [f"{_NAME}第十条申请截止日期由{_OLD}更正为{_NEW}。"], False, _ALL_DATES),
+        ("生效", [f"{_NAME}支持的建设项目延期至{_NEW}开工。"], False, _ALL_DATES),
+        ("执行", [_REPLACE.replace(_DATE_TITLE, "东岛市渔港更新补助办法")], False, _ALL_DATES),
+        # The pre-existing explicit timing gate runs before the additional veto.
+        # Its historical refusals for denials are tracked in NEW_24_25_REVISION_GATE.
+        ("施行", [_DENY], False, _IMPLICIT),
+        ("实施", [f"{_NAME}实施日期将延期至{_NEW}，以上消息系误传。"], False, _IMPLICIT),
+        ("生效", [f"关于将{_NAME}生效日期调整为{_NEW}的申请未获批准。"], False, _IMPLICIT),
+        ("施行", [f"决定不调整{_NAME}施行日期。"], False, _IMPLICIT),
+    ],
+)
+async def test_date_substitution_and_controls(
+    event, notices, veto, questions, app, client, auth_headers
+):
+    docs = [(_DATE_TITLE, f"第十条 本办法自{_OLD}起{event}。")]
+    docs.extend((f"情况说明（{i}）", body) for i, body in enumerate(notices))
+    async with app.state.database.session_factory() as session:
+        source = Source(
+            source_key="dates",
+            name="市政府",
+            domain="example.gov",
+            homepage_url="https://example.gov",
+            official_status="official",
+        )
+        for i, (title, body) in enumerate(docs):
+            doc = Document(
+                document_id=f"date-{i}",
+                title=title,
+                source=source,
+                content=body,
+                source_url=f"https://example.gov/{i}",
+                publish_date=date(2023, 12, 1) if not i else date(2024, i, 2),
+                final_status="approved",
+            )
+            session.add(doc)
+            await session.commit()
+            (
+                await client.post(f"/api/documents/{doc.id}/reindex", headers=auth_headers)
+            ).raise_for_status()
+    for suffix in questions:
+        response = await client.post(
+            "/api/chat", headers=auth_headers, json={"query": _DATE_TITLE + suffix + "？"}
+        )
+        response.raise_for_status()
+        answer = response.json()
+        trace = (
+            await client.get("/api/chat/traces/" + answer["trace_id"], headers=auth_headers)
+        ).json()
+        for key in ("bm25_results_json", "vector_results_json"):
+            assert {hit["document_id"] for hit in trace[key]} == {
+                f"date-{i}" for i in range(len(docs))
+            }
+        assert answer["refusal"] is veto, (suffix, answer)
+        if veto:
+            assert "conflicting_evidence" in answer["refusal_reasons"]
+            assert (
+                not answer["citations"]
+                and _OLD not in answer["answer"]
+                and _NEW not in answer["answer"]
+            )
+        else:
+            assert _OLD in answer["answer"]
+            assert any(_OLD in cite["quote"] for cite in answer["citations"])

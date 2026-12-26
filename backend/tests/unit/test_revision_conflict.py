@@ -269,3 +269,60 @@ def test_statistics_and_process_dates_are_not_application_deadlines(statement, v
     source = RetrievalHit("c", "d", "申请截止日期为2024年3月31日。", TITLE, "", 1.0)
     notice = RetrievalHit("n", "u", f"《{TITLE}》{statement}", "情况说明", "", 1.0)
     assert revised_fact(TITLE + "申请截止日是哪天", [source], [notice]) is veto
+
+
+_CORRECTION = "第十条中的“2024年1月1日”更正为“2024年7月1日”"
+
+
+@pytest.mark.parametrize(
+    "notice_title,body,veto",
+    [
+        ("更正公告", f"《{TITLE}》{_CORRECTION}。", True),
+        ("更正公告", f"现将《{TITLE}》{_CORRECTION}。", True),
+        ("情况说明", f"《{TITLE}》{_CORRECTION}，其他条款不变。", True),
+        (f"关于更正《{TITLE}》的公告", _CORRECTION + "。", True),
+        ("更正公告", f"《{TITLE}》第十条中“2024-01-01”修改为“2024-09-01”。", True),
+        ("更正公告", f"《乙市渔船更新办法》{_CORRECTION}。", False),
+        ("更正公告", f"《{TITLE}》第九条中的“2024年1月1日”更正为“2024年7月1日”。", False),
+        ("更正公告", f"《{TITLE}》第十条中的“2024年2月1日”更正为“2024年7月1日”。", False),
+        ("更正公告", f"《{TITLE}》第十条中的“2024年1月1日”更正为“2024年1月1日”。", False),
+        ("更正公告", f"《{TITLE}》第十条申请截止日由2024年1月1日更正为2024年7月1日。", False),
+        ("情况说明", f"拟将《{TITLE}》{_CORRECTION}。", False),
+        ("情况说明", f"《{TITLE}》{_CORRECTION}的说法不实。", False),
+        ("情况说明", f"《{TITLE}》{_CORRECTION}，这一消息不实。", False),
+    ],
+)
+def test_commencement_substitution_requires_original_anchor(notice_title, body, veto):
+    source = RetrievalHit(
+        "c",
+        "d",
+        "第九条 申请日期为2024年1月1日。第十条 本办法自2024年1月1日起施行。",
+        TITLE,
+        "",
+        1.0,
+    )
+    notice = RetrievalHit("n", "u", body, notice_title, "", 1.0)
+    assert revised_fact(TITLE + "哪天启用", [source], [notice]) is veto
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    "denial",
+    [
+        f"《{TITLE}》施行日期调整为2024年7月1日的说法不属实。",
+        f"《{TITLE}》实施日期将延期至2024年7月1日，以上消息系误传。",
+        f"关于将《{TITLE}》生效日期调整为2024年7月1日的申请未获批准。",
+        f"决定不调整《{TITLE}》施行日期。",
+    ],
+)
+def test_disputed_one_change_cannot_reinstate_an_older_date(denial, reverse):
+    source = RetrievalHit("c", "d", "第十条 本办法自2024年1月1日起施行。", TITLE, "", 1.0)
+    retracted = RetrievalHit("n", "u", denial, "情况说明", "", 1.0)
+    q = TITLE + "哪天启用"
+    assert not revised_fact(q, [source], [retracted, source])
+    for statement in (_CORRECTION, "施行日期变更为2024年9月1日"):
+        notice = RetrievalHit("x", "y", f"《{TITLE}》{statement}。", "通知", "", 1.0)
+        pool = [notice, retracted] if reverse else [retracted, notice]
+        assert revised_fact(q, [source], pool)
+        both = RetrievalHit("m", "u", denial + notice.content, "情况说明", "", 1.0)
+        assert revised_fact(q, [source], [both])

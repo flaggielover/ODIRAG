@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal
 
-from app.rag.timing import policy_timing, timing_conflict
+from app.rag.timing import Timing, TimingKind, policy_timing, timing_conflict
 from app.retrieval.models import RetrievalHit
 
 _AMOUNT = re.compile(r"金额|补助标准|补贴标准|多少钱|多少万?元")
@@ -33,7 +34,7 @@ _APPLICATION_END = re.compile(
 )
 _OTHER_DATE = re.compile(r"培训|交付|说明会|审核|下载|拨付|验收|公示|评审|施工|项目完成")
 _CHANGE = re.compile(
-    r"调[整高低]|变更|修[订改]|提高|上调|下调|降低|改为|延[长期至后]|提前|顺延|推迟|另行"
+    r"调[整高低]|变更|更正|修[订改]|提高|上调|下调|降低|改为|延[长期至后]|提前|顺延|推迟|另行"
 )
 _BASIS = re.compile(r"(?:根据|依据|参照|按照|依照)$")
 _UNASSERTED = re.compile(
@@ -296,15 +297,98 @@ def _contradicts(
     )
 
 
+_DATE_SUBSTITUTION = re.compile(
+    r"(?:的)?(?P<article>第[一二三四五六七八九十百零〇0-9]+条)(?:中|所列)?的?"
+    rf"[“‘'\x22]?(?P<old>{_DATE.pattern})[”’'\x22]?(?:更正|改|修改|调整|变更|应)为"
+    rf"[“‘'\x22]?(?P<new>{_DATE.pattern})[”’'\x22]?"
+)
+_EVENT_FIELD = r"(?:施行|生效|实施|执行|实行)(?:时间|日期)"
+_DATE_ACTION = rf"(?:将)?(?:调整|延期|延后|更改|改|推迟|变更)(?:为|至){_DATE.pattern}"
+_DENIED_EVENT = re.compile(
+    rf"(?:@{_EVENT_FIELD}{_DATE_ACTION}(?:的|，|,)?{_RETRACTION.pattern}"
+    rf"|(?:关于)?将@{_EVENT_FIELD}{_DATE_ACTION}的申请未获批准"
+    rf"|(?:决定)?不(?:调整|变更)@{_EVENT_FIELD})"
+)
+
+
+def _iso(value: str) -> str:
+    match = _DATE.fullmatch(value)
+    if not match:
+        return ""
+    try:
+        return date(int(match[1]), int(match[2]), int(match[3])).isoformat()
+    except ValueError:
+        return ""
+
+
+def _replaces_date(parts: list[str], article: str, old: str) -> bool:
+    for index, part in enumerate(parts):
+        change = _DATE_SUBSTITUTION.fullmatch(part)
+        if not change or change["article"] != article:
+            continue
+        if index + 1 < len(parts) and _RETRACTION.fullmatch(parts[index + 1]):
+            continue
+        if _iso(change["old"]) == old and _iso(change["new"]) != old:
+            return True
+    return False
+
+
+def _date_correction(
+    fact: RetrievalHit, title: str, timing: Timing, context: Sequence[RetrievalHit]
+) -> bool:
+    """A literal date substitution needs both the article and the actual start date."""
+    if timing.kind != TimingKind.ABSOLUTE or not timing.quote:
+        return False
+    prefix, quote, _ = "".join(fact.content.split()).partition(timing.quote)
+    articles = _ARTICLE.findall(prefix)
+    if not quote or not articles:
+        return False
+    return any(
+        _replaces_date(parts, articles[-1], timing.values[0])
+        for notice in _notices(fact, context)
+        for parts in _sections(notice, title)
+    )
+
+
+def _single_denial(hit: RetrievalHit, title: str) -> bool:
+    """Only discount a complete, unambiguous denial in the additional veto."""
+    if hit.metadata.get("attachment_id") is not None:
+        return False
+    if _DATE.search(hit.title) or _CHANGE.search(hit.title) or "《" in hit.title:
+        return False
+    body = "".join(hit.content.split()).removesuffix("。")
+    name = f"《{title}》"
+    return name in body and bool(_DENIED_EVENT.fullmatch(body.replace(name, "@")))
+
+
+def _commencement_conflict(
+    fact: RetrievalHit, title: str, timing: Timing, context: Sequence[RetrievalHit]
+) -> bool:
+    if _date_correction(fact, title, timing, context):
+        return True
+    # A denial of one claim cannot undo a separate change. Retain all
+    # ambiguous evidence and multi-part notices for the existing resolver.
+    counts = Counter(hit.document_id for hit in context)
+    relevant = [
+        hit
+        for hit in context
+        if hit.document_id == fact.document_id
+        or counts[hit.document_id] != 1
+        or not _single_denial(hit, title)
+    ]
+    return timing_conflict([fact], relevant)
+
+
 def _veto(question: str, title: str, fact: RetrievalHit, context: Sequence[RetrievalHit]) -> bool:
     money = bool(_AMOUNT.search(question))
     if money or _LIMIT.search(question):
         if _HISTORY.search(question):
             return False
         return _contradicts(fact, title, money, context)
-    if _OTHER_TOPIC.search(question) or not policy_timing(fact).supported:
+    if _OTHER_TOPIC.search(question):
         return False
-    return timing_conflict([fact], context)
+    timing = policy_timing(fact)
+    return timing.supported and _commencement_conflict(fact, title, timing, context)
 
 
 def _query_name(text: str, title: str) -> str | None:
