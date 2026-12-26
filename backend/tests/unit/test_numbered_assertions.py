@@ -91,3 +91,29 @@ def test_article_resolution_precedes_conflicting_rates():
     assert not provision_evidence(_NUMBER + _COST, pool)
     for frame in ("第三条，", "第三条规定的"):
         assert provision_evidence("依据" + _NUMBER + frame + _COST, pool) == (first,)
+
+
+@pytest.mark.parametrize(
+    "field,body,eligible",
+    [
+        (_COST, "每户每年创业场租补贴标准为3600元。", True),
+        (_COST, "本办法规定每户创业场租补贴标准为3600元。", True),
+        (_COST, "每户创业场租补贴标准原为3600元。", False),
+        (_COST, "每户创业场租补贴标准不为3600元。", False),
+        (_END, "申请截止日期不是3月31日。", False),
+        (_END, "申请截止日期为202年3月31日。", False),
+        (_END, "申请截止日期为2024年3月31日。培训时间为2024年4月10日。", True),
+        (_END, "本办法自2024年1月1日起施行。申请截止日期为2024年3月31日。", True),
+        (_END, "申请截止日期为3月31日，培训时间为2024年4月10日。", True),
+        (_END, "金人社〔2021〕36号申请截止日期为3月31日。", False),
+        (_COST, "金人社〔2021〕36号每户创业场租补贴标准为3600元。", False),
+        (_END, "申请截止日期为2024年3月31日或4月10日。", False),
+    ],
+)
+def test_bound_fact_is_current_and_has_one_owner_and_event(field, body, eligible):
+    from app.rag.evidence import EvidenceSufficiencyGate
+
+    q = _NUMBER + field
+    hit = _source(body)
+    assert bool(provision_evidence(q, (hit,))) is eligible
+    assert EvidenceSufficiencyGate().assess(q, [hit]).sufficient is eligible

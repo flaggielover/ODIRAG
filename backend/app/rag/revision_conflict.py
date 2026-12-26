@@ -67,12 +67,15 @@ _WITHDRAW = re.compile(r"取消|不再(?:执行|设)|废止|停止执行|撤销"
 _APPLIES_FROM = re.compile(rf"(?:自|从){_DATE.pattern}起")
 _DELETE = re.compile(r"删去|删除|废止|取消")
 _SHORT_DATE = re.compile(r"(?<![年0-9])([0-9]{1,2})月([0-9]{1,2})日")
-
-
-_DAY = re.compile(_DATE.pattern + r"|(?<![0-9])([0-9]{1,2})月([0-9]{1,2})日")
+_DAY = re.compile(_DATE.pattern + r"|(?<![0-9]年)(?<![0-9])([0-9]{1,2})月([0-9]{1,2})日")
 _RETAINED = re.compile(
     rf"(?<![不未否])(?:保持|维持|仍为)(?:在)?(?:{_MONEY.pattern}|{_DAY.pattern})不变$"
 )
+_NOT_CURRENT = re.compile(
+    r"(?:不[是为]|并非|非(?=[0-9])|原[为是定]|曾[为是]|此前[为是]|未(?:确定|定)为)"
+)
+_OTHER_EVENT = re.compile(r"生效|施行|实施|执行|实行")
+_SOURCE_FRAME = re.compile(r"^本(?:办法|通知|规定|细则|方案)(?:规定|明确)的?")
 
 
 def _published(hit: RetrievalHit) -> date | None:
@@ -365,11 +368,15 @@ def _rate_unit(clause: str) -> str:
     units = set(_UNIT.findall(clause))
     units.update("每" + u for u in _DENOMINATOR.findall(clause))
     units.update("每" + u for u in _PER.findall(clause))
+    # A frequency and a recipient can coexist. Two different recipients
+    # cannot be resolved by taking the first mention.
+    if len(units) > 1:
+        units.discard("每年")
     return next(iter(units)) if len(units) == 1 else ""
 
 
 def _allowance(clause: str) -> str:
-    field = _ARTICLE.sub("", clause)
+    field = _SOURCE_FRAME.sub("", _ARTICLE.sub("", clause))
     field = _UNIT.sub("", _PER.sub("", field))
     label = _ALLOWANCE.match(field)
     return label[1] if label else ""
@@ -459,10 +466,10 @@ def _unresolved(clause: str, money: bool) -> bool:
 def _values(clause: str, money: bool) -> tuple[Decimal | tuple[int, int, int], ...]:
     if money:
         return tuple(Decimal(m[1]) * _SCALE[m[2]] for m in _MONEY.finditer(clause))
-    # Preserve order for substitutions. Zero denotes a missing year, never
+    # Preserve order for substitutions. -1 denotes a missing year, never
     # inferred from publication metadata or another fact in the passage.
     return tuple(
-        (int(m[1]), int(m[2]), int(m[3])) if m[1] else (0, int(m[4]), int(m[5]))
+        (int(m[1]), int(m[2]), int(m[3])) if m[1] else (-1, int(m[4]), int(m[5]))
         for m in _DAY.finditer(clause)
     )
 
@@ -687,10 +694,13 @@ def _short_replacement(
 def _original_parts(sentence: str) -> list[str]:
     # An explicit retained value is affirmative in the source. Only consume
     # its trailing marker so draft, denial and retraction checks still apply.
-    return [
-        part.removesuffix("不变") if _RETAINED.search(part) else part
-        for part in _CLAUSE.split(sentence)
-    ]
+    parts = _CLAUSE.split(sentence)
+    for i, part in enumerate(parts):
+        if _NOT_CURRENT.search(part):
+            parts[i] = ""
+        elif _RETAINED.search(part):
+            parts[i] = part.removesuffix("不变")
+    return parts
 
 
 def _assertions(fact: RetrievalHit, money: bool) -> list[_Claim]:
@@ -906,20 +916,32 @@ def provision_terms(aspect: str) -> str:
     return aspect[: frame.start()] + " " + (frame["article"] or "") + " " + aspect[frame.end() :]
 
 
+def _citation_values(source: str, money: bool) -> set[Decimal | tuple[int, int, int]]:
+    if money:
+        return set(_values(source, True))
+    # A separately labelled commencement or training date is not a second
+    # application deadline. Retain unlabelled alternatives for ambiguity.
+    return {
+        value
+        for part in re.split(r"[。；;，,]", source)
+        if _APPLICATION_END.search(part)
+        or not (_OTHER_DATE.search(part) or _OTHER_EVENT.search(part))
+        for value in _values(part, False)
+    }
+
+
 def _single_value(source: str, money: bool) -> bool:
     # The gate hands off a complete chunk, not an extracted number. A second
     # distinct amount (or deadline) must not ride along on the first claim.
-    values = set(_values(source, money))
+    values = _citation_values(source, money)
     if len(values) != 1:
         return False
     value = values.pop()
     if isinstance(value, Decimal):
         return True
     year, month, day = value
-    if year == 0 and _DATE.search(source):
-        return False
     try:
-        date(year or 2000, month, day)
+        date(2000 if year == -1 else year, month, day)
     except ValueError:
         return False
     return True
@@ -965,6 +987,7 @@ def _numbered_sources(
         h
         for h in hits
         if document_number_key(h.metadata.get("document_number")) == ref.key
+        and all(n.key == ref.key for n in document_number_mentions(h.content))
         and _supports_numbered_field(aspect, h)
     )
     frame = _RULE_AT_NUMBER.search(aspect)
@@ -987,7 +1010,9 @@ def provision_evidence(aspect: str, hits: Sequence[RetrievalHit]) -> Sequence[Re
     if frame and frame["article"] and frame[0].endswith(("，", ",", "：", ":")):
         owners = _located_article(frame["article"], owners)
     if len(owners) > 1:
-        values = {value for h in owners for value in _values("".join(h.content.split()), money)}
+        values = {
+            value for h in owners for value in _citation_values("".join(h.content.split()), money)
+        }
         if len(values) != 1:
             return ()
     return owners
