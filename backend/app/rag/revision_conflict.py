@@ -1596,6 +1596,18 @@ def _bare_predicate(text: str) -> str:
     return ""
 
 
+_FIELD_SEPARATOR = re.compile(r"以及|和|与|及|[、，,]")
+
+
+def _field_requests(text: str) -> tuple[str, ...]:
+    """Split only a complete enumeration of field questions, never its evidence."""
+    if _FIELD_SEPARATOR.search(text) and not _HISTORY.search(text):
+        requests = tuple(_bare_predicate(part) for part in _FIELD_SEPARATOR.split(text))
+        if all(requests):
+            return requests
+    return (request,) if (request := _bare_predicate(text)) else ()
+
+
 def _followup_veto(
     request: str, hits: Sequence[RetrievalHit], context: Sequence[RetrievalHit]
 ) -> bool:
@@ -1829,7 +1841,7 @@ def revised_fact(
     aspect: str, hits: Sequence[RetrievalHit], context: Sequence[RetrievalHit]
 ) -> bool:
     text = "".join(aspect.split())
-    if (request := _bare_predicate(text)) and _followup_veto(request, hits, context):
+    if any(_followup_veto(request, hits, context) for request in _field_requests(text)):
         return True
     ref = _number_subject(aspect)
     # An unresolved alias can leave the positive evidence pool empty. Diagnose
