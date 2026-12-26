@@ -926,9 +926,21 @@ def _assertions(fact: RetrievalHit, money: bool) -> list[_Claim]:
 
 
 def _contradicts(
-    fact: RetrievalHit, title: str, money: bool, context: Sequence[RetrievalHit], question: str
+    fact: RetrievalHit,
+    title: str,
+    money: bool,
+    context: Sequence[RetrievalHit],
+    question: str,
+    *,
+    detached: bool = False,
 ) -> bool:
     originals = _assertions(fact, money)
+    if detached:
+        originals = [
+            claim
+            for claim in originals
+            if claim.subject and _requested_field(question, fact, claim.subject)
+        ]
     if not originals:
         return False
     period = _FISCAL_RATE.match(_FILE_RULE.sub("", question, count=1)) if money else None
@@ -1548,13 +1560,97 @@ def _numbered_sources(
     return _located_article(frame["article"], owners)
 
 
+def _requested_field(request: str, hit: RetrievalHit, field: _Subject) -> bool:
+    # Unlike affirmative support, a possible veto does not require a
+    # generic request to repeat the programme named in the original.
+    unit = _UNIT.search(request)
+    if unit and unit[0] != field.unit:
+        return False
+    program = _PROGRAM.search(request)
+    if program and program[0] != field.program and program[0] not in hit.title:
+        return False
+    return not _allowance(request) or _same_allowance(request, field, hit.title)
+
+
+_FOLLOWUP = re.compile(r"^(?:请(?:问)?|并请|并)?(?:列出|说明|告知|给出)?")
+_BARE_LIMIT = re.compile(
+    r"(?:申请|申报|报名)?(?:什么时候|何时|哪天)?截止(?:日期|时间|日)?(?:是|为)?(?:什么时候|何时|哪天|几月几日)?"
+)
+_BARE_START = re.compile(
+    rf"(?:{_EVENT_FIELD}(?:是|为)?(?:什么时候|何时|哪天|几月几日)?|"
+    r"(?:什么时候|何时|哪天)(?:开始)?(?:施行|执行|实施|适用|生效|启用))"
+)
+_BARE_AMOUNT = re.compile(
+    rf"(?:{_UNIT.pattern})?(?:(?:[一-鿿]{{0,16}}?补[贴助](?:标准|金额)|金额)"
+    r"(?:是|为)?(?:多少(?:元)?)?|(?:申请|能补|能领|领取|补贴|补助)?多少(?:钱|元)?)"
+)
+
+
+def _bare_predicate(text: str) -> str:
+    """A split follow-up may retain its selected pool but lose the label."""
+    request = _FOLLOWUP.sub("", text, count=1)
+    if _BARE_LIMIT.fullmatch(request) or _BARE_START.fullmatch(request):
+        return request
+    if _BARE_AMOUNT.fullmatch(request) and _asks_benefit(request) and not _HISTORY.search(request):
+        return request
+    return ""
+
+
+def _followup_veto(
+    request: str, hits: Sequence[RetrievalHit], context: Sequence[RetrievalHit]
+) -> bool:
+    # Reuse only the originals passed by the requirement resolver. Never
+    # promote a notice, or search a different subject's context for a source.
+    for fact in hits:
+        title = _display_name(fact)
+        if not title:
+            continue
+        if _BARE_START.fullmatch(request):
+            if _veto(request, title, fact, context):
+                return True
+        elif _contradicts(fact, title, _asks_benefit(request), context, request, detached=True):
+            return True
+    return False
+
+
+def _quoted_transition(request: str, body: str) -> bool:
+    if _BARE_START.fullmatch(request):
+        field = _OTHER_EVENT
+    elif _BARE_LIMIT.fullmatch(request):
+        field = _APPLICATION_END
+    else:
+        field = _STANDARD
+    if "《" not in body:
+        return False
+    transition = False
+    other_field = False
+    for sentence in re.split(r"[。；;！？]", "".join(body.split())):
+        content = _TITLES.sub("", sentence)
+        if sentence != content and (_CHANGE.search(content) or _UNASSERTED.search(content)):
+            if field.search(content):
+                return True
+            transition = True
+        elif field.search(content):
+            other_field = True
+    return transition and not other_field
+
+
+def _followup_sources(aspect: str, hits: Sequence[RetrievalHit]) -> Sequence[RetrievalHit]:
+    request = _bare_predicate("".join(aspect.split()))
+    if not request:
+        return hits
+    # A quoted transition (including a denial) is veto context, not a
+    # direct source for the field when a bare request precedes its subject.
+    return tuple(h for h in hits if not _quoted_transition(request, h.content))
+
+
 def _start_retraction(hit: RetrievalHit) -> bool:
     return _retracted_claim(hit) or any(event.denied for event in _parallel_events(hit))
 
 
 def provision_evidence(aspect: str, hits: Sequence[RetrievalHit]) -> Sequence[RetrievalHit]:
     """Apply a detached article qualifier to the selected instrument as well."""
-    owners = direct_sources(aspect, hits)
+    owners = _followup_sources(aspect, direct_sources(aspect, hits))
     # Implicit start queries skip commencement_evidence. A retraction can
     # neither supply a date on its own nor ride along with the real source.
     if _IMPLICIT_START.search(aspect):
@@ -1720,6 +1816,8 @@ def revised_fact(
     aspect: str, hits: Sequence[RetrievalHit], context: Sequence[RetrievalHit]
 ) -> bool:
     text = "".join(aspect.split())
+    if (request := _bare_predicate(text)) and _followup_veto(request, hits, context):
+        return True
     ref = _number_subject(aspect)
     # An unresolved alias can leave the positive evidence pool empty. Diagnose
     # a real conflict before returning "missing", without promoting any of
