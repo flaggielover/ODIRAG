@@ -8,6 +8,7 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal
+from itertools import pairwise
 
 from app.policy_intelligence.identity import (
     NumberMention,
@@ -1069,6 +1070,102 @@ def _local_reference(
     return "" if _competing_heading(split[2], fact, context) else name
 
 
+@dataclass(frozen=True)
+class _NamedEvent:
+    city: str
+    policy: str
+    denied: bool
+
+
+def _named_event(sentence: str) -> _NamedEvent | None:
+    """Recognize a whole statement, including the position of its jurisdiction."""
+    mention = _TITLES.search(sentence)
+    if not mention:
+        return None
+    city, name = sentence[: mention.start()], mention[1]
+    if city and not _CITY.fullmatch(city):
+        return None
+    if split := _LOCAL_TITLE.fullmatch(name):
+        if city:
+            return None
+        city, name = split.groups()
+    if not re.fullmatch(r"[一-鿿]{4,}(?:办法|规定|细则|条例)", name):
+        return None
+    action = sentence[mention.end() :]
+    denied = bool(_DENIED_EVENT.fullmatch("@" + action))
+    if not denied and not re.fullmatch(_EVENT_FIELD + _DATE_ACTION, action):
+        return None
+    if (when := _DATE.search(action)) and not _iso(when[0]):
+        return None
+    return _NamedEvent(city, name, denied)
+
+
+def _parallel_events(hit: RetrievalHit) -> list[_NamedEvent]:
+    if "。" not in hit.content or hit.content.count("《") < 2:
+        return []
+    if re.search(r"(?<=\d)\s+(?=\d)", hit.content):
+        return []
+    events = []
+    for part in "".join(hit.content.split()).removesuffix("。").split("。"):
+        if not (event := _named_event(part)):
+            return []
+        events.append(event)
+    return events
+
+
+def _distinct_event(event: _NamedEvent, city: str, local: str) -> bool:
+    # A prefix, an edition or a shortened name need not denote a peer.
+    if event.city and event.city != city:
+        return (
+            event.policy == local
+            and len(event.city) >= 3
+            and city[:-1] not in event.city
+            and event.city[:-1] not in city
+            and not _INTRO.match(event.city)
+            and not event.city.startswith(("上述", "该", "本", "所在", "我", "全"))
+        )
+    # Ignore the instrument type, but retain any possible overlap in its
+    # subject. Even a shared two-character term leaves the binding unresolved.
+    return set(pairwise(local[:-2])).isdisjoint(pairwise(event.policy[:-2]))
+
+
+def _plain_clarification(
+    fact: RetrievalHit, hit: RetrievalHit, context: Sequence[RetrievalHit]
+) -> bool:
+    # An alias used to detect a veto may have lost its edition or wrapper.
+    # Do not use that loss of information to authorize a dismissal.
+    return hit.title.strip() in ("情况说明", "澄清公告", "澄清说明") and all(
+        item.title == fact.title for item in context if item.document_id == fact.document_id
+    )
+
+
+def _parallel_denial(
+    fact: RetrievalHit, hit: RetrievalHit, context: Sequence[RetrievalHit]
+) -> bool:
+    """Ignore a notice only for the owner of *all* its denied claims."""
+    events = _parallel_events(hit)
+    if not any(e.denied for e in events) or not any(not e.denied for e in events):
+        return False
+    split = _LOCAL_TITLE.fullmatch(_display_name(fact))
+    if not split or not _compatible_origin(fact, hit, split[1]):
+        return False
+    city, local = split.groups()
+    if any(h.metadata.get("city") != city for h in (fact, hit)):
+        return False
+    if not _plain_clarification(fact, hit, context):
+        return False
+    if _competing_heading(local, fact, context):
+        return False
+    return all(
+        (
+            (event.city or city) == city and event.policy == local
+            if event.denied
+            else _distinct_event(event, city, local)
+        )
+        for event in events
+    )
+
+
 def _denial_for(
     fact: RetrievalHit, hit: RetrievalHit, names: tuple[str, ...], context: Sequence[RetrievalHit]
 ) -> bool:
@@ -1076,7 +1173,7 @@ def _denial_for(
         return True
     if _retracted_claim(hit) and (local := _local_reference(fact, hit, context, denial=True)):
         return _only_denials(hit, (local,))
-    return False
+    return _parallel_denial(fact, hit, context)
 
 
 def _denied_documents(fact: RetrievalHit, title: str, context: Sequence[RetrievalHit]) -> set[str]:
@@ -1451,13 +1548,17 @@ def _numbered_sources(
     return _located_article(frame["article"], owners)
 
 
+def _start_retraction(hit: RetrievalHit) -> bool:
+    return _retracted_claim(hit) or any(event.denied for event in _parallel_events(hit))
+
+
 def provision_evidence(aspect: str, hits: Sequence[RetrievalHit]) -> Sequence[RetrievalHit]:
     """Apply a detached article qualifier to the selected instrument as well."""
     owners = direct_sources(aspect, hits)
     # Implicit start queries skip commencement_evidence. A retraction can
     # neither supply a date on its own nor ride along with the real source.
     if _IMPLICIT_START.search(aspect):
-        owners = tuple(hit for hit in owners if not _retracted_claim(hit))
+        owners = tuple(hit for hit in owners if not _start_retraction(hit))
     money = bool(_AMOUNT.search(aspect))
     if not owners or not (money or _LIMIT.search(aspect)) or not _number_subject(aspect):
         return owners
