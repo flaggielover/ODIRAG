@@ -23,6 +23,10 @@ _EDITION = re.compile(r"[（(](?:20\d{2}年)?(?:试行|暂行|修订)[）)]$")
 _ISSUANCE = re.compile(r"(?:印发|颁发|颁布|发布|公布|下发)《([^《》]+)》")
 _QUOTED = re.compile(r"《([^《》]+)》")
 _REGION = re.compile(r"(?<!各)[省市县区]$")
+_LEADING_WORDS = re.compile(r"[一-鿿]{1,64}$")
+_REQUEST_PREFIX = re.compile(
+    r"^(?:请问?|帮我|列出|查询|查一下|关于|各[地省市县]|现行|根据|列举|最新|印发){1,4}"
+)
 _PRINTED_NUMBER = r"[一-鿿]{1,12}[〔【]\d{4}[〕】]\d+号"
 _NUMBERED = re.compile(rf"^《([^《》]+)》[（(]?{_PRINTED_NUMBER}[）)]?$")
 _EXPLICIT_EDITION = re.compile(rf"》(?:20\d{{2}}年修订版|{_PRINTED_NUMBER})")
@@ -145,6 +149,16 @@ def _full_names(title: str) -> set[str]:
 def _aliases(names: set[str]) -> set[str]:
     local = {_JURISDICTION.sub("", key) for key in names}
     return names | {key for key in local if len(key) >= 6 and not _GENERIC_NAME.fullmatch(key)}
+
+
+def _heading_prefix(prefix: str) -> str:
+    # Publication clauses and request verbs are outside the supplied heading.
+    # Within 《》 even a one-character extension belongs to the actual name.
+    left = _PUBLICATION_PREFIX.sub("，", prefix)
+    words = _LEADING_WORDS.search(left)
+    if not words or left[: words.start()].endswith("《"):
+        return words[0] if words else ""
+    return _REQUEST_PREFIX.sub("", words[0], count=1)
 
 
 def _regional_suffix(title: str, name: str, city: object) -> bool:
@@ -496,6 +510,19 @@ class PublicationIndex:
                     continue
                 self._references.setdefault(name, set()).add(key)
 
+    def _query_heading(self, query: str) -> str:
+        # Preserve literal catalogue headings. Only fold an external
+        # jurisdiction when looking up an otherwise unqualified title.
+        text = _compact(query)
+        quoted = _QUOTED.search(text)
+        if not quoted:
+            return text
+        left = text[: quoted.start()]
+        prefix = _heading_prefix(left)
+        if not _REGION.search(prefix) or self._by_name.get(prefix + quoted[0]):
+            return text
+        return left[: -len(prefix)] + "《" + prefix + text[quoted.start() + 1 :]
+
     def _specific(self, text: str) -> set[str] | None:
         matches = self._matching_names(text)
         if not matches:
@@ -510,12 +537,13 @@ class PublicationIndex:
             return None
         if _REVISION.search(text) and not _REVISION.search(longest):
             return set()
-        if _REGION.search(text.partition(longest)[0]):
+        prefix = _heading_prefix(text.partition(longest)[0])
+        if prefix and (_REGION.search(prefix) or _JURISDICTION.match(longest)):
             return set()
         return self._by_name[longest]
 
     def unique(self, query: str) -> bool:
-        return len(self._specific(_compact(query)) or ()) == 1
+        return len(self._specific(self._query_heading(query)) or ()) == 1
 
     def _outside_scope(
         self, text: str, matches: set[str], numbers: set[str], start: str, end: str
@@ -564,7 +592,7 @@ class PublicationIndex:
 
     def scope(self, query: str, bounds: dict[str, str]) -> PublicationScope | None:
         # Only the heading is compacted. The number parser needs raw boundaries.
-        text = _compact(query)
+        text = self._query_heading(query)
         matches = self._specific(text)
         # Keep issuer boundaries when a number follows the publication clause.
         numbers = _numbers(_PUBLICATION_PREFIX.sub("，", query))
