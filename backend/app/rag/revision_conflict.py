@@ -846,7 +846,8 @@ _DATE_ACTION = rf"(?:将)?(?:调整|延期|延后|更改|改|推迟|变更)(?:�
 _DENIED_EVENT = re.compile(
     rf"(?:@{_EVENT_FIELD}{_DATE_ACTION}(?:的|，|,)?{_RETRACTION.pattern}"
     rf"|(?:关于)?将@{_EVENT_FIELD}{_DATE_ACTION}的申请未获批准"
-    rf"|(?:决定)?不(?:调整|变更)@{_EVENT_FIELD})"
+    rf"|(?:决定)?不(?:调整|变更)@{_EVENT_FIELD}"
+    rf"|@{_EVENT_FIELD}不作(?:调整|变更))"
 )
 
 
@@ -889,15 +890,63 @@ def _date_correction(
     )
 
 
-def _single_denial(hit: RetrievalHit, title: str) -> bool:
-    """Only discount a complete, unambiguous denial in the additional veto."""
+def _single_denial(hit: RetrievalHit, names: tuple[str, ...]) -> bool:
+    """A complete single-statement denial cannot supply a positive date."""
     if hit.metadata.get("attachment_id") is not None:
         return False
     if _DATE.search(hit.title) or _CHANGE.search(hit.title) or "《" in hit.title:
         return False
+    # Do not join separate serial digits to manufacture a matching number.
+    if re.search(r"(?<=\d)\s+(?=\d)", hit.content):
+        return False
     body = "".join(hit.content.split()).removesuffix("。")
-    name = f"《{title}》"
-    return name in body and bool(_DENIED_EVENT.fullmatch(body.replace(name, "@")))
+    return any(
+        name in body and _DENIED_EVENT.fullmatch(body.replace(name, "@", 1)) for name in names
+    )
+
+
+def _denied_documents(fact: RetrievalHit, title: str, context: Sequence[RetrievalHit]) -> set[str]:
+    # Use only the full title or the exact printed identifier. A denial in
+    # one chunk cannot cancel a change in another part of the same document.
+    names: tuple[str, ...] = (f"《{title}》",)
+    number = fact.metadata.get("document_number")
+    if isinstance(number, str) and "号" in number:
+        refs = document_number_mentions(number)
+        if (
+            len(refs) == 1
+            and refs[0].key
+            and refs[0].raw == number
+            and not re.search(r"(?<=\d)\s+(?=\d)", number)
+        ):
+            names += ("".join(number.split()),)
+    counts = Counter(hit.document_id for hit in context)
+    return {
+        hit.document_id
+        for hit in context
+        if hit.document_id != fact.document_id
+        and counts[hit.document_id] == 1
+        and _single_denial(hit, names)
+    }
+
+
+def commencement_evidence(
+    aspect: str, hits: Sequence[RetrievalHit], context: Sequence[RetrievalHit]
+) -> tuple[Sequence[RetrievalHit], Sequence[RetrievalHit]]:
+    """Apply the same denial rule to date candidates and their veto context."""
+    direct = [hit for hit in hits if policy_timing(hit).supported]
+    if len(direct) != 1:
+        return hits, context
+    fact = direct[0]
+    title = _display_name(fact)
+    if not title or not _subject_name(
+        "".join(aspect.split()), title, fact, _number_subject(aspect)
+    ):
+        return hits, context
+    denied = _denied_documents(fact, title, context)
+    return (
+        [hit for hit in hits if hit.document_id not in denied],
+        [hit for hit in context if hit.document_id not in denied],
+    )
 
 
 def _commencement_conflict(
@@ -907,14 +956,8 @@ def _commencement_conflict(
         return True
     # A denial of one claim cannot undo a separate change. Retain all
     # ambiguous evidence and multi-part notices for the existing resolver.
-    counts = Counter(hit.document_id for hit in context)
-    relevant = [
-        hit
-        for hit in context
-        if hit.document_id == fact.document_id
-        or counts[hit.document_id] != 1
-        or not _single_denial(hit, title)
-    ]
+    denied = _denied_documents(fact, title, context)
+    relevant = [hit for hit in context if hit.document_id not in denied]
     return timing_conflict([fact], relevant)
 
 
