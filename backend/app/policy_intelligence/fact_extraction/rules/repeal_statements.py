@@ -235,7 +235,10 @@ class _Reader:
         named = [item for item in inside if not self._is_subject(item)]
         whole = bool(inside) and named == inside
         bare = whole and _ENDS_WITH_TITLE.search(self._masked, max(start, end - 80), end)
-        self._open = [*self._open, *named] if bare else []
+        if bare:
+            self._open.extend(named)  # in place: a copy for each line is quadratic
+        else:
+            self._open = []
         self._latest = (named, end)
         if not named:
             return
@@ -1218,11 +1221,18 @@ class _Reader:
     def _end_of_parts(self, item: Target) -> int:
         """The end of "《A》的第三条", when the part stands right after the title."""
 
+        if item.parts is None:
+            return item.end
+        end = nouns.end_of_part(self._masked, item.end)
+        if self._stands_at(item, end):
+            return end
+        # only now: up to a mark, which may be the end of a long list
         stretch = _TO_MARK.match(self._masked, item.end)
-        for end in (nouns.end_of_part(self._masked, item.end), stretch.end() if stretch else 0):
-            if end > item.end and self._raw(item.end, end).strip() == item.parts:
-                return end
-        return item.end
+        end = stretch.end() if stretch else 0
+        return end if self._stands_at(item, end) else item.end
+
+    def _stands_at(self, item: Target, end: int) -> bool:
+        return end > item.end and self._raw(item.end, end).strip() == item.parts
 
     def _statement(
         self,

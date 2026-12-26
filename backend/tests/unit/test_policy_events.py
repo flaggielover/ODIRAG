@@ -24,8 +24,10 @@ import pytest
 
 from app.policy_intelligence.extraction import PolicyFactExtractor
 from app.policy_intelligence.fact_extraction import repeal_nouns as nouns
+from app.policy_intelligence.fact_extraction.context import ExtractionContext
 from app.policy_intelligence.fact_extraction.rules import relations as relation_rules
 from app.policy_intelligence.fact_extraction.rules import repeals as repeal_rules
+from app.policy_intelligence.fact_extraction.rules.repeal_statements import _Reader
 from app.policy_intelligence.merge import merge_records
 from app.policy_intelligence.models import EffectModality, PolicyRecord, PolicyRelation, RepealScope
 from app.policy_intelligence.temporal import (
@@ -1231,6 +1233,43 @@ def test_g6_the_time_grows_with_the_number_of_lines(unit: str) -> None:
 
     fastest(100)
     assert fastest(400) < 9 * max(fastest(100), 0.0005)
+
+
+def test_g6_the_titles_that_are_left_open_are_not_copied_for_each_line() -> None:
+    """A count, and no clock: 12,800 lines used to copy 81,913,600 titles."""
+
+    text = (
+        f"{SOURCE}废止"
+        + "《丁办法》及其\n" * 40
+        + "现印发《戊办法》，请遵照执行。"
+        + "《丁办法》及其\n" * 5
+    )
+    reader = _Reader(ExtractionContext.build("c", text, title="丙办法", kind=None))
+    kept, sizes, copied = reader._open, [], 0
+    for start, end in reader.sentences():
+        before = len(kept)
+        reader.read(start, end)
+        if reader._open is not kept and reader._open:
+            copied += before
+        kept = reader._open
+        sizes.append(len(kept))
+    assert copied == 0
+    assert sizes == [0, *range(1, 41), 0, *range(1, 6)]
+
+
+@pytest.mark.parametrize("broken_at", [None, 0, 1, 150, 299])
+@pytest.mark.parametrize("line", ["《第{}号办法》。", "《第{}号办法》。\n"])
+def test_g6_only_the_titles_after_a_break_are_left_open(line: str, broken_at: int | None) -> None:
+    listed = [line.format(number) for number in range(300)]
+    if broken_at is not None:
+        listed.insert(broken_at, "现印发《戊办法》，请遵照执行。")
+    listed[-1] = listed[-1].replace("。", "；")
+    text = f"{SOURCE}{''.join(listed)}自2022年1月1日起废止。"
+    found = record(text, "丙办法", "c").relations
+    names = [f"第{number}号办法" for number in range(broken_at or 0, 300)]
+    assert [item.target_title for item in found] == names
+    for item in found:
+        assert text[item.evidence.start : item.evidence.end] == item.evidence.quote
 
 
 def test_g6_fifty_coordinated_documents_and_a_long_sentence_are_read() -> None:

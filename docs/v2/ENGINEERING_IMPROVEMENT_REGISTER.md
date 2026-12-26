@@ -466,9 +466,15 @@ POL-1 的两处重复扫描已修正，见 [WP-POL 报告](WP_POL_REPORT.md) §1
 
 **第四次送验** `f39d1c7` 也**未通过**，Codex 新编 80 题答对 62。第四轮整改见报告 §10：这 80 题现已全部通过，但最后一批只测量的 66 例中仍答错日期 9 例（`f39d1c7` 为 12 例）。G1 没有达到，各项状态不变。
 
+**第五次送验** `726ce93` **未通过**，Codex 新编 96 题首轮答对 78，其中 6 题答错日期。G1 没有达到，各项状态不变。
+
 **复验**：均绑定精确 HEAD。
 
 | PR | 审查的 HEAD | 结论 |
 |---|---|---|
 | #48 | `471a602` | [不通过](https://github.com/flaggielover/ODIRAG/pull/48#pullrequestreview-6513228716)。同一文号的不同写法被当成矛盾；标题恰为通用说法时清单被误拒 |
 | #57 | `14f2a52` | [不通过](https://github.com/flaggielover/ODIRAG/pull/57#pullrequestreview-6513228778)。上次的反例中旧值由 24 题降至 5 题；新写的 52 题仍有 23 题答旧值，另有 12 题因文号误判而新增误拒 |
+| #48 | `89fe9d6` | [暂不通过](https://github.com/flaggielover/ODIRAG/pull/48#pullrequestreview-6513723039)。上次的问题全部修复；问题同时限定起止年份时，17 种问法中有 12 种取不回后续通知 |
+| #57 | `b9bca2c` | [不通过](https://github.com/flaggielover/ODIRAG/pull/57#pullrequestreview-6513736234)。旧反例全部修复；同一通知先否认、后变更时忽略变更，新写的 80 题中 40 题仍答旧值 |
+
+NEW-22、NEW-24、NEW-25 保持 P1。
