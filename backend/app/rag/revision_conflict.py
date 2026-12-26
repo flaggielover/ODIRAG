@@ -1178,6 +1178,66 @@ def _parallel_denial(
     )
 
 
+# A denial of a transition needs the actual old field, not just a similar
+# amount or a nearby date. Keep the complete label to check it verbatim.
+_OLD_OR_NEW = rf"(?:{_MONEY.pattern}|{_DATE.pattern})"
+_DENIED_SUBSTITUTION = re.compile(
+    rf"(?P<label>[一-鿿]{{2,30}})由(?P<old>{_OLD_OR_NEW})"
+    rf"(?:调整为|变更为|改为|延长至|推迟至)(?P<new>{_OLD_OR_NEW})的{_RETRACTION.pattern}"
+)
+
+
+def _retracted_substitution(fact: RetrievalHit, body: str) -> bool:
+    change = _DENIED_SUBSTITUTION.fullmatch(body)
+    if not change:
+        return False
+    prior = change["label"] + "为" + change["old"]
+    if prior not in re.split(r"[。；;！？]", "".join(fact.content.split())):
+        return False
+    money = bool(_MONEY.fullmatch(change["old"]))
+    if not money and not (_iso(change["old"]) and _iso(change["new"])):
+        return False
+    proposal = body[: change.end("new")]
+    return any(
+        _replaces_value(update, original, fact.title)
+        for update in _claims([proposal], money)
+        for original in _assertions(fact, money)
+    )
+
+
+def _mixed_retractions(
+    fact: RetrievalHit, hit: RetrievalHit, context: Sequence[RetrievalHit]
+) -> bool:
+    """Every value substitution and start change must be individually denied."""
+    if hit.content.count("《") < 2 or not _plain_clarification(fact, hit, context):
+        return False
+    split = _LOCAL_TITLE.fullmatch(_display_name(fact))
+    if not split or any(h.metadata.get("city") != split[1] for h in (fact, hit)):
+        return False
+    owner = _local_reference(fact, hit, context, denial=True)
+    if owner != f"《{_display_name(fact)}》":
+        return False
+    if any(re.search(r"(?<=\d)\s+(?=\d)", h.content) for h in (fact, hit)):
+        return False
+    sentences = "".join(hit.content.split()).removesuffix("。").split("。")
+    return _denied_fields(fact, owner, sentences)
+
+
+def _denied_fields(fact: RetrievalHit, owner: str, sentences: list[str]) -> bool:
+    starts = 0
+    for sentence in sentences:
+        if not sentence.startswith(owner):
+            return False
+        body = sentence[len(owner) :]
+        if _DENIED_EVENT.fullmatch("@" + body):
+            if (when := _DATE.search(body)) and not _iso(when[0]):
+                return False
+            starts += 1
+        elif not _retracted_substitution(fact, body):
+            return False
+    return 0 < starts < len(sentences)
+
+
 def _denial_for(
     fact: RetrievalHit, hit: RetrievalHit, names: tuple[str, ...], context: Sequence[RetrievalHit]
 ) -> bool:
@@ -1185,7 +1245,7 @@ def _denial_for(
         return True
     if _retracted_claim(hit) and (local := _local_reference(fact, hit, context, denial=True)):
         return _only_denials(hit, (local,))
-    return _parallel_denial(fact, hit, context)
+    return _parallel_denial(fact, hit, context) or _mixed_retractions(fact, hit, context)
 
 
 def _denied_documents(fact: RetrievalHit, title: str, context: Sequence[RetrievalHit]) -> set[str]:
