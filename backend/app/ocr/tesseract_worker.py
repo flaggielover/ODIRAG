@@ -5,13 +5,14 @@ from __future__ import annotations
 import ctypes
 import json
 import math
+import os
 import re
 import signal
 import subprocess
 import sys
 import zlib
 from collections.abc import Iterator
-from contextlib import redirect_stdout
+from contextlib import redirect_stdout, suppress
 from importlib import import_module
 from itertools import pairwise
 from typing import Any
@@ -175,27 +176,79 @@ def _check_image(data: bytes) -> None:
     raise ValueError("missing PNG end marker")
 
 
+def _inflate(raw: bytes, limit: int, *, keep: bool) -> bytes:
+    # A scan can expand far beyond its compressed size. Verify the zlib
+    # checksum and end marker without retaining a second copy of the raster.
+    decoder = zlib.decompressobj()
+    output = bytearray()
+    try:
+        while raw:
+            chunk = decoder.decompress(raw, min(1 << 20, limit + 1))
+            limit -= len(chunk)
+            if limit < 0:
+                raise ValueError("oversized PDF image")
+            if keep:
+                output.extend(chunk)
+            raw = decoder.unconsumed_tail
+            if decoder.eof:
+                break
+    except zlib.error as exc:
+        raise ValueError("invalid PDF compression") from exc
+    if not decoder.eof or decoder.unused_data.strip():
+        raise ValueError("incomplete PDF stream")
+    return bytes(output)
+
+
+def _check_pdf_image(document: Any, image: tuple[Any, ...]) -> None:
+    xref = image[0]
+    kind, filters = document.xref_get_key(xref, "Filter")
+    if kind == "xref":
+        filters = document.xref_object(int(filters.split()[0]))
+    names = "".join(filters.split())
+    if not ("/DCT" in names or "/FlateDecode" in names or image[8] in ("DCT", "DCTDecode")):
+        return
+    raw = document.xref_stream_raw(xref)
+    if not raw:
+        raise ValueError("empty PDF image")
+    if names in ("/FlateDecode", "[/FlateDecode]"):
+        # Allow CMYK at 16 bits per channel and a predictor byte per row.
+        _inflate(raw, MAX_PIXELS * 9, keep=False)
+        return
+    if names == "[/FlateDecode/DCTDecode]":
+        raw = _inflate(raw, 50 * 1024 * 1024, keep=True)
+    elif names == "[/ASCIIHexDecode/DCTDecode]":
+        data = raw.rstrip()
+        if not data.endswith(b">"):
+            raise ValueError("incomplete ASCIIHex stream")
+        raw = bytes.fromhex(data[:-1].decode("ascii"))
+    elif "/DCT" not in names and image[8] not in ("DCT", "DCTDecode"):
+        return
+    _check_jpeg(raw)
+
+
 def _check_pdf(document: Any) -> None:
     # Preflight every page before returning any pixels to the recognizer.
-    # MuPDF can otherwise reconstruct a broken xref or decode just the
-    # surviving rows of a truncated scan without raising an exception.
     if not document.is_pdf or document.is_repaired:
         raise ValueError("invalid or repaired PDF")
     checked: set[int] = set()
     for page in document:
         for image in page.get_images(full=True):
-            xref = image[0]
-            if xref in checked:
-                continue
-            checked.add(xref)
-            _, filters = document.xref_get_key(xref, "Filter")
-            if image[8] in ("DCTDecode", "DCT") or "/DCT" in filters:
-                raw = document.xref_stream_raw(xref)
-                if not raw:
-                    raise ValueError("missing JPEG stream")
-                _check_jpeg(raw)
+            if image[0] not in checked:
+                _check_pdf_image(document, image)
+                checked.add(image[0])
     if document.is_repaired:
         raise ValueError("repaired PDF object")
+
+
+def _pdf_images(document: Any, tools: Any) -> Iterator[bytes]:
+    _check_pdf(document)
+    for page in document:
+        image = render(page, True)
+        # A valid zlib stream can still contain too few rows. MuPDF pads
+        # damaged images, including inline images, and only emits a warning.
+        if tools.mupdf_warnings() or document.is_repaired:
+            raise ValueError("PDF decoder warning")
+        yield image
 
 
 def _images(kind: str, content: bytes, limit: int) -> Iterator[bytes]:
@@ -206,6 +259,9 @@ def _images(kind: str, content: bytes, limit: int) -> Iterator[bytes]:
     if kind != "pdf":
         _check_image(content)
     errors = fitz.mupdf
+    if kind == "pdf":
+        # The worker handles one document in its own process.
+        fitz.TOOLS.reset_mupdf_warnings()
     try:
         with fitz.open(stream=content, filetype=kind) as document:
             if document.needs_pass or not document.page_count:
@@ -213,9 +269,10 @@ def _images(kind: str, content: bytes, limit: int) -> Iterator[bytes]:
             if document.page_count > limit:
                 raise PageLimit
             if kind == "pdf":
-                _check_pdf(document)
+                yield from _pdf_images(document, fitz.TOOLS)
+                return
             for page in document:
-                yield render(page, kind == "pdf")
+                yield render(page, False)
     except (
         errors.FzErrorFormat,
         errors.FzErrorSyntax,
@@ -284,7 +341,11 @@ def read_document(
 
 
 def _terminate(signum: int, frame: object) -> None:
-    # Unwind subprocess.run so Popen waits for its child before we exit.
+    # The group received TERM together. The engine may already be running
+    # before Popen.__enter__ installs its cleanup. This dedicated worker has
+    # at most one child. The provider still bounds group cleanup at 0.5 s.
+    with suppress(ChildProcessError):
+        os.waitpid(-1, 0)
     raise SystemExit(128 + signum)
 
 
