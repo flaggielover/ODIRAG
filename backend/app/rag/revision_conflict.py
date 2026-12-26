@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-from collections import Counter
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, replace
 from datetime import date
@@ -302,13 +301,6 @@ _DATE_SUBSTITUTION = re.compile(
     rf"[“‘'\x22]?(?P<old>{_DATE.pattern})[”’'\x22]?(?:更正|改|修改|调整|变更|应)为"
     rf"[“‘'\x22]?(?P<new>{_DATE.pattern})[”’'\x22]?"
 )
-_EVENT_FIELD = r"(?:施行|生效|实施|执行|实行)(?:时间|日期)"
-_DATE_ACTION = rf"(?:将)?(?:调整|延期|延后|更改|改|推迟|变更)(?:为|至){_DATE.pattern}"
-_DENIED_EVENT = re.compile(
-    rf"(?:@{_EVENT_FIELD}{_DATE_ACTION}(?:的|，|,)?{_RETRACTION.pattern}"
-    rf"|(?:关于)?将@{_EVENT_FIELD}{_DATE_ACTION}的申请未获批准"
-    rf"|(?:决定)?不(?:调整|变更)@{_EVENT_FIELD})"
-)
 
 
 def _iso(value: str) -> str:
@@ -350,35 +342,6 @@ def _date_correction(
     )
 
 
-def _single_denial(hit: RetrievalHit, title: str) -> bool:
-    """Only discount a complete, unambiguous denial in the additional veto."""
-    if hit.metadata.get("attachment_id") is not None:
-        return False
-    if _DATE.search(hit.title) or _CHANGE.search(hit.title) or "《" in hit.title:
-        return False
-    body = "".join(hit.content.split()).removesuffix("。")
-    name = f"《{title}》"
-    return name in body and bool(_DENIED_EVENT.fullmatch(body.replace(name, "@")))
-
-
-def _commencement_conflict(
-    fact: RetrievalHit, title: str, timing: Timing, context: Sequence[RetrievalHit]
-) -> bool:
-    if _date_correction(fact, title, timing, context):
-        return True
-    # A denial of one claim cannot undo a separate change. Retain all
-    # ambiguous evidence and multi-part notices for the existing resolver.
-    counts = Counter(hit.document_id for hit in context)
-    relevant = [
-        hit
-        for hit in context
-        if hit.document_id == fact.document_id
-        or counts[hit.document_id] != 1
-        or not _single_denial(hit, title)
-    ]
-    return timing_conflict([fact], relevant)
-
-
 def _veto(question: str, title: str, fact: RetrievalHit, context: Sequence[RetrievalHit]) -> bool:
     money = bool(_AMOUNT.search(question))
     if money or _LIMIT.search(question):
@@ -388,7 +351,9 @@ def _veto(question: str, title: str, fact: RetrievalHit, context: Sequence[Retri
     if _OTHER_TOPIC.search(question):
         return False
     timing = policy_timing(fact)
-    return timing.supported and _commencement_conflict(fact, title, timing, context)
+    return timing.supported and (
+        _date_correction(fact, title, timing, context) or timing_conflict([fact], context)
+    )
 
 
 def _query_name(text: str, title: str) -> str | None:

@@ -430,8 +430,6 @@ _ALL_DATES = ("何时实施", "什么时候生效", "施行日期是哪天", *_I
         ("实施", [f"{_NAME}第十条申请截止日期由{_OLD}更正为{_NEW}。"], False, _ALL_DATES),
         ("生效", [f"{_NAME}支持的建设项目延期至{_NEW}开工。"], False, _ALL_DATES),
         ("执行", [_REPLACE.replace(_DATE_TITLE, "东岛市渔港更新补助办法")], False, _ALL_DATES),
-        # The pre-existing explicit timing gate runs before the additional veto.
-        # Its historical refusals for denials are tracked in NEW_24_25_REVISION_GATE.
         ("施行", [_DENY], False, _IMPLICIT),
         ("实施", [f"{_NAME}实施日期将延期至{_NEW}，以上消息系误传。"], False, _IMPLICIT),
         ("生效", [f"关于将{_NAME}生效日期调整为{_NEW}的申请未获批准。"], False, _IMPLICIT),
@@ -466,7 +464,8 @@ async def test_date_substitution_and_controls(
             (
                 await client.post(f"/api/documents/{doc.id}/reindex", headers=auth_headers)
             ).raise_for_status()
-    for suffix in questions:
+    # Preserve all original controls and include the formerly refused explicit questions.
+    for suffix in dict.fromkeys((*questions, *_ALL_DATES)):
         response = await client.post(
             "/api/chat", headers=auth_headers, json={"query": _DATE_TITLE + suffix + "？"}
         )

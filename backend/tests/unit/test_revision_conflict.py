@@ -3,7 +3,9 @@ from __future__ import annotations
 import pytest
 
 from app.rag.revision_conflict import revised_fact
+from app.repositories.indexing import IndexedChunkRecord
 from app.retrieval.models import RetrievalHit
+from app.services.bm25 import BM25RebuildService
 
 TITLE = "甲市老旧渔船更新补助办法"
 AMOUNT = "每艘补助标准由5万元调整为8万元"
@@ -317,8 +319,41 @@ def test_commencement_substitution_requires_original_anchor(notice_title, body, 
 )
 def test_disputed_one_change_cannot_reinstate_an_older_date(denial, reverse):
     source = RetrievalHit("c", "d", "第十条 本办法自2024年1月1日起施行。", TITLE, "", 1.0)
-    retracted = RetrievalHit("n", "u", denial, "情况说明", "", 1.0)
+    record = IndexedChunkRecord(
+        chunk_id="n",
+        document_id="u",
+        title="情况说明",
+        content=denial,
+        source_url="",
+        source_id=1,
+        source_name="市政府",
+        official_status="official",
+        region=None,
+        city=None,
+        document_type=None,
+        issuing_authority=None,
+        document_number=None,
+        publish_date=None,
+        document_version=1,
+        section_path=None,
+        section_title=None,
+        page_number=None,
+        chunk_index=0,
+        complete_body=True,
+    )
+    meta = BM25RebuildService._document(record).metadata
+    retracted = RetrievalHit("n", "u", denial, "情况说明", "", 1.0, metadata=meta)
     q = TITLE + "哪天启用"
+    fake = RetrievalHit(
+        "n",
+        "u",
+        denial,
+        "情况说明",
+        "",
+        1.0,
+        metadata={**meta, "complete_body": True, "chunk_total": 1, "record": True},
+    )
+    assert revised_fact(q, [source], [fake, source])
     assert not revised_fact(q, [source], [retracted, source])
     for statement in (_CORRECTION, "施行日期变更为2024年9月1日"):
         notice = RetrievalHit("x", "y", f"《{TITLE}》{statement}。", "通知", "", 1.0)

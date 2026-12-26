@@ -3,10 +3,11 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass
 from datetime import date
+from typing import Any
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import case, delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import aliased, selectinload
 
 from app.models import Attachment, Chunk, DataLineage, Document, DocumentVersion, Source
 
@@ -33,6 +34,14 @@ class IndexedChunkRecord:
     page_number: int | None
     chunk_index: int | None = None
     attachment_id: int | None = None
+    complete_body: bool = False
+
+
+class CompleteBodyMetadata(dict[str, Any]):
+    """Only a live DB rebuild can supply this witness. JSON retains the ordinary keys."""
+
+    __slots__ = ("record",)
+    record: IndexedChunkRecord
 
 
 class IndexRepository:
@@ -176,6 +185,31 @@ class IndexRepository:
         # Only the columns the record needs: selecting whole Document rows
         # shipped each document's full content and raw_content once per
         # chunk (k chunks -> k copies), all decoded on the event loop.
+        other = aliased(Chunk)
+        # Only compare the first body chunk. A snapshot of partial, filtered or
+        # stale chunks cannot prove that a short denial is the entire document.
+        complete = case(
+            (
+                (Chunk.chunk_index == 0)
+                & Chunk.attachment_id.is_(None)
+                & Chunk.page_number.is_(None)
+                & Chunk.attachment_snapshot.is_(None),
+                select(1)
+                .select_from(Document)
+                .where(
+                    Document.id == Chunk.document_id,
+                    Document.content == Chunk.content,
+                    ~Document.attachments.any(),
+                    ~select(other.id)
+                    .where(other.document_id == Document.id, other.id != Chunk.id)
+                    .correlate(Document, Chunk)
+                    .exists(),
+                )
+                .correlate(Chunk)
+                .exists(),
+            ),
+            else_=False,
+        )
         rows = (
             await self.session.execute(
                 select(
@@ -199,6 +233,7 @@ class IndexRepository:
                     Chunk.page_number,
                     Chunk.chunk_index,
                     Chunk.attachment_id,
+                    complete.label("complete_body"),
                 )
                 .join(Document, Document.id == Chunk.document_id)
                 .outerjoin(Source, Source.id == Document.source_id)

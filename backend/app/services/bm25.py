@@ -8,7 +8,7 @@ import anyio
 
 from app.bm25 import BM25Document, BM25Index
 from app.corpus import EmbeddingSpec
-from app.repositories.indexing import IndexedChunkRecord, IndexRepository
+from app.repositories.indexing import CompleteBodyMetadata, IndexedChunkRecord, IndexRepository
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,11 +69,18 @@ class BM25RebuildService:
             "section_title": record.section_title,
             "page_number": record.page_number,
         }
+        values = {key: value for key, value in metadata.items() if value is not None}
+        # Do not add filterable or searchable keys, or persist an untrusted
+        # assertion of completeness in a snapshot or trace.
+        if record.complete_body and "《" in record.content:
+            verified = CompleteBodyMetadata(values)
+            verified.record = record
+            values = verified
         return BM25Document(
             chunk_id=record.chunk_id,
             document_id=record.document_id,
             title=record.title,
             content=record.content,
             source_url=record.source_url,
-            metadata={key: value for key, value in metadata.items() if value is not None},
+            metadata=values,
         )

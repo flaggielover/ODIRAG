@@ -9,6 +9,7 @@ from itertools import groupby
 
 from app.policy_intelligence.extraction import parse_calendar_date
 from app.policy_intelligence.identity import document_number_mentions
+from app.rag.notice_denial import complete_denial
 from app.rag.notice_relations import Event, EventKind, EventOwner, Relation, conflict
 from app.rag.notice_scope import Participant, _NoticeScope, _subjectless_date
 from app.rag.policy_names import NoticeNames, Role, mentions
@@ -322,6 +323,8 @@ def _document_conflict(
     named = scope.title_owner(title) if _RELATED_TITLE.search(title) else None
     if named and named.blocks_old_date and _changes_event(title.replace(target.title, ""), timing):
         return True
+    if len(hits) == 1 and complete_denial(hits[0], target.title):
+        return False
     reader = _Extractor(scope, timing, _Clause(title, named, scope.subject_keys((), named)))
     _read_chunks(reader, compatible)
     # Inspect the original text before sentence splitting erases question marks.
