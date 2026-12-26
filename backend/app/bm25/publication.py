@@ -317,6 +317,26 @@ def _city_record(doc: BM25Document) -> str | None:
     return city
 
 
+def _shared_portal(places: dict[str, BM25Document], province: str) -> bool:
+    """Prove common provenance independently of the distinct city keys."""
+    if not re.fullmatch(r"[一-鿿]{1,6}省", province) or any(
+        ch in province[:-1] for ch in "省市县区"
+    ):
+        return False
+    first = next(iter(places.values())).metadata
+    label = first.get("source_name")
+    if not isinstance(label, str) or not label.strip() or label != label.strip():
+        return False
+    # A city portal or a conflicting province is not a common source.
+    if re.search(r"[省市县区]", label.removeprefix(province)):
+        return False
+    return all(
+        doc.metadata.get(field) == first.get(field)
+        for doc in places.values()
+        for field in ("source_id", "source_name", "issuing_authority", "region")
+    )
+
+
 def _municipal_directory(
     local: str, ids: set[str], owners: dict[str, BM25Document], repeated: set[str]
 ) -> dict[str, BM25Document]:
@@ -331,11 +351,15 @@ def _municipal_directory(
             return {}
         province = doc.metadata.get("region")
         if province is not None:
-            if not isinstance(province, str) or not province.strip() or province in provinces:
+            if not isinstance(province, str) or not province.strip():
                 return {}
             provinces.add(province)
         places[city] = doc
-    return places if not provinces or len(provinces) == len(places) else {}
+    if not provinces or len(provinces) == len(places):
+        return places
+    if len(provinces) == 1 and _shared_portal(places, next(iter(provinces))):
+        return places
+    return {}
 
 
 def _bound_city_notice(owner: BM25Document, notice: BM25Document, city: str) -> bool:
