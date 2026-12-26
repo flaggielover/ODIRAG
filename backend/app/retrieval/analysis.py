@@ -14,6 +14,12 @@ class RetrievalQueryAnalysis:
     terms: tuple[str, ...]
     inferred_filters: dict[str, Any] = field(default_factory=dict)
     applied_filters: dict[str, Any] = field(default_factory=dict)
+    publication_ids: frozenset[str] = frozenset()
+
+    def channel_filters(self) -> dict[str, Any]:
+        if self.publication_ids:
+            return {**self.applied_filters, "_publication_ids": self.publication_ids}
+        return self.applied_filters
 
 
 class RetrievalQueryAnalyzer:
@@ -33,11 +39,13 @@ class RetrievalQueryAnalyzer:
     # A date identifying a policy does not constrain its later notices.
     # Preserve explicit metadata supplied by the caller in analyze().
     _unsafe_window = re.compile(
-        r"[《》〈〉]|施行|生效|实施(?!细则)|有效|失效|废止|废除|延期|改期|撤销|推迟|暂缓|"
+        r"[〈〉]|"
         r"不|别列|排除|剔除|除了|以外|除去|无须|无需|"
         r"\b(?:not|except|exclude|repeal|effective)\b",
         re.I,
     )
+    _temporal = re.compile(r"施行|生效|实施(?!细则)|有效|失效|废止|废除|延期|改期|撤销|推迟|暂缓")
+    _listing = re.compile(r"有哪些|哪些文件|哪几份|清单|目录|列出|列举|各地|各省|各市|各县|多少份")
     _regions = (
         ("四川", "四川省"),
         ("北京", "北京"),
@@ -50,7 +58,12 @@ class RetrievalQueryAnalyzer:
         ("shanghai", "上海"),
     )
 
-    def __init__(self, mentions_title: Callable[[str], bool] | None = None) -> None:
+    def __init__(
+        self,
+        mentions_title: Callable[[str], bool] | None = None,
+        publication_scope: Callable[[str, dict[str, str]], frozenset[str] | None] | None = None,
+    ) -> None:
+        self._publication_scope = publication_scope
         self._mentions_title = mentions_title
 
     def analyze(
@@ -59,26 +72,46 @@ class RetrievalQueryAnalyzer:
         normalized = re.sub(r"\s+", " ", query).strip()
         if not normalized:
             raise ValueError("query must not be empty")
-        inferred = self._infer_filters(normalized)
         supplied = explicit_filters or {}
+        inferred, ids = self._publication_filters(normalized, supplied)
+        self._infer_region(normalized, inferred)
         unknown = set(supplied) - _ALLOWED_FILTERS
         if unknown:
             raise ValueError(f"unsupported metadata filters: {sorted(unknown)}")
         applied = {**inferred, **supplied}
         terms = tuple(dict.fromkeys(_terms(normalized)))
-        return RetrievalQueryAnalysis(query, normalized, terms, inferred, applied)
+        return RetrievalQueryAnalysis(query, normalized, terms, inferred, applied, ids)
 
-    def _infer_filters(self, query: str) -> dict[str, Any]:
-        filters = self._publication_filters(query)
+    def _infer_region(self, query: str, filters: dict[str, Any]) -> None:
         lowered = query.lower()
         for alias, canonical in self._regions:
             if alias in lowered:
                 filters["region"] = canonical
                 break
-        return filters
 
-    def _publication_filters(self, query: str) -> dict[str, Any]:
-        if self._unsafe_window.search(query):
+    def _publication_filters(
+        self, query: str, supplied: dict[str, Any]
+    ) -> tuple[dict[str, str], frozenset[str]]:
+        unquoted = re.sub(r"《[^《》]+》", " ", query)
+        bounds = self._window(unquoted)
+        if not bounds:
+            return {}, frozenset()
+        if self._listing.search(unquoted) and not self._temporal.search(unquoted):
+            return bounds, frozenset()
+        if len(bounds) == 1 and self._publication_scope:
+            ids = self._publication_scope(query, bounds)
+            if ids is not None:
+                if ids and bounds.keys() & supplied.keys():
+                    return {}, frozenset()
+                return ({}, ids) if ids else (bounds, ids)
+        if unquoted != query or self._temporal.search(query):
+            return {}, frozenset()
+        if len(bounds) == 1 and self._mentions_title and self._mentions_title(query):
+            return {}, frozenset()
+        return bounds, frozenset()
+
+    def _window(self, query: str) -> dict[str, str]:
+        if self._unsafe_window.search(query) or "《" in query or "》" in query:
             return {}
         text = self._publication_year.sub(r"\1", query)
         lower = self._after_year.findall(text)
@@ -89,14 +122,6 @@ class RetrievalQueryAnalyzer:
         end = int("".join(upper[0])) - 1 if upper else None
         # Only combine two bounds when the user explicitly limits one list.
         if start and end and (start > end or not re.search(r"[,，]\s*限\s*20\d{2}", text)):
-            return {}
-        # A one-sided date accompanying a named document identifies the
-        # document, not its notices. An explicit bounded list remains a list.
-        if (
-            (start is None) != (end is None)
-            and self._mentions_title
-            and self._mentions_title(query)
-        ):
             return {}
         return _bounds(start, end)
 

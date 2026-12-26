@@ -208,3 +208,107 @@ def test_generic_snapshot_titles_do_not_cancel_year_filter(title):
     assert RetrievalQueryAnalyzer(index.mentions_title).analyze(query).applied_filters == {
         "publish_date_gte": "2025-01-01"
     }
+
+
+async def _index_publications(app, client, auth_headers, records):
+    async with app.state.database.session_factory() as session:
+        source = Source(
+            source_key="years",
+            name="政府",
+            domain="example.gov",
+            homepage_url="https://example.gov",
+        )
+        for key, title, when, body in records:
+            doc = Document(
+                document_id=key,
+                title=title,
+                source=source,
+                content=body,
+                source_url=f"https://example.gov/{key}",
+                publish_date=when,
+                final_status="approved",
+            )
+            session.add(doc)
+            await session.commit()
+            (
+                await client.post(f"/api/documents/{doc.id}/reindex", headers=auth_headers)
+            ).raise_for_status()
+
+
+async def _publication_answer(client, auth_headers, query, expected):
+    response = await client.post("/api/chat", headers=auth_headers, json={"query": query})
+    response.raise_for_status()
+    result = response.json()
+    trace = (
+        await client.get("/api/chat/traces/" + result["trace_id"], headers=auth_headers)
+    ).json()
+    for channel in ("bm25_results_json", "vector_results_json"):
+        assert {h["document_id"] for h in trace[channel]} == expected, (query, channel)
+    return result
+
+
+SUBJECT = "渔船更新补助办法"
+REGIONAL = [
+    (key, region + SUBJECT, when, f"每艘渔船更新补助标准为{amount}万元。")
+    for key, region, when, amount in [
+        ("a", "甲市", date(2021, 12, 31), 6),
+        ("b", "乙市", date(2022, 1, 1), 7),
+        ("c", "丙县", date(2024, 1, 1), 9),
+    ]
+]
+
+
+@pytest.mark.parametrize("suffix", ["", "年"])
+async def test_regional_publication_window(app, client, auth_headers, suffix):
+    await _index_publications(app, client, auth_headers, REGIONAL)
+    for year, boundary, expected, amount in [
+        (2023, "以后", {"c"}, "9万元"),
+        (2022, "以前", {"a"}, "6万元"),
+        (2024, "以后", set(), None),
+        (2021, "之前", set(), None),
+    ]:
+        for question in ["有哪些", "中，每艘渔船更新补助标准是多少"]:
+            query = f"{year}{suffix}{boundary}发布的{SUBJECT}{question}？"
+            result = await _publication_answer(client, auth_headers, query, expected)
+            assert result["refusal"] == (not expected), (query, result["answer"])
+            assert {c["document_id"] for c in result["citations"]} == expected, query
+            if amount and "多少" in question:
+                assert amount in result["answer"]
+
+
+async def test_single_regional_policy_still_respects_list_window(app, client, auth_headers):
+    await _index_publications(app, client, auth_headers, REGIONAL[:1])
+    for question in [
+        f"{SUBJECT}有哪些",
+        f"各地{SUBJECT}",
+        f"《甲市{SUBJECT}》有哪些",
+        f"甲市{SUBJECT}清单",
+    ]:
+        result = await _publication_answer(
+            client, auth_headers, f"2024年以后发布的{question}？", set()
+        )
+        assert result["refusal"] and not result["citations"]
+
+
+async def test_regional_policy_with_later_notices(app, client, auth_headers):
+    records = [
+        (key, region + SUBJECT, date(year, 12, 1), f"本办法自{OLD}起执行。")
+        for key, region, year in [("a", "甲市", 2023), ("b", "乙市", 2024)]
+    ] + [
+        (
+            "change-" + key,
+            "关于调整有关工作的通知",
+            date(2025, 3, 1),
+            f"《{region}{SUBJECT}》延期至2025年7月1日起执行。",
+        )
+        for key, region in [("a", "甲市"), ("b", "乙市")]
+    ]
+    await _index_publications(app, client, auth_headers, records)
+    for year in ["2024", "2024年"]:
+        for title in [SUBJECT, "甲市" + SUBJECT, f"《甲市{SUBJECT}》"]:
+            query = f"{year}之前发布的，{title}何时执行？"
+            result = await _publication_answer(client, auth_headers, query, {"a", "change-a"})
+            assert result["refusal"] and OLD not in result["answer"] and not result["citations"]
+        query = f"{year}之前发布的{SUBJECT}有哪些？"
+        result = await _publication_answer(client, auth_headers, query, {"a"})
+        assert {c["document_id"] for c in result["citations"]} == {"a"}

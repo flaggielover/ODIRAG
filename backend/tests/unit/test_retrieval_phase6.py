@@ -191,3 +191,89 @@ async def test_publication_window_filters_both_channels_before_fusion() -> None:
     )
     for hits in (trace.bm25_results, trace.vector_results, trace.final_results):
         assert {hit.chunk_id for hit in hits} == {"start", "end"}
+
+
+def test_title_identity_counts_documents_not_chunks_and_reloads(tmp_path):
+    index = BM25Index()
+    url = "https://example.gov"
+    subject = "渔船更新补助办法"
+    docs = [
+        BM25Document(key, "doc", "甲市" + subject, "正文", url, {}) for key in ("part1", "part2")
+    ]
+    query = f"2024年之前发布的{subject}每艘补助标准是多少？"
+    index.rebuild(docs)
+    assert index.mentions_title(query)
+    docs.append(BM25Document("part3", "other", "乙市" + subject, "正文", url, {}))
+    index.rebuild(docs)
+    snapshot = tmp_path / "multi-city.json"
+    index.save(snapshot)
+    for candidate in (index, BM25Index.load(snapshot)):
+        assert not candidate.mentions_title(query)
+        assert candidate.mentions_title(query.replace(subject, "甲市" + subject))
+        assert RetrievalQueryAnalyzer(candidate.mentions_title).analyze(query).applied_filters == {
+            "publish_date_lte": "2023-12-31"
+        }
+
+
+@pytest.mark.asyncio
+async def test_scoped_notices_respect_channel_filters_and_budget(tmp_path):
+    from qdrant_client import QdrantClient, models
+
+    from app.vector_store.store import _qdrant_filter
+
+    embedding = DeterministicEmbeddingProvider(dimensions=8)
+    index = BM25Index()
+    store = InMemoryVectorStore()
+    records = [
+        ("a", "甲市渔船更新补助办法", "每艘5万元", "2022-06-01", "one"),
+        ("b", "乙市渔船更新补助办法", "每艘6万元", "2024-06-01", "one"),
+        ("c", "关于修改《甲市渔船更新补助办法》的通知", "每艘7万元", "2025-01-01", "one"),
+        ("d", "其他通知", "《乙市渔船更新补助办法》每艘8万元", "2025-01-02", "one"),
+        ("e", "其他通知", "《甲市渔船更新补助办法》每艘9万元", "2025-01-03", "two"),
+    ]
+    docs, points, qdrant_points = [], [], []
+    for i, (key, title, body, published, city) in enumerate(records):
+        metadata = {"city": city, "publish_date": published}
+        vector = await embedding.embed_query(body)
+        url = f"https://example.gov/{key}"
+        docs.append(BM25Document(key, key, title, body, url, metadata))
+        points.append(VectorPoint(key, vector, key, body, title, url, metadata))
+        qdrant_points.append(
+            models.PointStruct(id=i, vector=vector, payload={"document_id": key, **metadata})
+        )
+    index.rebuild(docs)
+    snapshot = tmp_path / "titles.json"
+    index.save(snapshot)
+    await store.upsert(points)
+    engine = RetrievalEngine(
+        bm25_index=BM25Index.load(snapshot),
+        embedding_provider=embedding,
+        vector_store=store,
+        rerank_provider=NoRerankProvider(),
+        config=RetrievalConfig(bm25_top_k=2, vector_top_k=2, rerank_top_k=2, final_top_k=2),
+    )
+    query = "2024以前发布的渔船更新补助办法中，每艘标准是多少？"
+    trace = await engine.search(query, filters={"city": "one"})
+    for hits in (trace.bm25_results, trace.vector_results, trace.final_results):
+        assert {h.document_id for h in hits} == {"a", "c"}
+    assert trace.rerank_metadata["candidate_count"] == 2
+    assert trace.filters == {"city": "one"}
+    with pytest.raises(ValueError, match="unsupported metadata"):
+        await engine.search(query, filters={"_publication_ids": ["b"]})
+    explicit = {"publish_date_lte": "2023-12-31"}
+    narrow = await engine.search(query, filters=explicit)
+    for hits in (narrow.bm25_results, narrow.vector_results):
+        assert {h.document_id for h in hits} == {"a"}
+
+    # Execute the same predicate against the real Qdrant local engine, offline.
+    client = QdrantClient(":memory:")
+    try:
+        client.create_collection(
+            "test", vectors_config=models.VectorParams(size=8, distance=models.Distance.COSINE)
+        )
+        client.upsert("test", qdrant_points)
+        predicate = _qdrant_filter(models, trace.analysis.channel_filters())
+        page, _ = client.scroll("test", scroll_filter=predicate)
+        assert {hit.payload["document_id"] for hit in page} == {"a", "c"}
+    finally:
+        client.close()
