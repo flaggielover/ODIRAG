@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from copy import copy
 from dataclasses import dataclass, replace
 from time import perf_counter
 from typing import Any
@@ -30,17 +31,13 @@ class _BudgetedChannels(EngineSearchBackend):
         self.depth = POOL // fanout
         self.calls = 0
         self.candidates = 0
-        super().__init__(
-            RetrievalEngine(
-                bm25_index=engine.bm25_index,
-                embedding_provider=engine.embedding_provider,
-                vector_store=engine.vector_store,
-                rerank_provider=engine.rerank_provider,
-                analyzer=engine.analyzer,
-                consistency_monitor=engine.consistency_monitor,
-                config=replace(engine.config, bm25_top_k=self.depth, vector_top_k=self.depth),
-            )
-        )
+        # Reconstructing the base class discards candidate checks installed on
+        # the supplied engine. Keep its search semantics and request-scoped
+        # dependencies, but isolate depth and never write to primary metrics.
+        isolated = copy(engine)
+        isolated.config = replace(engine.config, bm25_top_k=self.depth, vector_top_k=self.depth)
+        isolated.recorder = None
+        super().__init__(isolated)
 
     async def search(
         self, query: str, *, top_k: int, filters: dict[str, Any] | None = None

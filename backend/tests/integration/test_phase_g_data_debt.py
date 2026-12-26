@@ -422,3 +422,70 @@ async def test_incomplete_ocr_is_quarantined_until_complete_reparse(app, tmp_pat
         assert await index.list_indexable_attachments(doc.id) == [item]
         assert (await parser.parse_attachment(item.id)).text == complete.text
         assert provider.recognize.await_count == 2
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+@pytest.mark.parametrize("force", [False, True])
+async def test_partial_ocr_without_source_is_never_upstream_text(app, tmp_path, legacy, force):
+    from unittest.mock import AsyncMock
+
+    from app.repositories.indexing import IndexRepository
+
+    path = tmp_path / "notice.jpg"
+    path.write_bytes(b"fixture")
+    provider = _FixtureOcrProvider()
+    provider.recognize = AsyncMock(
+        side_effect=[
+            OcrResult("one\f\fthree", ("one", "", "three"), "partial", error_code="OCR_EMPTY_PAGE"),
+            OcrResult("one\ftwo\fthree", ("one", "two", "three")),
+        ]
+    )
+    sessions = app.state.database.session_factory
+    async with sessions() as session:
+        doc = await _document(session, "missing-ocr-source")
+        item = Attachment(
+            document_id=doc.id,
+            attachment_name=path.name,
+            source_url="https://example.gov/notice.jpg",
+            local_path=str(path),
+            mime_type="image/jpeg",
+            download_status="completed",
+        )
+        session.add(item)
+        await session.commit()
+        parser = ParsingService(DocumentRepository(session), ocr_provider=provider)
+        first = await parser.parse_attachment(item.id)
+        assert first.metadata["ocr_missing_pages"] == [2]
+        if legacy:
+            item.parse_status = "parsed"
+            item.requires_ocr = False
+        item.local_path = None
+        item_id, doc_id = item.id, doc.id
+        await session.commit()
+
+    for attempt in (force, not force):
+        async with sessions() as session:
+            parser = ParsingService(DocumentRepository(session), ocr_provider=provider)
+            index = IndexRepository(session)
+            assert await index.list_indexable_attachments(doc_id) == []
+            with pytest.raises(ValueError, match="partial OCR"):
+                await parser.parse_attachment(item_id, force=attempt)
+            item = await session.get(Attachment, item_id)
+            await session.refresh(item)
+            assert item.parse_status == item.ocr_status == "partial"
+            assert item.requires_ocr and item.error_code == "OCR_EMPTY_PAGE"
+            assert item.parser == "ocr" and item.ocr_provider == provider.name
+            assert item.ocr_version == provider.version and item.ocr_page_count == 3
+            assert item.parsed_text == "one\f\fthree"
+            assert await index.list_indexable_attachments(doc_id) == []
+            assert provider.recognize.await_count == 1
+
+    async with sessions() as session:
+        item = await session.get(Attachment, item_id)
+        item.local_path = str(path)
+        await session.commit()
+        parser = ParsingService(DocumentRepository(session), ocr_provider=provider)
+        assert (await parser.parse_attachment(item_id)).text == "one\ftwo\fthree"
+        assert provider.recognize.await_count == 2
+        assert item.ocr_status == "success" and not item.requires_ocr
+        assert await IndexRepository(session).list_indexable_attachments(doc_id) == [item]
