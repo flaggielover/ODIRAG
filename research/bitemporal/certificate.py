@@ -65,13 +65,15 @@ def verify(wire: str, log: Log, query: Query, cutoff: int) -> bool:
         )
         rule = asdict(event)
         rule["text_sha256"] = sha256(event.text.encode("utf-8")).hexdigest()
-        steps.append(dict(rule=rule, state=state, missing=missing, failed=failed))
-    expected = dict(
-        query=asdict(query),
-        cutoff=cutoff,
-        steps=sorted(steps, key=lambda s: s["rule"]["slot"]),
-        status=_verdict(checked, query.complete),
-    )
+        steps.append(
+            {"rule": rule, "state": state, "missing": missing, "failed": failed}
+        )
+    expected = {
+        "query": asdict(query),
+        "cutoff": cutoff,
+        "steps": sorted(steps, key=lambda s: s["rule"]["slot"]),
+        "status": _verdict(checked, query.complete),
+    }
     # Exact comparison also rejects duplicate keys, 1 == True, hidden fields,
     # non-canonical dates, reordered steps and trailing content. Never load wire.
     return wire == json.dumps(expected, default=str, ensure_ascii=False, sort_keys=True)

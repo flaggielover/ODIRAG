@@ -13,10 +13,14 @@ CLAIM = "section-2-1-text-says-20-percent"
 SOURCE = "https://www.legislation.gov.uk/ukpga/1994/23/section/2"
 # Exact first Text node in section-2-1/P2para, itertext() joined without a separator.
 TEXTS = (
-    "Subject to the following provisions[and to the provisions of section 29A] of this section "
-    ". . ., VAT shall be charged at the rate of 17.5 per cent. and shall be charged—",
-    "Subject to the following provisions and to the provisions of section 29A of this section "
-    ". . ., VAT shall be charged at the rate of  20 per cent  and shall be charged—",
+    (
+        "Subject to the following provisions[and to the provisions of section 29A] of this section "
+        ". . ., VAT shall be charged at the rate of 17.5 per cent. and shall be charged—"
+    ),
+    (
+        "Subject to the following provisions and to the provisions of section 29A of this section "
+        ". . ., VAT shall be charged at the rate of  20 per cent  and shall be charged—"
+    ),
 )
 
 
